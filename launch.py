@@ -1,0 +1,622 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import configparser
+import contextlib
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
+
+
+def forward_to_project_python() -> int:
+    """Wait for the short-lived CLI while using pinned dependencies.
+
+    Windows execv starts another process but lets the shell's original process
+    exit. A waiting parent preserves the SSH/PowerShell foreground lifecycle.
+    Both CLI processes share the console; the actual worker is independently
+    detached and breaks away from this terminal's process job.
+    """
+    print("[boot] Starting with project Python...", flush=True)
+    child = subprocess.Popen([str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), *sys.argv[1:]])
+    while True:
+        try:
+            return child.wait()
+        except KeyboardInterrupt:
+            # Let the child finish a status/stop request or startup handoff.
+            continue
+
+
+if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
+        and Path(sys.executable).resolve() != VENV_PYTHON.resolve()):
+    raise SystemExit(forward_to_project_python())
+
+# A bad candidate gateway must not prevent contacting the already-running
+# supervisor. Keep the push CLI independent of reloadable application imports.
+if __name__ == '__main__' and sys.argv[1:] == ['--update']:
+    from pre_vnc.background import push_update
+    try:
+        push_update(PROJECT_ROOT)
+    except (RuntimeError, OSError) as exc:
+        raise SystemExit(f'Bridge update failed: {exc}') from exc
+    raise SystemExit(0)
+
+from aiohttp import web  # noqa: E402
+
+from pre_vnc.config import ConfigurationError, Settings, load_settings  # noqa: E402
+from pre_vnc.gateway import create_app, STREAMING_KEY  # noqa: E402
+from pre_vnc.background import (  # noqa: E402
+    BridgeRuntime, control, read_state, spawn_detached, wait_ready,
+)
+from pre_vnc.terminal import run_menu  # noqa: E402
+
+URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
+SERVICE_NAME = "uvnc_service"
+ULTRAVNC_IMAGES = {"winvnc.exe", "uvnc_settings.exe", "setpasswd.exe"}
+SINGLE_CLICK_MIGRATOR = PROJECT_ROOT / "scripts" / "remove_single_click_mode.ps1"
+LEGACY_TASKS = ("PreVNC-Start", "PreVNC-Cleanup", "PreVNC-Reclaim-6080")
+
+
+def check_ultravnc(settings: Settings) -> None:
+    if not settings.ultravnc_ini.is_file():
+        raise ConfigurationError(f"UltraVNC config not found: {settings.ultravnc_ini}. Run scripts/bootstrap.ps1.")
+    parser = configparser.ConfigParser()
+    parser.read(settings.ultravnc_ini, encoding="utf-8")
+    required = {
+        ("admin", "LoopbackOnly"): "1", ("admin", "AllowLoopback"): "1",
+        ("admin", "SocketConnect"): "1", ("admin", "HTTPConnect"): "0",
+        ("admin", "PortNumber"): "5901",
+        ("admin", "MSLogonRequired"): "0", ("admin", "NewMSLogon"): "0",
+        ("admin", "UseDSMPlugin"): "0", ("poll", "PollFullScreen"): "1",
+        ("poll", "OnlyPollOnEvent"): "0", ("poll", "EnableDriver"): "0",
+    }
+    mismatches = [f"{section}.{key}" for (section, key), value in required.items()
+                  if parser.get(section, key, fallback="") != value]
+    service_commandline = parser.get("admin", "service_commandline", fallback="").strip()
+    if service_commandline not in {"", "-sc_exit"}:
+        mismatches.append("admin.service_commandline")
+    if mismatches:
+        raise ConfigurationError("Unsafe/freeze-prone UltraVNC settings: " + ", ".join(mismatches))
+    result = subprocess.run(
+        ["sc.exe", "query", SERVICE_NAME],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise ConfigurationError("UltraVNC service is not installed. Run scripts/bootstrap.ps1.")
+
+
+def _service_state() -> str | None:
+    result = subprocess.run(
+        ["sc.exe", "query", SERVICE_NAME],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    match = re.search(r"STATE\s+:\s+\d+\s+([A-Z_]+)", result.stdout, re.IGNORECASE)
+    return match.group(1).upper() if match else None
+
+
+def _is_administrator() -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def migrate_single_click_mode(settings: Settings) -> bool:
+    parser = configparser.ConfigParser()
+    parser.read(settings.ultravnc_ini, encoding="utf-8")
+    if parser.get("admin", "service_commandline", fallback="").strip() != "-sc_exit":
+        return False
+    # Windows OpenSSH sessions for this administrator account have the full
+    # service token, so this migration is silent in the real WOL workflow.
+    # A non-admin desktop run remains compatible and is never blocked by the
+    # legacy value; the next SSH-admin launch will migrate it.
+    if not _is_administrator():
+        return False
+    if not SINGLE_CLICK_MIGRATOR.is_file():
+        raise ConfigurationError(f"Missing migration helper: {SINGLE_CLICK_MIGRATOR}")
+    result = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(SINGLE_CLICK_MIGRATOR),
+        ],
+        capture_output=True,
+        text=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        check=False,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        suffix = f" ({detail[-1]})" if detail else ""
+        raise ConfigurationError("Could not remove UltraVNC Single-Click mode" + suffix)
+    parser.read(settings.ultravnc_ini, encoding="utf-8")
+    if parser.get("admin", "service_commandline", fallback="").strip():
+        raise ConfigurationError("UltraVNC Single-Click mode remained enabled after migration.")
+    return True
+
+
+def remove_legacy_scheduled_tasks() -> None:
+    """Silently remove tasks created by the retired watchdog implementation."""
+    if not _is_administrator():
+        return
+    for task_name in LEGACY_TASKS:
+        subprocess.run(
+            ["schtasks.exe", "/Delete", "/TN", task_name, "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            check=False,
+        )
+
+
+def _control_service(action: str) -> None:
+    state = _service_state()
+    if action == "stop" and state in {None, "STOPPED", "STOP_PENDING"}:
+        # STOP_PENDING is already doing the requested work. Waiting for it in
+        # stop_ultravnc() produces a useful timeout instead of a misleading
+        # service-control error 1061.
+        return
+    if action == "start" and state in {"RUNNING", "START_PENDING"}:
+        return
+    result = subprocess.run(
+        ["sc.exe", action, SERVICE_NAME],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return
+    error = f"{result.stdout}\n{result.stderr}".lower()
+    harmless = action == "start" and "1056" in error
+    harmless = harmless or (action == "stop" and "1062" in error)
+    if harmless:
+        return
+    suffix = " Use the normal Windows SSH session." if "access is denied" in error or "failed 5" in error else ""
+    raise ConfigurationError(f"Could not {action} the UltraVNC service.{suffix}")
+
+
+def _ultravnc_pids() -> set[int]:
+    result = subprocess.run(
+        ["tasklist.exe", "/FO", "CSV", "/NH"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    pids: set[int] = set()
+    for row in csv.reader(result.stdout.splitlines()):
+        if len(row) < 2 or row[0].lower() not in ULTRAVNC_IMAGES:
+            continue
+        with contextlib.suppress(ValueError):
+            pids.add(int(row[1].replace(",", "")))
+    return pids
+
+
+def _terminate_ultravnc_processes() -> None:
+    for pid in sorted(_ultravnc_pids()):
+        subprocess.run(
+            ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+def stop_ultravnc() -> None:
+    _control_service("stop")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        stopped = _service_state() in {None, "STOPPED"}
+        if stopped:
+            # Old -sc_exit desktop children can outlive the service while
+            # blocked in their restart prompt. An administrator SSH launch can
+            # remove them silently; after migration the prompt path no longer
+            # exists and ordinary service stops exit without this fallback.
+            _terminate_ultravnc_processes()
+        no_processes = not _ultravnc_pids()
+        no_listener = not _pids_using_tcp_port(5901)
+        if stopped and no_processes and no_listener:
+            return
+        time.sleep(0.1)
+    raise ConfigurationError(
+        "UltraVNC did not stop completely. Reboot Windows once to clear the old "
+        "Single-Click service instance."
+    )
+
+
+def start_ultravnc(settings: Settings) -> None:
+    stop_ultravnc()
+    _control_service("start")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if _service_state() == "RUNNING" and _pids_using_tcp_port(settings.vnc_port):
+            return
+        time.sleep(0.1)
+    raise ConfigurationError("UltraVNC did not start listening on loopback port 5901.")
+
+
+def _pids_using_tcp_port(port: int) -> set[int]:
+    result = subprocess.run(
+        ["netstat.exe", "-ano", "-p", "tcp"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise ConfigurationError("Could not inspect TCP ports with netstat.")
+
+    pids: set[int] = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 5 or fields[0].upper() != "TCP":
+            continue
+        _, separator, local_port = fields[1].rpartition(":")
+        if not separator or local_port != str(port):
+            continue
+        # Closed connections can remain in netstat as TIME_WAIT / PID 0.
+        # They are not running processes and must not block a fresh gateway.
+        if fields[3].upper() == "TIME_WAIT":
+            continue
+        with contextlib.suppress(ValueError):
+            pid = int(fields[-1])
+            if pid > 0:
+                pids.add(pid)
+    return pids
+
+
+def reclaim_port(port: int, *, timeout: float = 5) -> None:
+    """Force-close actual port owners before binding, including delayed exits."""
+    deadline = time.monotonic() + timeout
+    attempted: set[int] = set()
+    remaining = _pids_using_tcp_port(port) - {os.getpid()}
+    while remaining:
+        for pid in sorted(remaining - attempted):
+            attempted.add(pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=5,
+                )
+        remaining = _pids_using_tcp_port(port) - {os.getpid()}
+        if not remaining:
+            return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+
+    if remaining:
+        joined = ", ".join(str(pid) for pid in sorted(remaining))
+        raise ConfigurationError(
+            f"Could not free port {port}; still used by PID(s): {joined}. "
+            "Run launch.py from the normal Windows SSH session or an administrator PowerShell."
+        )
+
+
+async def _stream_tunnel(process: asyncio.subprocess.Process) -> str:
+    assert process.stdout is not None
+    while True:
+        line = await process.stdout.readline()
+        if not line:
+            raise RuntimeError("cloudflared exited before producing a Quick Tunnel URL")
+        text = line.decode(errors="replace").strip()
+        logging.getLogger("tunnel").info(text)
+        match = URL_RE.search(text)
+        if match:
+            return match.group(0)
+
+
+async def _discard_tunnel_output(process: asyncio.subprocess.Process) -> None:
+    assert process.stdout is not None
+    while line := await process.stdout.readline():
+        logging.getLogger("tunnel").info(line.decode(errors="replace").strip())
+
+
+def find_cloudflared(root: Path) -> str:
+    candidates = [
+        root / "vendor" / "tools" / "cloudflared.exe",
+        shutil.which("cloudflared"),
+        r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+        r"C:\Program Files\cloudflared\cloudflared.exe",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    raise ConfigurationError("cloudflared was not found. Run setup.cmd to install dependencies.")
+
+
+async def run(settings: Settings, runtime=None, controller=None) -> None:
+    cloudflared = find_cloudflared(settings.project_root)
+    manager = None
+    runner = None
+    process: asyncio.subprocess.Process | None = None
+    discard_task: asyncio.Task[None] | None = None
+    try:
+        if runtime is not None and controller is None:
+            from pre_vnc.live_update import GatewayManager
+            manager = GatewayManager(settings, runtime)
+            await manager.start()
+            runtime.update_handler = manager.update
+            port = manager.port
+        else:
+            app = create_app(settings) if controller is None else create_app(settings, controller)
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            site = web.TCPSite(runner, settings.host, settings.port)
+            await site.start()
+            port = settings.port or runner.addresses[0][1]
+        print(f"[ready] Gateway listening on {settings.host}:{port}", flush=True)
+        controller = runner.app[STREAMING_KEY] if runner else None
+        if manager or controller.enabled:
+            print("[ready] Fast desktop: automatic 1080p60 after Windows login. Host Hz is preserved.", flush=True)
+        print("Getting URL...", flush=True)
+        process = await asyncio.create_subprocess_exec(
+            cloudflared, "tunnel", "--url", f"http://{settings.host}:{port}", "--no-autoupdate",
+            # Avoid observed Windows QUIC/UDP send-buffer exhaustion. This is
+            # the connector transport, not the browser's direct WebRTC media.
+            "--protocol", "http2",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        url = await asyncio.wait_for(_stream_tunnel(process), timeout=90)
+        discard_task = asyncio.create_task(_discard_tunnel_output(process))
+        if runtime:
+            runtime.ready(url)
+            runtime.publish(tunnel_pid=getattr(process, 'pid', None))
+        print(f"Url: {url}", flush=True)
+        print("Use launch.py --stop to stop." if runtime else "Press Ctrl+C to stop.", flush=True)
+        code = await process.wait()
+        raise ConfigurationError(f"Tunnel stopped (exit {code}). Run launch.py again for a new URL.")
+    finally:
+        try:
+            if process is not None and process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
+        finally:
+            try:
+                if discard_task is not None:
+                    discard_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await discard_task
+            finally:
+                if runtime and runtime.update_task and not runtime.update_task.done():
+                    runtime.update_task.cancel()
+                    await asyncio.gather(runtime.update_task, return_exceptions=True)
+                if manager:
+                    await manager.close()
+                if runner:
+                    await runner.cleanup()
+
+
+def configure_logging(root):
+    log_dir = root / "logs"
+    log_dir.mkdir(exist_ok=True)
+    handler = RotatingFileHandler(log_dir / "launch.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[handler])
+
+
+async def worker_main(root: Path, skip_ultravnc=False) -> None:
+    runtime = BridgeRuntime(root)
+    if not await runtime.open():
+        return  # A simultaneous launch won the retained cross-process lock.
+    configure_logging(root)
+    service_started = False
+    error = None
+    try:
+        settings = load_settings(root)
+
+        def initialize():
+            nonlocal service_started
+            # Do not replace an existing foreground bridge during migration.
+            if legacy_status(root, settings.port):
+                raise ConfigurationError("A foreground bridge is already running; stop it once before relaunching.")
+            if not skip_ultravnc:
+                remove_legacy_scheduled_tasks()
+                migrate_single_click_mode(settings)
+                check_ultravnc(settings)
+            reclaim_port(settings.port)
+            if not skip_ultravnc:
+                service_started = True
+                start_ultravnc(settings)
+
+        async def operate():
+            # A thread cannot be cancelled midway through service startup.
+            # Finish it before teardown so it cannot start VNC after cleanup.
+            preparation = asyncio.create_task(asyncio.to_thread(initialize))
+            try:
+                await asyncio.shield(preparation)
+            except asyncio.CancelledError:
+                await preparation
+                raise
+            await run(settings, runtime=runtime)
+
+        await runtime.supervise(operate())
+    except asyncio.CancelledError:
+        runtime.request_stop("Foreground worker interrupted")
+        raise
+    except Exception as exc:
+        error = str(exc) or type(exc).__name__
+        logging.exception("Background bridge failed")
+    finally:
+        try:
+            if service_started:
+                try:
+                    await asyncio.to_thread(stop_ultravnc)
+                except Exception as exc:
+                    error = f"Pre-VNC cleanup failed: {exc}"
+                    logging.exception("Login capture cleanup failed")
+            runtime.finish(error)
+        finally:
+            await runtime.close()
+    if error:
+        raise ConfigurationError(error)
+
+
+def legacy_status(root: Path, port=6080):
+    """Report the pre-upgrade foreground instance without killing/restarting it."""
+    try:
+        expected = (root / "web" / "login.html").read_text(encoding="utf-8").replace("{{ERROR}}", "")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/login", timeout=1) as response:
+            body = response.read(65536).decode("utf-8")
+        if body != expected:
+            return None
+        matches = URL_RE.findall((root / "logs" / "launch.log").read_text(encoding="utf-8"))
+        return {"phase": "legacy", "url": matches[-1] if matches else None}
+    except (OSError, ValueError):
+        return None
+
+
+def show_status(status, already=False):
+    phase = status["phase"]
+    if phase in {"running", "legacy"}:
+        print("Already running." if already else "Running in background.", flush=True)
+        print(f"Url: {status.get('url') or 'See the original terminal'}", flush=True)
+    else:
+        print(f"Bridge is {phase}.", flush=True)
+    if phase == "legacy":
+        print("This is the old foreground instance. Stop it once with Ctrl+C, then relaunch to enable background mode and the daily cutoff.", flush=True)
+    elif status.get("stop_at") and phase in {"running", "starting"}:
+        print(f"Automatic shutdown: {status['stop_at'].replace('T', ' ')} (PC local time).", flush=True)
+        print("Use python launch.py --stop to stop earlier.", flush=True)
+    if status.get("error"):
+        print("Error: " + status["error"], flush=True)
+
+
+def stop_background(root: Path):
+    status = control(root, "stop")
+    if not status:
+        if legacy_status(root):
+            raise ConfigurationError("The old foreground bridge must be stopped once in its original terminal with Ctrl+C.")
+        print("Bridge is not running.", flush=True)
+        return
+    print("Stopping the bridge and restoring displays...", flush=True)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        latest = read_state(root)
+        if latest.get("instance") == status["instance"] and latest.get("phase") in {"stopped", "failed"}:
+            if latest.get("error"):
+                raise ConfigurationError(latest["error"])
+            print("Stopped. Tunnel, gateway, login capture and video lease are closed.", flush=True)
+            return
+        time.sleep(0.2)
+    raise ConfigurationError("Cleanup is still pending. Check logs/background.log and logs/launch.log.")
+
+
+def start_background(root: Path, skip_ultravnc=False):
+    status = control(root) or legacy_status(root)
+    if status:
+        if status['phase'] == 'starting':
+            print('Getting URL...', flush=True)
+            status = wait_ready(root, None)
+        if status['phase'] == 'stopping':
+            raise ConfigurationError('Bridge is still stopping. Wait for cleanup before starting.')
+        show_status(status, already=True)
+        return
+    print('Starting bridge in background. Getting URL...', flush=True)
+    previous = read_state(root).get('instance')
+    command = [str(VENV_PYTHON), str(root / 'launch.py'), '--worker']
+    if skip_ultravnc:
+        command.append('--skip-ultravnc-preflight')
+    child = spawn_detached(command, root)
+    show_status(wait_ready(root, child, previous))
+
+
+def menu_status(root):
+    return control(root) or legacy_status(root) or {
+        'phase': 'stopped', 'error': read_state(root).get('error'),
+    }
+
+
+def update_background(root: Path):
+    from pre_vnc.background import push_update
+    try:
+        push_update(root, request=control)
+    except RuntimeError as exc:
+        raise ConfigurationError(str(exc)) from exc
+
+
+def repository_update(root: Path, check_only=False):
+    from pre_vnc.updater import check_updates, update
+    if check_only:
+        result = check_updates(root)
+        return f"GitHub: {result['behind']} update commit(s) available; {result['ahead']} local commit(s)."
+    current = control(root) or {}
+    return update(root, active=current.get('phase') in {'running','starting'},
+                  apply_live=lambda: update_background(root))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Remote Desktop menu (daily stop: 2:45 PM local). Opening the menu does not start access.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="validate only; no changes")
+    modes.add_argument("--status", action="store_true", help="show status/URL without starting")
+    modes.add_argument("--stop", action="store_true", help="stop capture/tunnel and restore displays")
+    modes.add_argument("--start", action="store_true", help="start in background without opening the menu")
+    modes.add_argument("--restart", action="store_true", help="stop, wait for cleanup, then start a fresh tunnel")
+    modes.add_argument("--update", action="store_true", help="push application changes without changing the tunnel URL")
+    modes.add_argument("--upgrade", action="store_true", help="check GitHub and fast-forward to the latest software")
+    modes.add_argument("--check-updates", action="store_true", help="check GitHub without changing application files")
+    modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
+    modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--skip-ultravnc-preflight", action="store_true", help="test-only: skip service lifecycle")
+    args = parser.parse_args()
+    root = PROJECT_ROOT
+    try:
+        if args.check:
+            check_ultravnc(load_settings(root))
+            print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
+        elif args.worker or args.foreground:
+            asyncio.run(worker_main(root, args.skip_ultravnc_preflight))
+        elif args.stop:
+            stop_background(root)
+        elif args.start:
+            start_background(root, args.skip_ultravnc_preflight)
+        elif args.restart:
+            stop_background(root)
+            start_background(root, args.skip_ultravnc_preflight)
+        elif args.update:
+            update_background(root)
+        elif args.upgrade or args.check_updates:
+            print(repository_update(root, check_only=args.check_updates), flush=True)
+        elif args.status:
+            status = control(root) or legacy_status(root)
+            show_status(status) if status else print('Bridge is not running.', flush=True)
+        else:
+            run_menu('PC Remote Desktop', lambda: menu_status(root),
+                     lambda: start_background(root, args.skip_ultravnc_preflight),
+                     lambda: stop_background(root), update=lambda: repository_update(root))
+    except KeyboardInterrupt:
+        print("\nTerminal interrupted. Use launch.py --status to check the background bridge, or --stop to stop it.", flush=True)
+    except (ConfigurationError, RuntimeError, OSError) as exc:
+        raise SystemExit(f"Bridge failed: {exc}") from exc
+
+
+if __name__ == "__main__":
+    main()

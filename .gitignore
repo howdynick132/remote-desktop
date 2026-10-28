@@ -1,0 +1,29 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.pytest-tmp/
+.pytest-*/
+.ruff_cache/
+*.py[cod]
+
+# Local-only bridge secret. Never commit this file.
+config/private.txt
+config/streaming.json
+config/update-state.json
+.agents/
+.codex/
+package-manifest.json
+
+# Download and runtime diagnostics.
+vendor/UltraVNC_*.exe
+logs/
+config/turn.private.json
+vendor/downloads/
+vendor/sunshine/
+vendor/moonlight-web/
+vendor/display-helper/
+vendor/tools/
+vendor/installers/
+vendor/noVNC/
+dist/
+.package-cache/

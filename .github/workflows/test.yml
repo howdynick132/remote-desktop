@@ -1,0 +1,36 @@
+name: Windows source checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare isolated dependencies (no service or display changes)
+        shell: powershell
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+          .\scripts\install_novnc.ps1
+          . .\setup.ps1
+          $SetupRoot = (Get-Location).Path
+          $lock = Get-Content config/setup.lock.json -Raw | ConvertFrom-Json
+          $installer = Get-VerifiedDownload $lock.ultravnc
+          Copy-Item -LiteralPath $installer -Destination vendor/UltraVNC_1824_x64_Setup.exe
+          .\scripts\install_streaming.ps1 -ProvisionOnly
+      - name: Tests
+        shell: powershell
+        run: |
+          .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp="$env:RUNNER_TEMP\remote-tests"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m ruff check pre_vnc/updater.py pre_vnc/terminal.py launch.py tests/test_updater.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\tests\test_setup.ps1

@@ -1,0 +1,29 @@
+{
+  "sunshine": {
+    "version": "2026.914.233613",
+    "url": "https://github.com/LizardByte/Sunshine/releases/download/v2026.914.233613/Sunshine-Windows-AMD64-lite.zip",
+    "sha256": "233008E46F4C0E501A586CBFD6C4FD4A4C0D414A0B5FC7F13C070EB92EC3824B"
+  },
+  "moonlight_web": {
+    "version": "2.10.0",
+    "source_commit": "cd9d03cbf9a42b394f7b72a733a2f39cb5f0edd8",
+    "url": "https://github.com/MrCreativ3001/moonlight-web-stream/releases/download/v2.10.0/moonlight-web-x86_64-pc-windows-gnu.zip",
+    "sha256": "1DC3019952C610FBD7DEB76DC84E3C4C6F26458EBB44823EA1F02AD883A36DA9"
+  },
+  "browser_patches": [
+    "1080p60 H264 WebCodecs level 4.2 instead of 3.0",
+    "Disable optional unshipped OpenH264 WASM capability probe",
+    "Cancel canvas animation frame and close retained video frame on cleanup",
+    "Ignore encoded input sends after WebSocket closes",
+    "Resize a canvas only on actual dimension changes and update input geometry",
+    "Avoid idle animation frames on draw-on-submit canvas paths",
+    "Bound decoder backlog recovery to 80ms without changing stream quality",
+    "Bound connecting WebRTC input queues and flush them on channel open",
+    "Filter WebSocket channel ID before copying an encoded packet",
+    "Remove per-input WebRTC packet console formatting",
+    "Backport upstream PR 163: clamp negative video duration after timestamp wrap/reset",
+    "Bound generated audio output backlog to 100ms and close consumed AudioData",
+    "Preserve monotonic Opus sample timestamps/durations through WebCodecs",
+    "Allow bounded client-specific WebRTC negotiation budget before encoded fallback"
+  ]
+}

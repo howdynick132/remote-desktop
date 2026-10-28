@@ -1,0 +1,308 @@
+"""Gateway-side streaming controller. No capture work or display APIs here."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import secrets
+import time
+import subprocess
+import logging
+from pathlib import Path
+
+import aiohttp
+
+LOG = logging.getLogger(__name__)
+BROWSER_LEASE_SECONDS = 30
+STARTUP_GRACE_SECONDS = 75
+IPC_GRACE_SECONDS = 10
+
+
+class StreamingController:
+    def __init__(self, root: Path):
+        self.root = root
+        path = root / "config" / "streaming.json"
+        self.config = (
+            json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"enabled": False}
+        )
+        self.enabled = self.config.get("enabled", False)
+        self.client: aiohttp.ClientSession | None = None
+        self.task: asyncio.Task | None = None
+        self.nonce: str | None = None
+        self.owner_session: str | None = None
+        self.last_browser_ping = 0.0
+        self.phase = "recovery"
+        self.reason = "Gaming is disabled" if not self.enabled else "Waiting for console agent"
+        self.status: dict = {}
+        self.stream_info: dict = {}
+        self.lock = asyncio.Lock()
+        self.validate_session = lambda session: True
+        self.browser_visible = True
+        self.frame_count = 0
+        self.last_frame_at = 0.0
+        self.pending_releases: set[asyncio.Task] = set()
+        self.owner_pid = os.getpid()
+        self.last_agent_restart = float("-inf")
+        self.client_id = None
+        self.ipc_failed_at = None
+
+    async def start(self):
+        if not self.enabled:
+            return
+        try:
+            secret = json.loads(
+                (self.root / "logs" / "runtime" / "engine-secrets.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            # An optional gaming setup issue must never strand Winlogon access.
+            self.enabled = False
+            self.reason = "Gaming setup unavailable; PreVNC remains available"
+            return
+        self.client = aiohttp.ClientSession(
+            headers={"Authorization": "Bearer " + secret["agent_token"]},
+            timeout=aiohttp.ClientTimeout(total=45),
+        )
+        self.task = asyncio.create_task(self._watch())
+
+    async def agent(self, method, path, body=None):
+        assert self.client
+        base = f"http://127.0.0.1:{self.config.get('agent_port', 6082)}"
+        async with self.client.request(
+            method,
+            base + path,
+            json=body,
+            timeout=aiohttp.ClientTimeout(total=65 if path == "/prepare" else 3),
+        ) as response:
+            if response.status >= 400:
+                raise RuntimeError((await response.text())[:300])
+            return await response.json()
+
+    def public_state(self):
+        return {
+            "enabled": self.enabled,
+            "phase": self.phase,
+            "reason": self.reason,
+            "unlocked": self.status.get("session", {}).get("unlocked", False),
+            # An agent HTTP response is not yet a console-state observation.
+            # Startup session={} must not flash a Winlogon/recovery renderer.
+            "available": 'unlocked' in self.status.get('session', {}),
+            "profile": {
+                "fps": self.config.get("fps", 60),
+                "width": self.config.get("width", 1920),
+                "height": self.config.get("height", 1080),
+                "host_width": self.config.get("host_width", self.config.get("width", 1920)),
+                "host_height": self.config.get("host_height", self.config.get("height", 1080)),
+                "game_width": self.config.get("game_width", 0),
+                "game_height": self.config.get("game_height", 0),
+                "bitrate": self.config.get("bitrate_kbps", 20000),
+            },
+            **self.stream_info,
+        }
+
+    async def prepare(self, session: str, client_id=None):
+        if not self.enabled:
+            raise RuntimeError("Gaming is disabled")
+        async with self.lock:
+            if self.owner_session:
+                if self.owner_session != session:
+                    raise RuntimeError("Another session owns the gaming stream")
+                # A replacement renderer/page resumes the existing native lease.
+                # Its counters start at zero; do not compare them with the old page.
+                self.client_id = client_id
+                self.last_browser_ping = self.last_frame_at = time.monotonic()
+                self.frame_count = 0
+                self.phase = "ready"
+                self.reason = "Reconnecting video without changing the display layout"
+                LOG.info("Resuming hardware stream on existing display lease")
+                return self.public_state()
+            self.owner_session = session
+            self.client_id = client_id
+            self.nonce = secrets.token_hex(24)
+            self.last_browser_ping = time.monotonic()
+            self.phase = "preparing"
+            self.reason = "Preparing hardware stream and temporary single-screen layout"
+            try:
+                self.stream_info = await self.agent(
+                    "POST",
+                    "/prepare",
+                    {
+                        "owner_pid": self.owner_pid,
+                        "nonce": self.nonce,
+                        # Capture desktop and encoded video need not match.
+                        # Sunshine scales the full host image to the client's
+                        # requested stream size in its existing encoder path.
+                        "width": self.config.get("host_width", self.config.get("width", 1920)),
+                        "height": self.config.get("host_height", self.config.get("height", 1080)),
+                        "game_width": self.config.get("game_width", 0),
+                        "game_height": self.config.get("game_height", 0),
+                    },
+                )
+                self.phase = "ready"
+                self.last_browser_ping = time.monotonic()
+                self.browser_visible = True
+                self.frame_count = 0
+                self.last_frame_at = time.monotonic()
+                self.reason = "Waiting for the first presented video frame"
+                LOG.info("Hardware stream prepared")
+                return self.public_state()
+            except BaseException as exc:
+                with contextlib.suppress(Exception):
+                    await self._restore(str(exc))
+                raise
+
+    def ping(
+        self, session: str, presented: bool = False, visible: bool = True, frame_count: int = 0,
+        client_id=None,
+    ):
+        if session != self.owner_session:
+            raise RuntimeError("No matching gaming lease")
+        if client_id != self.client_id:
+            return  # A late heartbeat from the replaced page must not affect it.
+        self.last_browser_ping = time.monotonic()
+        self.browser_visible = visible
+        if frame_count > self.frame_count:
+            self.frame_count = frame_count
+            self.last_frame_at = time.monotonic()
+        if presented and self.frame_count:
+            self.phase = "streaming"
+            self.reason = "Hardware video active"
+
+    async def restore(self, session: str | None = None, reason="Returned to recovery", *,
+                      client_id=None):
+        async with self.lock:
+            if (
+                session is not None
+                and self.owner_session is not None
+                and session != self.owner_session
+            ):
+                raise RuntimeError("No matching gaming lease")
+            if session is not None and client_id != self.client_id:
+                return
+            await self._restore(reason)
+
+    async def _restore(self, reason):
+        if self.owner_session:
+            LOG.info("Releasing hardware/display lease: %s", reason)
+        try:
+            if self.nonce and self.client:
+                await self.agent("POST", "/restore", {"nonce": self.nonce})
+        finally:
+            self.owner_session = self.nonce = None
+            self.client_id = None
+            self.stream_info = {}
+            self.phase = "recovery"
+            self.reason = reason
+
+    async def check_once(self):
+        """Control-plane glitches are not an instruction to reset the monitors."""
+        try:
+            if self.owner_session:
+                # Independent of browser rendering/status fetches, including startup.
+                await self.agent("POST", "/heartbeat", {"nonce": self.nonce})
+            status = await self.agent("GET", "/status")
+            self.status = status
+            if self.owner_session and status.get('display'):
+                self.stream_info['display'] = status['display']
+            self.ipc_failed_at = None
+            # Source upgrades take effect on the user's next launcher restart.
+            # Never replace a worker while it or this gateway owns a stream.
+            if (not status.get("cursor_protocol") or status.get("display_protocol", 0) < 3) and status.get("active") is False and not self.owner_session:
+                await self.ensure_console_agent(restart=True)
+                self.status = {}
+                self.reason = "Updating idle console worker for cursor/display support"
+                return
+            session = status.get("session", {})
+            if session.get("worker_session") is not None and session.get(
+                "worker_session"
+            ) != session.get("session_id"):
+                if self.owner_session and not self.lock.locked():
+                    await self.restore(reason="Windows console session changed")
+                await self.ensure_console_agent(restart=True)
+                self.status = {}
+                self.reason = "Moving console worker to the active Windows session"
+                return
+            if self.owner_session:
+                reason = None
+                if not self.validate_session(self.owner_session):
+                    reason = "Bridge password session expired"
+                elif time.monotonic() - self.last_browser_ping > (
+                    STARTUP_GRACE_SECONDS if self.phase == "preparing" else BROWSER_LEASE_SECONDS
+                ):
+                    reason = "Browser heartbeat absent for 30 seconds"
+                elif not session.get("unlocked"):
+                    reason = "Windows login / protected desktop"
+                elif self.phase in {"ready", "streaming"} and not status.get("engine_alive"):
+                    reason = status.get("error") or "Native video engine exited"
+                # Frame progress is handled by the browser's renderer retry. Hidden
+                # tabs may intentionally stop presenting frames. Neither condition
+                # should release a healthy native display lease.
+                if reason and not self.lock.locked():
+                    await self.restore(reason=reason)
+        except Exception as exc:
+            now = time.monotonic()
+            if self.ipc_failed_at is None:
+                self.ipc_failed_at = now
+                LOG.warning("Console IPC interrupted; preserving lease during recovery: %s", exc)
+            if not self.owner_session:
+                # Cold unlocked startup should not wait out the active-stream
+                # grace period before starting its missing interactive task.
+                self.status = {}
+                await self.ensure_console_agent()
+            if now - self.ipc_failed_at >= IPC_GRACE_SECONDS:
+                self.status = {}
+                self.reason = "Console agent unavailable: " + str(exc)[:200]
+                if self.owner_session and not self.lock.locked():
+                    with contextlib.suppress(Exception):
+                        await self.restore(reason=self.reason)
+                await self.ensure_console_agent()
+
+    async def _watch(self):
+        while True:
+            await self.check_once()
+            await asyncio.sleep(1)
+
+    async def ensure_console_agent(self, restart=False):
+        """Recover the installed owned task without prompts or elevation.
+
+        Before login the interactive task cannot run; VNC remains available.
+        After login, retries also recover a missed logon trigger.
+        """
+        now = time.monotonic()
+        if os.name != "nt" or now - self.last_agent_restart < 15:
+            return
+        self.last_agent_restart = now
+
+        def start_task():
+            commands = [["schtasks.exe", "/Run", "/TN", "PreVNC-ConsoleAgent"]]
+            if restart:
+                commands.insert(0, ["schtasks.exe", "/End", "/TN", "PreVNC-ConsoleAgent"])
+            for command in commands:
+                subprocess.run(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=8,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if restart and command[1] == "/End":
+                    time.sleep(1)
+
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            await asyncio.to_thread(start_task)
+
+    async def close(self):
+        for release in self.pending_releases:
+            release.cancel()
+        await asyncio.gather(*self.pending_releases, return_exceptions=True)
+        self.pending_releases.clear()
+        if self.task:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
+        try:
+            await self.restore(reason="Launcher stopped")
+        finally:
+            if self.client:
+                await self.client.close()

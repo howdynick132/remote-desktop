@@ -1,0 +1,14 @@
+This distribution includes noVNC 1.6.0 (MPL-2.0; see vendor/noVNC/LICENSE.txt
+and AUTHORS, including third-party notices under vendor/noVNC/vendor).
+Source: https://github.com/novnc/noVNC/tree/v1.6.0
+
+It also includes the unmodified signed UltraVNC 1.8.2.4 x64 installer. UltraVNC
+is free software under GPL-2.0; its installer includes upstream notices.
+Version and corresponding source release: https://uvnc.com/downloads.html
+Source repository: https://github.com/ultravnc/UltraVNC
+
+Setup obtains Python 3.12.10 (PSF license), cloudflared (Apache-2.0), Sunshine
+(GPL-3.0), Moonlight Web Stream (GPL-3.0), and Microsoft Visual C++ Redistributable
+from their official release sources. Their licenses/notices remain in upstream
+installations/archives. Pinned sources and hashes are in config/setup.lock.json
+and vendor/streaming.lock.json. Python package licenses are installed in .venv.

@@ -1,0 +1,255 @@
+# Requires Windows PowerShell 5.1, supplied with Windows 11.
+[CmdletBinding()]
+param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild)
+
+$ErrorActionPreference = 'Stop'
+$SetupRoot = $PSScriptRoot
+
+function Test-Administrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    return ([Security.Principal.WindowsPrincipal]$identity).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Assert-SetupPlatform {
+    $os = Get-CimInstance Win32_OperatingSystem
+    if ([int]$os.BuildNumber -lt 22000 -or $os.ProductType -ne 1) {
+        throw 'This package requires Windows 11.'
+    }
+    $architecture = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine')
+    if ($architecture -ne 'AMD64' -or -not [Environment]::Is64BitProcess) {
+        throw 'This package requires x64 Windows 11. Windows on ARM is not supported.'
+    }
+    if ($SetupRoot.StartsWith('\\')) {
+        throw 'Extract the zip to a local NTFS drive before running setup.'
+    }
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($SetupRoot))
+    if ($drive.DriveFormat -ne 'NTFS') {
+        throw 'Extract the zip to an NTFS drive so private files can have Windows access permissions.'
+    }
+}
+
+function Assert-PackageIntegrity {
+    $manifestPath = Join-Path $SetupRoot 'package-manifest.json'
+    if (!(Test-Path -LiteralPath $manifestPath)) {
+        # Git clones and GitHub source ZIPs have no generated release manifest.
+        # Dependency archives remain checksum-pinned in both installation modes.
+        foreach ($required in @('project.json','launch.py','config\setup.lock.json','scripts\bootstrap.ps1','scripts\install_novnc.ps1')) {
+            if (!(Test-Path -LiteralPath (Join-Path $SetupRoot $required) -PathType Leaf)) { throw "Incomplete source installation: $required" }
+        }
+        Write-Host 'Source checkout detected. Downloaded dependencies will be checksum-verified.'
+        return
+    }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $prefix = [IO.Path]::GetFullPath($SetupRoot).TrimEnd('\') + '\'
+    foreach ($entry in $manifest.files) {
+        $path = [IO.Path]::GetFullPath((Join-Path $SetupRoot $entry.path))
+        if (!$path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Invalid path in package manifest.'
+        }
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Package file missing: $($entry.path)" }
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.sha256) {
+            throw "Package file changed or damaged: $($entry.path). Extract a fresh copy of the zip."
+        }
+    }
+    Write-Host "Package integrity verified ($($manifest.files.Count) files)."
+}
+
+function Get-VerifiedDownload($Spec) {
+    $directory = Join-Path $SetupRoot 'vendor\installers'
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $path = Join-Path $directory $Spec.file
+    if (!(Test-Path -LiteralPath $path)) {
+        if (!$Spec.url) { throw "Bundled installer missing: $($Spec.file). Extract the complete zip." }
+        Write-Host "Downloading $($Spec.file)..."
+        $partial = "$path.partial"
+        Invoke-WebRequest -UseBasicParsing -Uri $Spec.url -OutFile $partial
+        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Spec.sha256) {
+            Remove-Item -LiteralPath $partial -Force
+            throw "Download checksum failed: $($Spec.file). Nothing from this download was executed."
+        }
+        Move-Item -LiteralPath $partial -Destination $path -Force
+    }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Spec.sha256) {
+        throw "Installer checksum failed: $($Spec.file). Remove this cached installer and rerun setup."
+    }
+    if ($Spec.publisher) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $path
+        $publisher = 'CN=' + [regex]::Escape($Spec.publisher) + '(,|$)'
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch $publisher) {
+            throw "Installer publisher verification failed: $($Spec.file)."
+        }
+    }
+    return $path
+}
+
+function Invoke-DependencyInstaller([string]$Path, [string]$Arguments) {
+    $process = Start-Process -FilePath $Path -ArgumentList $Arguments -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -notin @(0, 1638, 3010)) {
+        throw "Dependency installer failed: $([IO.Path]::GetFileName($Path)) (exit $($process.ExitCode))."
+    }
+    if ($process.ExitCode -eq 3010) { Write-Warning 'Windows requested a restart. Restart after setup before testing remote access.' }
+}
+
+function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @()) {
+    $global:LASTEXITCODE = 0
+    & $File @CommandArguments | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "$([IO.Path]::GetFileName($File)) failed (exit $LASTEXITCODE). Check the message above and rerun setup."
+    }
+}
+
+function Find-SetupPython {
+    $candidates = @(
+        (Join-Path $env:ProgramFiles 'Python312\python.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe')
+    )
+    if (Get-Command py.exe -ErrorAction SilentlyContinue) {
+        try {
+            $found = & py.exe -3.12 -c 'import sys; print(sys.executable)' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $found) { $candidates = @([string]$found) + $candidates }
+        }
+        catch { $found = $null } # A launcher without Python 3.12 is normal on a fresh PC.
+    }
+    foreach ($candidate in $candidates) {
+        if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        & $candidate -c 'import sys, struct; sys.exit(0 if sys.version_info[:2] == (3, 12) and struct.calcsize(''P'') == 8 else 1)'
+        if ($LASTEXITCODE -eq 0) { return $candidate }
+    }
+    return $null
+}
+
+function ConvertFrom-PrivateInput([Security.SecureString]$Value) {
+    $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Value)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+}
+
+function Set-PrivateFileAcl([string]$Path) {
+    # Preserve the file's owner/group and avoid requesting SACL privileges on
+    # reruns under Windows PowerShell 5.1.
+    $acl = Get-Acl -LiteralPath $Path
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($rule) }
+    $allow = [Security.AccessControl.AccessControlType]::Allow
+    foreach ($sid in @(
+        [Security.Principal.WindowsIdentity]::GetCurrent().User,
+        [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'),
+        [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    )) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, [Security.AccessControl.FileSystemRights]::FullControl, $allow))
+    }
+    # Persist only the modified DACL through .NET. Set-Acl's provider may also
+    # try to persist SACL data, which requires SeSecurityPrivilege on reruns.
+    [IO.File]::SetAccessControl($Path, $acl)
+}
+
+function New-BridgePassword {
+    $path = Join-Path $SetupRoot 'config\private.txt'
+    if (Test-Path -LiteralPath $path) {
+        Set-PrivateFileAcl $path
+        Write-Host 'Keeping the bridge password already configured on this PC.'
+        return
+    }
+    Write-Host 'Choose a new bridge password (at least 12 characters). Input is hidden.'
+    while ($true) {
+        $first = Read-Host 'New bridge password' -AsSecureString
+        $second = Read-Host 'Confirm bridge password' -AsSecureString
+        try {
+            $plain = ConvertFrom-PrivateInput $first
+            $confirmation = ConvertFrom-PrivateInput $second
+            if ($plain.Length -lt 12 -or $plain -ne $plain.Trim() -or $plain -match '\p{Cc}') {
+                Write-Host 'Use at least 12 characters, with no leading/trailing whitespace or control characters.'
+                continue
+            }
+            if ($plain -cne $confirmation) { Write-Host 'Passwords did not match. Try again.'; continue }
+            # Apply the ACL before any secret bytes are written.
+            New-Item -ItemType File -Path $path -ErrorAction Stop | Out-Null
+            Set-PrivateFileAcl $path
+            [IO.File]::WriteAllText($path, "gateway_password=$plain", [Text.UTF8Encoding]::new($false))
+            Write-Host 'Saved the new bridge password with restricted Windows permissions.'
+            break
+        }
+        finally {
+            $plain = $null
+            $confirmation = $null
+            $first.Dispose()
+            $second.Dispose()
+        }
+    }
+}
+
+function Invoke-RemoteDesktopSetup {
+    Assert-SetupPlatform
+    Assert-PackageIntegrity
+    if ($CheckOnly) { Write-Host 'Package check passed. No installation or configuration changes made.'; return }
+    if (!(Test-Administrator)) { throw 'Run setup.cmd and accept the Windows administrator prompt.' }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $ProgressPreference = 'SilentlyContinue'
+    New-Item -ItemType Directory -Path (Join-Path $SetupRoot 'logs') -Force | Out-Null
+    $lock = Get-Content -LiteralPath (Join-Path $SetupRoot 'config\setup.lock.json') -Raw | ConvertFrom-Json
+    New-BridgePassword
+    Write-Host 'Installing dependencies. Internet access is required.'
+    $python = Find-SetupPython
+    if (!$python) {
+        $installer = Get-VerifiedDownload $lock.python
+        Invoke-DependencyInstaller $installer '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1 Include_pip=1 Include_test=0 Include_doc=0 Shortcuts=0'
+        $python = Find-SetupPython
+        if (!$python) { throw 'Python 3.12 x64 was not found after installation. Restart Windows, then rerun setup.cmd.' }
+    }
+    $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
+    if (!(Test-Path -LiteralPath $venv)) {
+        Invoke-SetupCommand $python @('-m', 'venv', (Join-Path $SetupRoot '.venv'))
+    }
+    Invoke-SetupCommand $venv @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $SetupRoot 'requirements.txt'))
+    $vcInstaller = Get-VerifiedDownload $lock.vc_runtime
+    Invoke-DependencyInstaller $vcInstaller '/install /quiet /norestart'
+    if (!(Get-Command git.exe -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'))) {
+        $gitInstaller = Get-VerifiedDownload $lock.git
+        Invoke-DependencyInstaller $gitInstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCANCEL'
+    }
+    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_novnc.ps1')
+    $tunnel = Get-VerifiedDownload $lock.cloudflared
+    $tools = Join-Path $SetupRoot 'vendor\tools'
+    New-Item -ItemType Directory -Path $tools -Force | Out-Null
+    Copy-Item -LiteralPath $tunnel -Destination (Join-Path $tools 'cloudflared.exe') -Force
+    $uvncInstaller = Get-VerifiedDownload $lock.ultravnc
+    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\bootstrap.ps1') @($uvncInstaller)
+    if ($PreVncOnly) {
+        Copy-Item -LiteralPath (Join-Path $SetupRoot 'config\streaming.example.json') -Destination (Join-Path $SetupRoot 'config\streaming.json') -Force
+        Write-Host 'PreVNC-only mode selected.'
+    }
+    else {
+        Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1')
+    }
+    Invoke-SetupCommand $venv @('-c', 'import aiohttp; from Crypto.Cipher import DES; print(''Python dependencies verified.'')')
+    Invoke-SetupCommand $venv @((Join-Path $SetupRoot 'launch.py'), '--check')
+    Invoke-SetupCommand (Join-Path $tools 'cloudflared.exe') @('--version')
+    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1')
+    Write-Host ''
+    Write-Host 'Setup complete. In a NEW terminal or SSH connection, run remote from anywhere.'
+    Write-Host 'Select Start, open the printed URL, and enter the bridge password you chose.'
+    Write-Host 'For lock/login access, sign in with THIS PC''s own Windows account.'
+    Write-Host 'Keep this folder in place. The console task points to it.'
+}
+
+# Functions can be loaded into an isolated setup test without executing installation.
+if ($MyInvocation.InvocationName -ne '.') {
+    try {
+        if (!$CheckOnly -and !(Test-Administrator)) {
+            $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -ElevatedChild' -f $PSCommandPath
+            if ($PreVncOnly) { $arguments += ' -PreVncOnly' }
+            # This window is interactive: the recipient types their new password here.
+            $process = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
+            exit $process.ExitCode
+        }
+        Invoke-RemoteDesktopSetup
+        if ($ElevatedChild) { Read-Host 'Press Enter to close setup' | Out-Null }
+    }
+    catch {
+        Write-Host "Setup failed: $($_.Exception.Message)" -ForegroundColor Red
+        if ($ElevatedChild) { Read-Host 'Press Enter to close setup' | Out-Null }
+        exit 1
+    }
+}

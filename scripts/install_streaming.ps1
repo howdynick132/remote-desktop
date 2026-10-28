@@ -1,0 +1,48 @@
+[CmdletBinding()]
+param([switch]$Offline, [switch]$ProvisionOnly)
+$ErrorActionPreference='Stop'
+$projectRoot=Split-Path $PSScriptRoot -Parent
+$python=Join-Path $projectRoot '.venv\Scripts\python.exe'
+$activeEngines=Get-CimInstance Win32_Process | Where-Object {
+    $_.Name -in @('sunshine.exe','web-server.exe','streamer.exe') -and
+    $_.ExecutablePath -and $_.ExecutablePath.StartsWith($projectRoot,[StringComparison]::OrdinalIgnoreCase)
+}
+if($activeEngines) {throw 'Stop remote gaming before rebuilding its running engine files.'}
+$existingAgent=$null
+if(!$ProvisionOnly) {$existingAgent=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue}
+if($existingAgent) {
+    Stop-ScheduledTask -TaskName 'PreVNC-ConsoleAgent'
+    $agentDeadline=(Get-Date).AddSeconds(15)
+    do {Start-Sleep -Milliseconds 200} while ((Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent').State -ne 'Ready' -and (Get-Date) -lt $agentDeadline)
+}
+$manifest=Get-Content -LiteralPath (Join-Path $projectRoot 'vendor\streaming.lock.json') -Raw | ConvertFrom-Json
+$downloads=Join-Path $projectRoot 'vendor\downloads'
+New-Item -ItemType Directory -Path $downloads -Force | Out-Null
+foreach($entry in @(
+    @{Spec=$manifest.sunshine; Archive='sunshine-v2026.914.233613.zip'; Destination='vendor\sunshine'},
+    @{Spec=$manifest.moonlight_web; Archive='moonlight-web-v2.10.0.zip'; Destination='vendor\moonlight-web'}
+)) {
+    $archive=Join-Path $downloads $entry.Archive
+    if(!(Test-Path -LiteralPath $archive)) {
+        if($Offline) {throw "Offline archive missing: $archive"}
+        Invoke-WebRequest -Uri $entry.Spec.url -OutFile $archive
+    }
+    if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $entry.Spec.sha256) {
+        throw "Release digest mismatch: $archive. Nothing from this archive will be run."
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $projectRoot $entry.Destination) -Force
+}
+& "$PSScriptRoot\build_display_helper.ps1"
+& $python "$PSScriptRoot\patch_moonlight.py"
+if($LASTEXITCODE -ne 0) {throw 'Pinned browser patch failed.'}
+$runtime=Join-Path $projectRoot 'logs\runtime'
+New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+$account=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+& icacls.exe $runtime /inheritance:r /grant:r "${account}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+if($LASTEXITCODE -ne 0) {throw 'Could not protect private runtime credentials.'}
+& $python "$PSScriptRoot\prepare_streaming.py"
+if($LASTEXITCODE -ne 0) {throw 'Runtime provisioning failed.'}
+if(!$ProvisionOnly) {& "$PSScriptRoot\install_console_agent.ps1"}
+else {Write-Output 'Provision-only mode: no console task was registered, stopped or started.'}
+Write-Output 'Gaming engine installed. No capture or display changes until an authenticated browser requests gaming.'
+Write-Output 'Direct WebRTC may require the optional narrow UDP firewall rule. WSS video fallback is available without it.'

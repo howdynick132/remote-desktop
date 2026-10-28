@@ -1,0 +1,272 @@
+import asyncio
+import struct
+from pathlib import Path
+from types import SimpleNamespace
+
+from aiohttp import WSMsgType
+from aiohttp.test_utils import TestClient, TestServer
+
+from pre_vnc.config import Settings
+from pre_vnc.gateway import create_app
+from pre_vnc.rfb import vnc_auth_response
+
+
+async def test_login_protects_desktop(tmp_path: Path) -> None:
+    web = tmp_path / "web"
+    (web / "assets").mkdir(parents=True)
+    (web / "public").mkdir(parents=True)
+    (web / "login.html").write_text("<form>login</form>{{ERROR}}", encoding="utf-8")
+    (web / "desktop.html").write_text("desktop", encoding="utf-8")
+    (web / "assets" / "app.css").write_text("", encoding="utf-8")
+    (web / "public" / "login.css").write_text("", encoding="utf-8")
+    settings = Settings(tmp_path, "a sufficiently long gateway secret", "abcdefgh")
+    server = TestServer(create_app(settings))
+    client = TestClient(server)
+    await client.start_server()
+    try:
+        response = await client.get("/desktop", allow_redirects=False)
+        assert response.status == 302
+        response = await client.post("/login", data={"password": settings.gateway_password}, allow_redirects=False)
+        assert response.status == 302
+        assert "pre-vnc-local" in response.cookies
+    finally:
+        await client.close()
+
+
+async def test_login_rate_limit(tmp_path: Path, monkeypatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("pre_vnc.gateway.time", SimpleNamespace(time=lambda: now[0]))
+    web = tmp_path / "web"
+    (web / "assets").mkdir(parents=True)
+    (web / "public").mkdir(parents=True)
+    (web / "login.html").write_text("<form>login</form>{{ERROR}}", encoding="utf-8")
+    (web / "desktop.html").write_text("desktop", encoding="utf-8")
+    (web / "public" / "login.css").write_text("", encoding="utf-8")
+    settings = Settings(tmp_path, "a sufficiently long gateway secret", "abcdefgh")
+    server = TestServer(create_app(settings))
+    client = TestClient(server)
+    await client.start_server()
+    try:
+        for attempts in (1, 2):
+            response = await client.post("/login", data={"password": "wrong"})
+            assert response.status == 401
+            body = await response.text()
+            assert "<form>login</form>" in body
+            assert f"{3 - attempts} attempt" in body
+        response = await client.post("/login", data={"password": "wrong"})
+        assert response.status == 429
+        body = await response.text()
+        assert "<form>login</form>" in body
+        assert "Too many failed attempts" in body
+        assert "30 seconds" in body
+        now[0] = 1029.99
+        response = await client.post("/login", data={"password": settings.gateway_password}, allow_redirects=False)
+        assert response.status == 429
+        # Another source is independent, and blocked retries do not extend the window.
+        response = await client.post("/login", data={"password": settings.gateway_password},
+                                     headers={"CF-Connecting-IP": "192.0.2.5"}, allow_redirects=False)
+        assert response.status == 302
+        now[0] = 1030.0
+        response = await client.post("/login", data={"password": settings.gateway_password}, allow_redirects=False)
+        assert response.status == 302
+    finally:
+        await client.close()
+
+
+async def test_websocket_reaches_server_init_through_ultravnc_rfb33_fallback(
+    tmp_path: Path,
+) -> None:
+    web = tmp_path / "web"
+    (web / "assets").mkdir(parents=True)
+    (web / "public").mkdir(parents=True)
+    (web / "login.html").write_text("<form>login</form>{{ERROR}}", encoding="utf-8")
+    (web / "desktop.html").write_text("desktop", encoding="utf-8")
+    (web / "public" / "login.css").write_text("", encoding="utf-8")
+    password = "abcdefgh"
+    challenge = bytes(range(16))
+    connections = 0
+    backend_completed = asyncio.Event()
+
+    async def fake_ultravnc(reader, writer) -> None:
+        nonlocal connections
+        connections += 1
+        writer.write(b"RFB 003.008\n")
+        await writer.drain()
+        if connections == 1:
+            assert await reader.readexactly(12) == b"RFB 003.008\n"
+            writer.write(b"\x03\x11rh")
+            await writer.drain()
+            await reader.read()
+            writer.close()
+            return
+
+        assert await reader.readexactly(12) == b"RFB 003.003\n"
+        writer.write(b"\x00\x00\x00\x02" + challenge)
+        await writer.drain()
+        assert await reader.readexactly(16) == vnc_auth_response(challenge, password)
+        writer.write(b"\x00\x00\x00\x00")
+        await writer.drain()
+        assert await reader.readexactly(1) == b"\x01"
+        name = b"Test framebuffer"
+        server_init = struct.pack(
+            ">HHBBBBHHHBBBxxxI",
+            800,
+            600,
+            32,
+            24,
+            0,
+            1,
+            255,
+            255,
+            255,
+            16,
+            8,
+            0,
+            len(name),
+        ) + name
+        writer.write(server_init)
+        await writer.drain()
+        backend_completed.set()
+        await reader.read()
+        writer.close()
+
+    backend_server = await asyncio.start_server(fake_ultravnc, "127.0.0.1", 0)
+    backend_port = backend_server.sockets[0].getsockname()[1]
+    settings = Settings(tmp_path, "gateway-secret", password, vnc_port=backend_port)
+    server = TestServer(create_app(settings))
+    client = TestClient(server)
+    await client.start_server()
+    try:
+        login = await client.post(
+            "/login",
+            data={"password": settings.gateway_password},
+            allow_redirects=False,
+        )
+        cookie = login.cookies["pre-vnc-local"].value
+        origin = str(client.make_url("")).rstrip("/")
+        ws = await client.ws_connect(
+            "/websockify",
+            headers={
+                "Origin": origin,
+                "Cookie": f"pre-vnc-local={cookie}",
+            },
+        )
+        assert (await ws.receive(timeout=1)).data == b"RFB 003.008\n"
+        await ws.send_bytes(b"RFB 003.008\n")
+        assert (await ws.receive(timeout=1)).data == b"\x01\x01"
+        await ws.send_bytes(b"\x01")
+        assert (await ws.receive(timeout=1)).data == b"\x00\x00\x00\x00"
+        await ws.send_bytes(b"\x01")
+        server_init = await ws.receive(timeout=1)
+        assert server_init.type is WSMsgType.BINARY
+        assert server_init.data.startswith(struct.pack(">HH", 800, 600))
+        await asyncio.wait_for(backend_completed.wait(), timeout=1)
+        await ws.close()
+    finally:
+        await client.close()
+        backend_server.close()
+        await backend_server.wait_closed()
+
+
+async def test_websocket_can_reconnect_after_ultravnc_backend_restart(
+    tmp_path: Path,
+) -> None:
+    web = tmp_path / "web"
+    (web / "assets").mkdir(parents=True)
+    (web / "public").mkdir(parents=True)
+    (web / "login.html").write_text("<form>login</form>{{ERROR}}", encoding="utf-8")
+    (web / "desktop.html").write_text("desktop", encoding="utf-8")
+    (web / "public" / "login.css").write_text("", encoding="utf-8")
+    password = "abcdefgh"
+    challenge = bytes(range(16))
+    connections = 0
+    keep_second_open = asyncio.Event()
+    name = b"Winlogon framebuffer"
+    server_init = struct.pack(
+        ">HHBBBBHHHBBBxxxI",
+        1024,
+        768,
+        32,
+        24,
+        0,
+        1,
+        255,
+        255,
+        255,
+        16,
+        8,
+        0,
+        len(name),
+    ) + name
+
+    async def fake_ultravnc(reader, writer) -> None:
+        nonlocal connections
+        connections += 1
+        this_connection = connections
+        writer.write(b"RFB 003.008\n")
+        await writer.drain()
+        assert await reader.readexactly(12) == b"RFB 003.008\n"
+        writer.write(b"\x01\x02" + challenge)
+        await writer.drain()
+        assert await reader.readexactly(1) == b"\x02"
+        assert await reader.readexactly(16) == vnc_auth_response(challenge, password)
+        writer.write(b"\x00\x00\x00\x00")
+        await writer.drain()
+        assert await reader.readexactly(1) == b"\x01"
+        writer.write(server_init)
+        await writer.drain()
+        if this_connection == 1:
+            writer.close()
+            await writer.wait_closed()
+            return
+        await keep_second_open.wait()
+        writer.close()
+        await writer.wait_closed()
+
+    async def connect_browser(client, cookie, origin):
+        ws = await client.ws_connect(
+            "/websockify",
+            headers={
+                "Origin": origin,
+                "Cookie": f"pre-vnc-local={cookie}",
+            },
+        )
+        assert (await ws.receive(timeout=1)).data == b"RFB 003.008\n"
+        await ws.send_bytes(b"RFB 003.008\n")
+        assert (await ws.receive(timeout=1)).data == b"\x01\x01"
+        await ws.send_bytes(b"\x01")
+        assert (await ws.receive(timeout=1)).data == b"\x00\x00\x00\x00"
+        await ws.send_bytes(b"\x01")
+        init = await ws.receive(timeout=1)
+        assert init.type is WSMsgType.BINARY
+        assert init.data.startswith(struct.pack(">HH", 1024, 768))
+        return ws
+
+    backend_server = await asyncio.start_server(fake_ultravnc, "127.0.0.1", 0)
+    backend_port = backend_server.sockets[0].getsockname()[1]
+    settings = Settings(tmp_path, "gateway-secret", password, vnc_port=backend_port)
+    server = TestServer(create_app(settings))
+    client = TestClient(server)
+    await client.start_server()
+    try:
+        login = await client.post(
+            "/login",
+            data={"password": settings.gateway_password},
+            allow_redirects=False,
+        )
+        cookie = login.cookies["pre-vnc-local"].value
+        origin = str(client.make_url("")).rstrip("/")
+
+        first = await connect_browser(client, cookie, origin)
+        closed = await first.receive(timeout=1)
+        assert closed.type in {WSMsgType.CLOSE, WSMsgType.CLOSED}
+
+        second = await connect_browser(client, cookie, origin)
+        assert connections == 2
+        keep_second_open.set()
+        await second.close()
+    finally:
+        keep_second_open.set()
+        await client.close()
+        backend_server.close()
+        await backend_server.wait_closed()

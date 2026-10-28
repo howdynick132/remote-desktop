@@ -1,0 +1,156 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string]$InstallerPath
+)
+
+$ErrorActionPreference = 'Stop'
+function Set-SecretAcl([string]$Path) {
+    $acl = Get-Acl -LiteralPath $Path
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { [void] $acl.RemoveAccessRuleAll($rule) }
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    $inheritance = [System.Security.AccessControl.InheritanceFlags]::None
+    $propagation = [System.Security.AccessControl.PropagationFlags]::None
+    $readWrite = [System.Security.AccessControl.FileSystemRights]::Read -bor [System.Security.AccessControl.FileSystemRights]::Write
+    $identities = @(
+        @([System.Security.Principal.NTAccount]::new($env:USERDOMAIN, $env:USERNAME), $readWrite),
+        @([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'), [System.Security.AccessControl.FileSystemRights]::FullControl),
+        @([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [System.Security.AccessControl.FileSystemRights]::FullControl)
+    )
+    foreach ($entry in $identities) {
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($entry[0], $entry[1], $inheritance, $propagation, $allow)
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+function ConvertTo-UltraVncPasswordIni([string]$Password) {
+    # UltraVNC's setpasswd source encrypts the first eight password bytes with
+    # DES and this fixed key. WritePrivateProfileStruct then appends the byte-sum
+    # checksum. Doing it here avoids UltraVNC's interactive restart prompts.
+    $plain = [byte[]]::new(8)
+    $passwordBytes = [Text.Encoding]::ASCII.GetBytes($Password)
+    [Array]::Copy($passwordBytes, 0, $plain, 0, [Math]::Min(8, $passwordBytes.Length))
+    $des = [Security.Cryptography.DES]::Create()
+    try {
+        $des.Mode = [Security.Cryptography.CipherMode]::ECB
+        $des.Padding = [Security.Cryptography.PaddingMode]::None
+        # UltraVNC's bundled DES implementation reads each fixed-key byte in
+        # reverse bit order compared with .NET's standards-compliant DES API.
+        $des.Key = [byte[]]@(232, 74, 214, 96, 196, 114, 26, 224)
+        $encrypted = $des.CreateEncryptor().TransformFinalBlock($plain, 0, $plain.Length)
+    }
+    finally {
+        $des.Dispose()
+    }
+    $checksum = 0
+    foreach ($byte in $encrypted) { $checksum = ($checksum + $byte) -band 0xFF }
+    $hex = -join ($encrypted | ForEach-Object { $_.ToString('X2') })
+    return "$hex$($checksum.ToString('X2'))"
+}
+function Grant-ServiceLifecycleAccess([string]$ServiceName) {
+    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $sddlOutput = & sc.exe sdshow $ServiceName 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Could not read $ServiceName permissions." }
+    $sddl = $sddlOutput | Where-Object { $_ -match '^\s*D:' } | Select-Object -First 1
+    if (-not $sddl) { throw "$ServiceName permissions were empty." }
+    $sddl = $sddl.Trim()
+    if ($sddl -match ";;;$([regex]::Escape($currentSid))\)") { return }
+    $ace = "(A;;LCRPWP;;;$currentSid)"
+    $saclIndex = $sddl.IndexOf('S:')
+    if ($saclIndex -ge 0) {
+        $sddl = $sddl.Insert($saclIndex, $ace)
+    }
+    else {
+        $sddl += $ace
+    }
+    & sc.exe sdset $ServiceName $sddl | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not grant $ServiceName lifecycle permissions." }
+}
+if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this script from an elevated PowerShell session.'
+}
+
+$root = Split-Path -Parent $PSScriptRoot
+$secret = Join-Path $root 'config\private.txt'
+if (-not (Test-Path -LiteralPath $secret)) { throw "Create $secret before bootstrap." }
+$line = Get-Content -LiteralPath $secret | Where-Object { $_ -match '^gateway_password=' } | Select-Object -First 1
+if (-not $line) { throw 'config/private.txt has no gateway_password entry.' }
+$gatewayPassword = $line.Substring('gateway_password='.Length).Trim()
+if ($gatewayPassword.Length -lt 8) { throw 'gateway_password must be at least 8 characters.' }
+if (-not (Test-Path -LiteralPath $InstallerPath)) { throw "Installer not found: $InstallerPath" }
+
+$expectedHash = '9EF5C8275AA0431F058369305C444D7303ADC807A9E4B80BC9FFAD7C3BF210B2'
+$actualHash = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash
+if ($actualHash -ne $expectedHash) {
+    throw "Unexpected UltraVNC installer SHA256: $actualHash"
+}
+
+$signature = Get-AuthenticodeSignature -LiteralPath $InstallerPath
+$expectedSignerThumbprint = 'C09BFAB9E1A10CAC52FE664084C4DF77452A44AE'
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $expectedSignerThumbprint) {
+    throw 'UltraVNC installer signature is not the expected pinned publisher signature.'
+}
+
+# Same deterministic backend password as pre_vnc.config. It is never shown by the UI.
+$hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($gatewayPassword))
+$digest = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes('pre-vnc/internal-vnc-password/v1'))
+$vncPassword = [Convert]::ToBase64String($digest).Replace('+','-').Replace('/','_').TrimEnd('=').Substring(0,8)
+
+# Explicitly select the protected-desktop capable server and Windows service.
+# Do not rerun the installer during ordinary password/config updates: UltraVNC
+# can queue an interactive restart question for every repeated installer run.
+function Find-WinVnc {
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (!$base) { continue }
+        foreach ($relative in @('uvnc bvba\UltraVNC\winvnc.exe', 'UltraVNC\winvnc.exe')) {
+            $candidate = Join-Path $base $relative
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return Get-Item -LiteralPath $candidate }
+        }
+    }
+    return $null
+}
+$winVnc = Find-WinVnc
+$service = Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue
+if (-not $winVnc -or -not $service) {
+    # Installer TYPE "server" is not COMPONENT "server". Request the actual
+    # component identifier; otherwise a successful install can omit winvnc.exe.
+    $installDirectory = Join-Path $env:ProgramFiles 'uvnc bvba\UltraVNC'
+    New-Item -ItemType Directory -Path (Join-Path $root 'logs') -Force | Out-Null
+    $install = Start-Process -FilePath $InstallerPath -ArgumentList @(
+        '/verysilent', '/suppressmsgboxes', '/norestart', '/sp-',
+        '/type=custom', '/components=UltraVNC_Server', '/tasks=installservice',
+        ('/dir="{0}"' -f $installDirectory), ('/log="{0}"' -f (Join-Path $root 'logs\ultravnc-setup.log'))
+    ) -Wait -PassThru -WindowStyle Hidden
+    if ($install.ExitCode -notin @(0, 3010)) { throw "UltraVNC installation failed (exit $($install.ExitCode))." }
+    $winVnc = Find-WinVnc
+}
+$iniDirectory = Join-Path $env:ProgramData 'UltraVNC'
+New-Item -ItemType Directory -Force -Path $iniDirectory | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'config\ultravnc.ini.template') -Destination (Join-Path $iniDirectory 'ultravnc.ini') -Force
+
+if (-not $winVnc) { throw 'UltraVNC winvnc.exe was not installed.' }
+
+# A silent installer may preserve a viewer-only feature selection from a prior run.
+# `-install` is the official server command and ensures this instance is a service.
+if (-not (Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue)) {
+    & $winVnc.FullName -install
+    Start-Sleep -Seconds 1
+}
+if (-not (Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue)) {
+    throw 'UltraVNC could not register uvnc_service.'
+}
+$iniPath = Join-Path $iniDirectory 'ultravnc.ini'
+$iniText = [IO.File]::ReadAllText($iniPath)
+$encodedVncPassword = ConvertTo-UltraVncPasswordIni $vncPassword
+$iniText = [regex]::Replace($iniText, '(?m)^passwd=.*$', "passwd=$encodedVncPassword")
+[IO.File]::WriteAllText($iniPath, $iniText, [Text.Encoding]::ASCII)
+if (-not ((Get-Content -LiteralPath (Join-Path $iniDirectory 'ultravnc.ini')) -match '^passwd=.{1,}')) {
+    throw 'UltraVNC did not write the internal VNC password to ultravnc.ini.'
+}
+
+Set-Service -Name 'uvnc_service' -StartupType Manual
+Grant-ServiceLifecycleAccess 'uvnc_service'
+Stop-Service -Name 'uvnc_service' -Force -ErrorAction SilentlyContinue
+Set-SecretAcl $secret
+Set-SecretAcl $iniPath
+Write-Host 'Pre-VNC configured for launch-only service use.'

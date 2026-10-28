@@ -1,0 +1,12 @@
+{
+  "_note": "Copy to streaming.json; false retains PreVNC-only access. Video is 1080p60. host_width/host_height optionally select the desktop size; game_width/game_height optionally select a separate foreground fullscreen size, GPU-scaled to the stream. Physical refresh and DPI are unchanged.",
+  "enabled": false,
+  "width": 1920,
+  "height": 1080,
+  "fps": 60,
+  "bitrate_kbps": 20000,
+  "preserve_refresh_rate": true,
+  "agent_port": 6082,
+  "backend": "http://127.0.0.1:6083",
+  "identity": "bridge"
+}

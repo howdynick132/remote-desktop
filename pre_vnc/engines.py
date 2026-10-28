@@ -1,0 +1,208 @@
+"""Console agent's native engine lifecycle and one-time localhost pairing."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import secrets as random_secrets
+from pathlib import Path
+
+import aiohttp
+
+from .processes import OwnedJob
+
+
+class Engines:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.runtime = root / "logs" / "runtime"
+        self.sunshine = root / "vendor" / "sunshine" / "Sunshine" / "sunshine.exe"
+        self.web_root = root / "vendor" / "moonlight-web" / "package"
+        self.processes: list[subprocess.Popen] = []
+        self.logs = []
+        self.job: OwnedJob | None = None
+        self.host_id: int | None = None
+        self.app_id: int | None = None
+        self.cursor_epoch = None
+
+    def alive(self) -> bool:
+        return len(self.processes) == 2 and all(p.poll() is None for p in self.processes)
+
+    def _spawn(self, command: list[str], cwd: Path, log: str) -> None:
+        stream = (self.root / "logs" / log).open("ab", buffering=0)
+        self.logs.append(stream)
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self.processes.append(process)
+        assert self.job is not None
+        self.job.add(process)
+
+    async def start(self) -> dict:
+        if self.alive() and self.host_id is not None:
+            return {"host_id": self.host_id, "app_id": self.app_id, "cursor_epoch": self.cursor_epoch}
+        await self.stop()
+        secrets = json.loads((self.runtime / "engine-secrets.json").read_text(encoding="utf-8"))
+        conf = self.runtime / "sunshine.conf"
+        if not (self.runtime / "sunshine-state.json").exists():
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [
+                    str(self.sunshine),
+                    str(conf),
+                    "--creds",
+                    secrets["sunshine_user"],
+                    secrets["sunshine_password"],
+                ],
+                cwd=self.sunshine.parent,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if result.returncode:
+                raise RuntimeError("Could not initialize local Sunshine credentials")
+        self.job = OwnedJob()
+        try:
+            self._spawn(
+                [str(self.sunshine), str(conf)], self.sunshine.parent, "sunshine-process.log"
+            )
+            self.cursor_epoch = random_secrets.token_hex(12)
+            self._spawn(
+                [
+                    str(self.web_root / "web-server.exe"),
+                    "--config-path",
+                    str(self.runtime / "moonlight-config.json"),
+                ],
+                self.web_root,
+                "moonlight-process.log",
+            )
+            timeout = aiohttp.ClientTimeout(total=30)
+            async with aiohttp.ClientSession(timeout=timeout) as client:
+                for attempt in range(80):
+                    try:
+                        async with client.get("http://127.0.0.1:6083/stream/config.js") as response:
+                            response.raise_for_status()
+                        async with client.get("http://127.0.0.1:47989/serverinfo") as response:
+                            response.raise_for_status()
+                        break
+                    except (aiohttp.ClientError, OSError):
+                        if not self.alive():
+                            raise RuntimeError(
+                                "Native engine exited during startup; see engine logs"
+                            )
+                        await asyncio.sleep(0.25)
+                else:
+                    raise RuntimeError("Native engine startup timed out")
+                await self._pair(client, secrets)
+            return {"host_id": self.host_id, "app_id": self.app_id, "cursor_epoch": self.cursor_epoch}
+        except BaseException:
+            await self.stop()
+            raise
+
+    async def _pair(self, client: aiohttp.ClientSession, secret: dict) -> None:
+        base = "http://127.0.0.1:6083/stream/api"
+        headers = {"X-PreVNC-User": "bridge-admin"}
+        data_file = self.runtime / "moonlight-data.json"
+        # Server owns this file while running; only read it for stable IDs.
+        data = json.loads(data_file.read_text(encoding="utf-8"))
+        if not data["hosts"]:
+            async with client.post(
+                base + "/host", json={"address": "127.0.0.1", "http_port": 47989}, headers=headers
+            ) as response:
+                response.raise_for_status()
+                host = (await response.json())["host"]
+                self.host_id = host["host_id"]
+        else:
+            self.host_id = int(next(iter(data["hosts"])))
+        # Pair using the viewer's identity, not the provisioning admin's
+        # distinct Moonlight client certificate/unique ID.
+        if not data["hosts"] or data["hosts"][str(self.host_id)].get("owner") != 0:
+            async with client.patch(
+                base + "/host",
+                headers=headers,
+                json={"host_id": self.host_id, "change_owner": True, "owner": 0},
+            ) as response:
+                response.raise_for_status()
+        headers = {"X-PreVNC-User": "bridge"}
+        host = (await self._read_ready(client, base + '/host', self.host_id, headers))['host']
+        if host.get("paired") != "Paired":
+            async with client.post(
+                base + "/pair", json={"host_id": self.host_id}, headers=headers
+            ) as response:
+                response.raise_for_status()
+                # Upstream uses newline-delimited response streaming, not SSE.
+                first = json.loads(await response.content.readline())
+                pin = first.get("Pin")
+                if not pin:
+                    raise RuntimeError("Pairing did not return a PIN")
+                auth = aiohttp.BasicAuth(secret["sunshine_user"], secret["sunshine_password"])
+                pairing_id = None
+                for _ in range(40):
+                    async with client.get(
+                        "https://127.0.0.1:47990/api/pin", auth=auth, ssl=False
+                    ) as pending:
+                        pending.raise_for_status()
+                        pairings = (await pending.json()).get("pairings", [])
+                    if len(pairings) == 1:
+                        pairing_id = pairings[0]["id"]
+                        break
+                    await asyncio.sleep(0.1)
+                if not pairing_id:
+                    raise RuntimeError("Expected exactly one private loopback pairing request")
+                # This exception is limited to the private loopback self-signed
+                # Sunshine setup endpoint; never disable public TLS validation.
+                async with client.post(
+                    "https://127.0.0.1:47990/api/pin",
+                    auth=auth,
+                    json={"pairing_id": pairing_id, "pin": pin, "name": "PreVNC Browser"},
+                    ssl=False,
+                ) as accepted:
+                    accepted.raise_for_status()
+                    result = await accepted.json()
+                    if not result.get("status"):
+                        raise RuntimeError("Sunshine rejected local pairing")
+                remaining = (await response.read()).decode()
+                if '"Paired"' not in remaining:
+                    raise RuntimeError("Moonlight pairing did not complete")
+        apps = (await self._read_ready(client, base + '/apps', self.host_id,
+                                      {'X-PreVNC-User': 'bridge'}))['apps']
+        self.app_id = next(app['app_id'] for app in apps if app['title'] == 'Desktop')
+
+    @staticmethod
+    async def _read_ready(client, url, host_id, headers):
+        # Native host discovery may return 500 while Sunshine is warming up.
+        # Retry only idempotent reads; never replay pairing/ownership mutations.
+        for attempt in range(8):
+            try:
+                async with client.get(url, params={'host_id': host_id}, headers=headers) as response:
+                    if response.status < 500 or attempt == 7:
+                        response.raise_for_status()
+                        return await response.json()
+            except (aiohttp.ClientConnectionError, asyncio.TimeoutError):
+                if attempt == 7:
+                    raise
+            await asyncio.sleep(.35)
+
+    async def stop(self) -> None:
+        if self.job:
+            self.job.close()  # Also contains the web-server's streamer children.
+            self.job = None
+        for process in self.processes:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                await asyncio.to_thread(process.wait, timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        self.processes.clear()
+        for stream in self.logs:
+            stream.close()
+        self.logs.clear()
+        self.host_id = self.app_id = None

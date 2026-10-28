@@ -1,0 +1,29 @@
+{
+  "python": {
+    "file": "python-3.12.10-amd64.exe",
+    "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe",
+    "sha256": "67B5635E80EA51072B87941312D00EC8927C4DB9BA18938F7AD2D27B328B95FB",
+    "publisher": "Python Software Foundation"
+  },
+  "vc_runtime": {
+    "file": "vc_redist.x64.exe",
+    "url": "https://download.visualstudio.microsoft.com/download/pr/990c720a-46ce-4dc7-87b9-c2eb615d34b9/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe",
+    "sha256": "CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B",
+    "publisher": "Microsoft Corporation"
+  },
+  "cloudflared": {
+    "file": "cloudflared-windows-amd64.exe",
+    "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.10.3/cloudflared-windows-amd64.exe",
+    "sha256": "76B2805253D0D6FFACB092A7ACFBEE99E7AF6917835C0C5410E23F3EF5052DA2"
+  },
+  "ultravnc": {
+    "file": "UltraVNC_1824_x64_Setup.exe",
+    "url": "https://uvnc.eu/download/1800/UltraVNC_1824_x64_Setup.exe",
+    "sha256": "9EF5C8275AA0431F058369305C444D7303ADC807A9E4B80BC9FFAD7C3BF210B2"
+  },
+  "git": {
+    "file": "Git-2.52.0-64-bit.exe",
+    "url": "https://github.com/git-for-windows/git/releases/download/v2.52.0.windows.1/Git-2.52.0-64-bit.exe",
+    "sha256": "D8DE7A3152266C8BB13577EAB850EA1DF6DCCF8C2AA48BE5B4A1C58B7190D62C"
+  }
+}

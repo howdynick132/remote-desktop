@@ -1,0 +1,8 @@
+{
+  "noVNC": {
+    "version": "v1.6.0",
+    "source": "https://github.com/novnc/noVNC/archive/refs/tags/v1.6.0.zip",
+    "archive_sha256": "1D0B3B60FD49A344482EF9FBE7D79A433024AAA5542E43ADE7E7F211BBA2AE47",
+    "rfb_js_sha256": "563A8C8469DFB55D1DEEE05262A311637D0E6FE8F65AE34C8222EE22E34E8A93"
+  }
+}
