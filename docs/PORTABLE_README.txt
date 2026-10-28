@@ -7,7 +7,8 @@ REMOTE DESKTOP - WINDOWS 11 SETUP
 3. Choose and confirm a NEW bridge password when asked. Input is hidden.
    Setup downloads and installs the needed dependencies; Internet is required.
    If Windows requests a restart, restart before testing remote access.
-4. Double-click launch.cmd (or open a new terminal here: python launch.py).
+4. Open a NEW terminal or SSH connection and run remote from any directory.
+   Double-clicking launch.cmd or running python launch.py still works too.
    Select Start, then open the printed https://...trycloudflare.com URL.
    Enter your new bridge password. Windows sign-in uses this PC's own account.
 
@@ -43,6 +44,15 @@ Launcher commands (from this folder):
   launch.cmd --restart    Restart and get a new tunnel URL
   launch.cmd --update     Push application changes while keeping the same URL
   launch.cmd --check      Check PreVNC configuration without starting access
+
+The remote command accepts the same options from any directory. Setup adds a
+per-user command directory to PATH; reconnect SSH/open a new terminal afterward.
+To receive private GitHub updates, install from a Git clone (see README.md in
+the repository). Choose Update in the CLI, or use remote --check-updates and
+remote --upgrade. Local edits/passwords are preserved. Updates that change native
+dependencies require stopping the bridge and rerunning setup.cmd; live code-only
+updates can retain the existing URL. ZIP installs remain usable but Git-based
+automatic updates require a clone, not a generated package-manifest folder.
 
 Closing the menu/terminal leaves a started bridge running. Stop it from the
 menu or with --stop. Each bridge automatically stops at the next 2:45 PM in

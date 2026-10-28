@@ -11,6 +11,10 @@ foreach ($file in @('setup.ps1', 'scripts\bootstrap.ps1', 'scripts\install_strea
     Assert (!$errors) "PowerShell 5.1 syntax: $file"
 }
 Write-Host 'PASS: Windows PowerShell syntax.'
+$bootstrapSource = Get-Content -LiteralPath (Join-Path $project 'scripts\bootstrap.ps1') -Raw
+Assert ($bootstrapSource.Contains('/components=UltraVNC_Server')) 'UltraVNC uses the actual server component identifier'
+Assert (!$bootstrapSource.Contains("'/components=server'")) 'obsolete component selector is not used'
+Write-Host 'PASS: explicit UltraVNC server component selection.'
 . (Join-Path $project 'setup.ps1')
 $sandbox = Join-Path $project ('.package-cache\setup-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'config') -Force | Out-Null
@@ -58,6 +62,14 @@ $rejected = $false
 try { Invoke-SetupCommand $python @('-c', 'raise SystemExit(7)') } catch { $rejected = $true }
 Assert $rejected 'failed native commands stop setup'
 Write-Host 'PASS: download hash validation, native quoting and failure propagation.'
+
+$commandDirectory = Join-Path $sandbox 'command test bin'
+& (Join-Path $project 'scripts\install_command.ps1') -CommandDirectory $commandDirectory -NoPathChange
+$shim = [IO.File]::ReadAllText((Join-Path $commandDirectory 'remote.cmd'))
+Assert ($shim.Contains('.venv\Scripts\python.exe')) 'remote command uses project Python'
+Assert ($shim.Contains('launch.py" %*')) 'remote command forwards all arguments'
+Assert (!$shim.Contains('cd /d')) 'remote does not depend on caller working directory'
+Write-Host 'PASS: remote command quoting and argument forwarding without PATH modification.'
 
 if ($PackageRoot) {
     $SetupRoot = $PackageRoot
@@ -112,3 +124,6 @@ Assert (!$eventsText.Contains('install_streaming.ps1')) 'PreVNC-only setup skips
 Assert (!(Get-Content -LiteralPath (Join-Path $sandbox 'config\streaming.json') -Raw | ConvertFrom-Json).enabled) 'PreVNC-only disables streaming'
 Write-Host 'PASS: clean-PC dependency ordering, normal setup, and PreVNC-only setup orchestration (external installers mocked).'
 Write-Host 'All setup tests passed; no host services or scheduled tasks were changed.'
+# The failure-propagation test intentionally invokes native exit 7. Do not let
+# that stale native exit status make a successful PowerShell CI step fail.
+$global:LASTEXITCODE = 0
