@@ -567,7 +567,11 @@ def repository_update(root: Path, check_only=False):
     if check_only:
         result = check_updates(root)
         return f"GitHub: {result['behind']} update commit(s) available; {result['ahead']} local commit(s)."
-    current = control(root) or {}
+    current = control(root) or legacy_status(root) or {}
+    if current.get('phase') == 'stopping':
+        raise ConfigurationError('Wait for bridge cleanup to finish before updating.')
+    if current.get('phase') in {'running','starting','legacy'} and not current.get('live_updates'):
+        raise ConfigurationError('Stop this older bridge before updating; it cannot safely apply live updates.')
     return update(root, active=current.get('phase') in {'running','starting'},
                   apply_live=lambda: update_background(root))
 

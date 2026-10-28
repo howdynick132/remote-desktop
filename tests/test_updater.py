@@ -81,3 +81,11 @@ def test_origin_mismatch_rejected_before_fetch(repository):
     command(client, 'remote', 'set-url', 'origin', 'https://example.invalid/not-this-project')
     with pytest.raises(RuntimeError, match='Origin does not match'):
         check_updates(client)
+
+
+@pytest.mark.parametrize('state', [{'phase':'stopping'}, {'phase':'legacy'}])
+def test_launcher_does_not_update_during_cleanup_or_legacy_stream(tmp_path, monkeypatch, state):
+    import launch
+    monkeypatch.setattr(launch, 'control', lambda root:state)
+    with pytest.raises(RuntimeError, match='cleanup|older bridge'):
+        launch.repository_update(tmp_path)
