@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Offline, [switch]$ProvisionOnly)
+param([switch]$Offline, [switch]$ProvisionOnly, [switch]$PreserveLocalState)
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path $PSScriptRoot -Parent
 $python=Join-Path $projectRoot '.venv\Scripts\python.exe'
@@ -19,8 +19,8 @@ $manifest=Get-Content -LiteralPath (Join-Path $projectRoot 'vendor\streaming.loc
 $downloads=Join-Path $projectRoot 'vendor\downloads'
 New-Item -ItemType Directory -Path $downloads -Force | Out-Null
 foreach($entry in @(
-    @{Spec=$manifest.sunshine; Archive='sunshine-v2026.914.233613.zip'; Destination='vendor\sunshine'},
-    @{Spec=$manifest.moonlight_web; Archive='moonlight-web-v2.10.0.zip'; Destination='vendor\moonlight-web'}
+    @{Spec=$manifest.sunshine; Archive=('sunshine-' + $manifest.sunshine.sha256 + '.zip'); Destination='vendor\sunshine'},
+    @{Spec=$manifest.moonlight_web; Archive=('moonlight-web-' + $manifest.moonlight_web.sha256 + '.zip'); Destination='vendor\moonlight-web'}
 )) {
     $archive=Join-Path $downloads $entry.Archive
     if(!(Test-Path -LiteralPath $archive)) {
@@ -36,13 +36,19 @@ foreach($entry in @(
 & $python "$PSScriptRoot\patch_moonlight.py"
 if($LASTEXITCODE -ne 0) {throw 'Pinned browser patch failed.'}
 $runtime=Join-Path $projectRoot 'logs\runtime'
+$hadRuntime=Test-Path -LiteralPath $runtime
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
-$account=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-& icacls.exe $runtime /inheritance:r /grant:r "${account}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
-if($LASTEXITCODE -ne 0) {throw 'Could not protect private runtime credentials.'}
+if(!$PreserveLocalState -or !$hadRuntime) {
+    $account=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    & icacls.exe $runtime /inheritance:r /grant:r "${account}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+    if($LASTEXITCODE -ne 0) {throw 'Could not protect private runtime credentials.'}
+}
 & $python "$PSScriptRoot\prepare_streaming.py"
 if($LASTEXITCODE -ne 0) {throw 'Runtime provisioning failed.'}
-if(!$ProvisionOnly) {& "$PSScriptRoot\install_console_agent.ps1"}
+if(!$ProvisionOnly) {
+    if($PreserveLocalState -and $existingAgent) {Start-ScheduledTask -TaskName 'PreVNC-ConsoleAgent'}
+    else {& "$PSScriptRoot\install_console_agent.ps1"}
+}
 else {Write-Output 'Provision-only mode: no console task was registered, stopped or started.'}
 Write-Output 'Gaming engine installed. No capture or display changes until an authenticated browser requests gaming.'
 Write-Output 'Direct WebRTC may require the optional narrow UDP firewall rule. WSS video fallback is available without it.'

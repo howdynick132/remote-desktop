@@ -17,6 +17,7 @@
     "sha256": "76B2805253D0D6FFACB092A7ACFBEE99E7AF6917835C0C5410E23F3EF5052DA2"
   },
   "ultravnc": {
+    "version": "1.8.2.4",
     "file": "UltraVNC_1824_x64_Setup.exe",
     "url": "https://uvnc.eu/download/1800/UltraVNC_1824_x64_Setup.exe",
     "sha256": "9EF5C8275AA0431F058369305C444D7303ADC807A9E4B80BC9FFAD7C3BF210B2"

@@ -50,8 +50,12 @@ per-user command directory to PATH; reconnect SSH/open a new terminal afterward.
 To receive private GitHub updates, install from a Git clone (see README.md in
 the repository). Choose Update in the CLI, or use remote --check-updates and
 remote --upgrade. Local edits/passwords are preserved. Updates that change native
-dependencies require stopping the bridge and rerunning setup.cmd; live code-only
-updates can retain the existing URL. ZIP installs remain usable but Git-based
+dependencies require stopping the bridge; Update installs/verifies those
+automatically without a manual setup rerun. The menu closes to release Windows
+library locks; accept UAC if prompted and reopen remote after installation.
+Interrupted installs retry when remote opens again. Local streaming preferences,
+passwords and pairing data are preserved. Live code-only updates can retain the
+existing URL. ZIP installs remain usable but Git-based
 automatic updates require a clone, not a generated package-manifest folder.
 
 Closing the menu/terminal leaves a started bridge running. Stop it from the

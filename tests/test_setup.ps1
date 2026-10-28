@@ -4,7 +4,7 @@ $project = Split-Path $PSScriptRoot -Parent
 function Assert([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw "FAIL: $Message" }
 }
-foreach ($file in @('setup.ps1', 'scripts\bootstrap.ps1', 'scripts\install_streaming.ps1', 'scripts\build_display_helper.ps1')) {
+foreach ($file in @('setup.ps1', 'scripts\bootstrap.ps1', 'scripts\install_streaming.ps1', 'scripts\install_novnc.ps1', 'scripts\build_display_helper.ps1')) {
     $tokens = $null
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $project $file), [ref]$tokens, [ref]$errors)
@@ -16,6 +16,7 @@ Assert ($bootstrapSource.Contains('/components=UltraVNC_Server')) 'UltraVNC uses
 Assert (!$bootstrapSource.Contains("'/components=server'")) 'obsolete component selector is not used'
 Write-Host 'PASS: explicit UltraVNC server component selection.'
 . (Join-Path $project 'setup.ps1')
+$prepareDependencyUpdate = ${function:Prepare-DependencyUpdate}
 $sandbox = Join-Path $project ('.package-cache\setup-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'config') -Force | Out-Null
 $SetupRoot = $sandbox
@@ -58,6 +59,8 @@ Assert $rejected 'tampered downloads are rejected'
 $python = Find-SetupPython
 Assert ([bool]$python) 'Python detection works under Windows PowerShell'
 Invoke-SetupCommand $python @('-c', 'import struct; assert struct.calcsize(''P'') == 8')
+function Test-NamedSetupSwitch { param([string]$Value, [switch]$PreserveLocalState) Assert ($PreserveLocalState -and $Value -eq 'quoted path with spaces') 'native PowerShell switch forwarding works' }
+Invoke-SetupCommand 'Test-NamedSetupSwitch' @('quoted path with spaces') @{PreserveLocalState=$true}
 $rejected = $false
 try { Invoke-SetupCommand $python @('-c', 'raise SystemExit(7)') } catch { $rejected = $true }
 Assert $rejected 'failed native commands stop setup'
@@ -102,8 +105,13 @@ function Get-VerifiedDownload($Spec) {
 function Invoke-DependencyInstaller([string]$Path, [string]$Arguments) {
     $script:events.Add('install:' + [IO.Path]::GetFileName($Path))
 }
-function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @()) {
-    $script:events.Add('command:' + [IO.Path]::GetFileName($File) + ':' + ($CommandArguments -join ' '))
+function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @(), [hashtable]$NamedArguments = @{}) {
+    $names = @($NamedArguments.Keys | ForEach-Object { '-' + $_ })
+    $script:events.Add('command:' + [IO.Path]::GetFileName($File) + ':' + ((@($CommandArguments) + $names) -join ' '))
+    if ([IO.Path]::GetFileName($File) -eq 'install_streaming.ps1' -and $script:simulateStreamingFailure) {
+        [IO.File]::WriteAllText((Join-Path $SetupRoot 'config\streaming.json'), '{"enabled":true,"fps":1}')
+        throw 'simulated streaming installer failure'
+    }
     if ($CommandArguments -contains 'venv') {
         $directory = Join-Path $SetupRoot '.venv\Scripts'
         New-Item -ItemType Directory -Path $directory -Force | Out-Null
@@ -112,7 +120,7 @@ function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @()) {
 }
 Invoke-RemoteDesktopSetup
 $eventsText = $script:events -join "`n"
-foreach ($expected in @('install:python-3.12.10-amd64.exe', 'install:vc_redist.x64.exe', 'bootstrap.ps1:', 'install_streaming.ps1:', '-m pip install', 'launch.py --check', 'cloudflared.exe:--version')) {
+foreach ($expected in @('install:python-3.12.10-amd64.exe', 'install:vc_redist.x64.exe', 'bootstrap.ps1:', 'install_streaming.ps1:', '-m pip install', 'launch.py --check', 'cloudflared.exe:--version', '-m pre_vnc.updater --record-install')) {
     Assert ($eventsText.Contains($expected)) "full setup reaches $expected"
 }
 Assert (!(Test-Path -LiteralPath (Join-Path $sandbox 'logs\runtime'))) 'mocked setup did not start engines or touch display runtime'
@@ -123,6 +131,86 @@ $eventsText = $script:events -join "`n"
 Assert (!$eventsText.Contains('install_streaming.ps1')) 'PreVNC-only setup skips streaming'
 Assert (!(Get-Content -LiteralPath (Join-Path $sandbox 'config\streaming.json') -Raw | ConvertFrom-Json).enabled) 'PreVNC-only disables streaming'
 Write-Host 'PASS: clean-PC dependency ordering, normal setup, and PreVNC-only setup orchestration (external installers mocked).'
+
+# Update uses the same pinned installers after preflight, but never re-asks for
+# passwords, rewrites command ownership, or loses custom streaming preferences.
+function Prepare-DependencyUpdate { $script:events.Add('update-preflight') }
+$UpdateOnly = $true
+$PreVncOnly = $false
+$streamingPath = Join-Path $sandbox 'config\streaming.json'
+$customStreaming = [Text.UTF8Encoding]::new($false).GetBytes("{`"enabled`":true,`"fps`":120,`"bitrate_kbps`":40000,`"custom`":`"keep exact bytes`"}`r`n")
+[IO.File]::WriteAllBytes($streamingPath, $customStreaming)
+$privateAcl = (Get-Acl -LiteralPath $secretPath).Sddl
+$script:events.Clear()
+Invoke-RemoteDesktopSetup
+$eventsText = $script:events -join "`n"
+Assert ($script:events[0] -eq 'update-preflight') 'update preflights before pip or installers'
+Assert ($eventsText.Contains('-m pip install')) 'Update refreshes Python requirements'
+Assert ($eventsText.Contains('install_streaming.ps1:-PreserveLocalState')) 'Update preserves console task and runtime ownership'
+Assert ($eventsText.Contains('-PreserveLocalState')) 'Update preserves private ACLs'
+Assert (!$eventsText.Contains('install_command.ps1')) 'Update does not rewrite another elevated account command alias'
+Assert ($script:events[$script:events.Count-1].Contains('--record-install')) 'verified receipt is the last operation'
+Assert ([Convert]::ToBase64String($customStreaming) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($streamingPath))) 'Update preserves custom streaming settings byte for byte'
+Assert ([Convert]::ToBase64String($before) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($secretPath))) 'Update preserves password bytes'
+Assert ((Get-Acl -LiteralPath $secretPath).Sddl -eq $privateAcl) 'Update keeps private ACL ownership'
+
+$script:simulateStreamingFailure = $true
+$script:events.Clear()
+$rejected = $false
+try { Invoke-RemoteDesktopSetup } catch { $rejected = $true }
+Assert $rejected 'Update propagates installation failure'
+Assert (!(($script:events -join "`n").Contains('--record-install'))) 'failed Update never records success'
+Assert ([Convert]::ToBase64String($customStreaming) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($streamingPath))) 'failed Update restores custom settings'
+$script:simulateStreamingFailure = $false
+
+[IO.File]::WriteAllText($streamingPath, '{"enabled":false,"fps":120}')
+$script:events.Clear()
+Invoke-RemoteDesktopSetup
+Assert (!(($script:events -join "`n").Contains('install_streaming.ps1'))) 'Update respects intentionally disabled streaming'
+Assert (!(Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled) 'Update leaves streaming disabled'
+$script:events.Clear()
+$heldLock = [IO.File]::Open((Join-Path $sandbox 'logs\runtime\dependency-update.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+$rejected = $false
+try { Invoke-RemoteDesktopSetup } catch { $rejected = $_.Exception.Message.Contains('already in progress') }
+finally { $heldLock.Dispose() }
+Assert $rejected 'concurrent dependency installers are refused'
+Assert ($script:events.Count -eq 0) 'concurrent installer did not reach pip or change task state'
+$UpdateOnly = $false
+$PreVncOnly = $false
+Write-Host 'PASS: automatic dependency updates, settings/ACL preservation, disabled-streaming preference and interrupted-install safety (external installers mocked).'
+
+# Exercise the real update preflight with fake process/task inventories only.
+$script:fakeProcesses = @()
+$script:fakeTaskRoot = $sandbox
+$script:stoppedTasks = 0
+function Get-CimInstance { param($ClassName) return $script:fakeProcesses }
+function Get-ScheduledTask {
+    param($TaskName)
+    if ($null -eq $script:fakeTaskRoot) { return $null }
+    return [pscustomobject]@{State='Ready'; Actions=@([pscustomobject]@{WorkingDirectory=$script:fakeTaskRoot})}
+}
+function Stop-ScheduledTask { param($TaskName) $script:stoppedTasks++ }
+& $prepareDependencyUpdate
+Assert ($script:stoppedTasks -eq 1) 'preflight stops only the owned idle console task'
+$script:fakeTaskRoot = Join-Path $sandbox 'different-installation'
+$rejected = $false
+try { & $prepareDependencyUpdate } catch { $rejected = $true }
+Assert $rejected 'preflight refuses another installation console task'
+Assert ($script:stoppedTasks -eq 1) 'foreign console task was not stopped'
+$script:fakeTaskRoot = $null
+$script:fakeProcesses = @([pscustomobject]@{Name='python.exe'; ExecutablePath=(Join-Path $sandbox '.venv\Scripts\python.exe'); CommandLine='python.exe launch.py'})
+$rejected = $false
+try { & $prepareDependencyUpdate } catch { $rejected = $true }
+Assert $rejected 'preflight refuses other menus holding Python libraries'
+$script:fakeProcesses = @([pscustomobject]@{Name='python.exe'; ExecutablePath=(Join-Path $sandbox '.venv\Scripts\python.exe'); CommandLine='python.exe launch.py --worker'})
+$rejected = $false
+try { & $prepareDependencyUpdate } catch { $rejected = $true }
+Assert $rejected 'preflight refuses a live supervisor even if control is unresponsive'
+$script:fakeProcesses = @([pscustomobject]@{Name='DisplayGuardV3.exe'; ExecutablePath=(Join-Path $sandbox 'vendor\display-helper\DisplayGuardV3.exe'); CommandLine='DisplayGuardV3.exe'})
+$rejected = $false
+try { & $prepareDependencyUpdate } catch { $rejected = $true }
+Assert $rejected 'preflight refuses active native display recovery'
+Write-Host 'PASS: owned-worker quiescence and live-process/foreign-task refusal (Windows inventories mocked).'
 Write-Host 'All setup tests passed; no host services or scheduled tasks were changed.'
 # The failure-propagation test intentionally invokes native exit 7. Do not let
 # that stale native exit status make a successful PowerShell CI step fail.

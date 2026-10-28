@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [string]$InstallerPath
+    [Parameter(Mandatory)] [string]$InstallerPath,
+    [switch]$PreserveLocalState
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,7 +112,9 @@ function Find-WinVnc {
 }
 $winVnc = Find-WinVnc
 $service = Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue
-if (-not $winVnc -or -not $service) {
+$expectedVersion = [version](Get-Content -LiteralPath (Join-Path $root 'config\setup.lock.json') -Raw | ConvertFrom-Json).ultravnc.version
+$olderVersion = $winVnc -and ([version]$winVnc.VersionInfo.FileVersion -lt $expectedVersion)
+if (-not $winVnc -or -not $service -or $olderVersion) {
     # Installer TYPE "server" is not COMPONENT "server". Request the actual
     # component identifier; otherwise a successful install can omit winvnc.exe.
     $installDirectory = Join-Path $env:ProgramFiles 'uvnc bvba\UltraVNC'
@@ -124,6 +127,7 @@ if (-not $winVnc -or -not $service) {
     if ($install.ExitCode -notin @(0, 3010)) { throw "UltraVNC installation failed (exit $($install.ExitCode))." }
     $winVnc = Find-WinVnc
 }
+if ($winVnc -and [version]$winVnc.VersionInfo.FileVersion -lt $expectedVersion) { throw 'UltraVNC server version verification failed.' }
 $iniDirectory = Join-Path $env:ProgramData 'UltraVNC'
 New-Item -ItemType Directory -Force -Path $iniDirectory | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'config\ultravnc.ini.template') -Destination (Join-Path $iniDirectory 'ultravnc.ini') -Force
@@ -151,6 +155,8 @@ if (-not ((Get-Content -LiteralPath (Join-Path $iniDirectory 'ultravnc.ini')) -m
 Set-Service -Name 'uvnc_service' -StartupType Manual
 Grant-ServiceLifecycleAccess 'uvnc_service'
 Stop-Service -Name 'uvnc_service' -Force -ErrorAction SilentlyContinue
-Set-SecretAcl $secret
-Set-SecretAcl $iniPath
+if (!$PreserveLocalState) {
+    Set-SecretAcl $secret
+    Set-SecretAcl $iniPath
+}
 Write-Host 'Pre-VNC configured for launch-only service use.'

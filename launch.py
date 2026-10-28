@@ -42,6 +42,24 @@ if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
         and Path(sys.executable).resolve() != VENV_PYTHON.resolve()):
     raise SystemExit(forward_to_project_python())
 
+
+def resume_pending_dependency_install(root):
+    # Use only the stdlib updater here: a failed pip run may have left native
+    # application imports temporarily unavailable. Opening remote can repair it.
+    from pre_vnc.updater import DependencyUpdateStarted, install_dependencies, install_state
+    if not install_state(root).get('pending'):
+        return False
+    try:
+        install_dependencies(root)
+    except DependencyUpdateStarted:
+        print('Finishing the pending dependency update. Approve Windows administrator access if prompted, then reopen remote when installation finishes.', flush=True)
+    return True
+
+
+if __name__ == '__main__' and sys.argv[1:] in ([], ['--upgrade']):
+    if resume_pending_dependency_install(PROJECT_ROOT):
+        raise SystemExit(0)
+
 # A bad candidate gateway must not prevent contacting the already-running
 # supervisor. Keep the push CLI independent of reloadable application imports.
 if __name__ == '__main__' and sys.argv[1:] == ['--update']:
@@ -60,6 +78,7 @@ from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
 from pre_vnc.terminal import run_menu  # noqa: E402
+from pre_vnc.updater import DependencyUpdateStarted, require_dependencies_ready  # noqa: E402
 
 URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
 SERVICE_NAME = "uvnc_service"
@@ -422,6 +441,7 @@ def configure_logging(root):
 
 
 async def worker_main(root: Path, skip_ultravnc=False) -> None:
+    require_dependencies_ready(root)
     runtime = BridgeRuntime(root)
     if not await runtime.open():
         return  # A simultaneous launch won the retained cross-process lock.
@@ -539,6 +559,7 @@ def start_background(root: Path, skip_ultravnc=False):
             raise ConfigurationError('Bridge is still stopping. Wait for cleanup before starting.')
         show_status(status, already=True)
         return
+    require_dependencies_ready(root)
     print('Starting bridge in background. Getting URL...', flush=True)
     previous = read_state(root).get('instance')
     command = [str(VENV_PYTHON), str(root / 'launch.py'), '--worker']
@@ -616,6 +637,8 @@ def main() -> None:
             run_menu('PC Remote Desktop', lambda: menu_status(root),
                      lambda: start_background(root, args.skip_ultravnc_preflight),
                      lambda: stop_background(root), update=lambda: repository_update(root))
+    except DependencyUpdateStarted:
+        print('Dependency updater started. This menu is closing to release installed libraries. Approve Windows administrator access if prompted. Reopen remote after it finishes; no manual setup command is needed.', flush=True)
     except KeyboardInterrupt:
         print("\nTerminal interrupted. Use launch.py --status to check the background bridge, or --stop to stop it.", flush=True)
     except (ConfigurationError, RuntimeError, OSError) as exc:

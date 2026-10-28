@@ -52,9 +52,15 @@ remain ignored on each PC. If SSH cannot prompt for GitHub authentication, sign
 into GitHub through Git locally first, then retry the update.
 
 Code-only updates can apply to a running bridge at its unchanged URL. Updates
-changing dependencies/native components ask you to stop first. After those
-updates, run `.\setup.cmd` to refresh installed components; setup keeps your
-password. Reopen the menu to load any updated CLI code.
+changing dependencies/native components ask you to stop first. Update then
+automatically installs and verifies the required packages and pinned components;
+there is no need to rerun setup manually. The menu closes first to release
+Windows library locks, and an installer opens (accept UAC if prompted). Reopen
+`remote` when it finishes. Passwords, streaming preferences, pairing data and
+existing worker permissions are preserved. If installation is interrupted or
+approval is cancelled, opening `remote` again retries the pending installation
+instead of starting a partially updated bridge. The first Update on an older
+installation also refreshes dependencies once to establish its verified state.
 
 `remote --update` is a separate developer command: apply code already on disk to
 the current gateway without fetching from GitHub or restarting its tunnel.

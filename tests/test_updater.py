@@ -1,9 +1,16 @@
 import json
+import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from pre_vnc.updater import check_updates, git_binary, update
+from pre_vnc.updater import (
+    DependencyUpdateStarted, assert_bridge_stopped, check_updates,
+    dependency_digest, git_binary, install_dependencies, install_state,
+    record_dependency_install, require_dependencies_ready, save_install_state, update,
+)
 
 
 def command(root, *args):
@@ -20,13 +27,14 @@ def repository(tmp_path):
     command(publisher, 'config', 'user.name', 'Test')
     command(publisher, 'config', 'user.email', 'test@example.invalid')
     (publisher/'project.json').write_text(json.dumps({'repository':str(origin),'branch':'main'}))
-    (publisher/'.gitignore').write_text('config/private.txt\nlogs/\n')
+    (publisher/'.gitignore').write_text('config/private.txt\nconfig/update-state.json\nlogs/\n')
     (publisher/'app.py').write_text('version = 1\n')
     command(publisher, 'add', '.')
     command(publisher, 'commit', '-m', 'initial')
     command(publisher, 'remote', 'add', 'origin', str(origin))
     command(publisher, 'push', 'origin', 'main')
     command(tmp_path, 'clone', str(origin), str(client))
+    record_dependency_install(client)
     return publisher, client
 
 
@@ -39,7 +47,7 @@ def publish(root, name='app.py'):
 
 def test_update_preserves_private_state_and_checks_github(repository):
     publisher, client = repository
-    (client/'config').mkdir()
+    (client/'config').mkdir(exist_ok=True)
     private = client/'config/private.txt'
     private.write_text('disposable-private-setting')
     publish(publisher)
@@ -81,6 +89,176 @@ def test_origin_mismatch_rejected_before_fetch(repository):
     command(client, 'remote', 'set-url', 'origin', 'https://example.invalid/not-this-project')
     with pytest.raises(RuntimeError, match='Origin does not match'):
         check_updates(client)
+
+
+def test_dependency_update_installs_and_verifies_without_manual_setup(repository):
+    publisher, client = repository
+    publish(publisher, 'requirements.txt')
+    installed = []
+    def installer(root):
+        installed.append(root)
+        assert install_state(root)['pending']
+        assert (root/'requirements.txt').exists()
+        record_dependency_install(root)
+    assert 'installed and verified automatically' in update(client, install_components=installer)
+    assert installed == [client]
+    assert not install_state(client)['pending']
+    assert 'Already' in update(client)
+    assert command(client, 'status', '--porcelain') == ''
+
+
+def test_failed_install_keeps_settings_and_retries_with_no_new_commit(repository):
+    publisher, client = repository
+    private = client/'config/private.txt'
+    private.write_bytes(b'disposable-local-settings')
+    publish(publisher, 'requirements.txt')
+    def failed(root):
+        raise OSError('simulated installer failure')
+    with pytest.raises(RuntimeError, match='Choose Update again'):
+        update(client, install_components=failed)
+    assert check_updates(client)['behind'] == 0
+    assert install_state(client)['pending']
+    assert private.read_bytes() == b'disposable-local-settings'
+    with pytest.raises(RuntimeError, match='incomplete'):
+        require_dependencies_ready(client)
+    with pytest.raises(RuntimeError, match='Stop the bridge'):
+        update(client, active=True, install_components=lambda root:pytest.fail('Touched active deps'))
+    assert 'automatically' in update(client, install_components=record_dependency_install)
+    require_dependencies_ready(client)
+
+
+def test_existing_install_without_receipt_is_repaired_once(repository):
+    _, client = repository
+    (client/'config/update-state.json').unlink()
+    assert 'automatically' in update(client, install_components=record_dependency_install)
+    assert 'Already' in update(client)
+
+
+def test_installer_cannot_claim_success_without_verified_receipt(repository):
+    publisher, client = repository
+    publish(publisher, 'requirements.txt')
+    with pytest.raises(RuntimeError, match='verification is incomplete'):
+        update(client, install_components=lambda root:None)
+    assert install_state(client)['pending']
+
+
+def test_dependency_handoff_closes_cli_before_install(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr('pre_vnc.updater.subprocess.Popen', lambda *args, **kwargs:calls.append((args, kwargs)))
+    with pytest.raises(DependencyUpdateStarted):
+        install_dependencies(tmp_path)
+    args, options = calls[0]
+    assert args[0][-5:] == ['-File', str(tmp_path/'setup.ps1'), '-UpdateOnly', '-WaitForPid', str(os.getpid())]
+    assert options['cwd'] == tmp_path
+    assert options['close_fds']
+    assert options['creationflags'] == getattr(subprocess, 'CREATE_NEW_CONSOLE', 0)
+
+
+def test_handoff_pending_marker_survives_menu_exit(repository):
+    publisher, client = repository
+    publish(publisher, 'requirements.txt')
+    def handoff(root):
+        raise DependencyUpdateStarted()
+    with pytest.raises(DependencyUpdateStarted):
+        update(client, install_components=handoff)
+    assert install_state(client)['pending']
+
+
+def test_digest_tracks_pins_native_sources_and_not_line_endings(tmp_path):
+    requirements = tmp_path/'requirements.txt'
+    requirements.write_bytes(b'package==1\r\n')
+    initial = dependency_digest(tmp_path)
+    requirements.write_bytes(b'package==1\n')
+    assert dependency_digest(tmp_path) == initial
+    requirements.write_bytes(b'package==2\n')
+    changed = dependency_digest(tmp_path)
+    assert changed != initial
+    (tmp_path/'native').mkdir()
+    (tmp_path/'native/helper.cs').write_text('// new native dependency')
+    assert dependency_digest(tmp_path) != changed
+
+
+def test_repair_bootstrap_needs_no_application_dependencies(tmp_path, monkeypatch):
+    import launch
+    save_install_state(tmp_path, {'pending':True})
+    calls = []
+    def handoff(root):
+        calls.append(root)
+        raise DependencyUpdateStarted()
+    monkeypatch.setattr('pre_vnc.updater.install_dependencies', handoff)
+    assert launch.resume_pending_dependency_install(tmp_path)
+    assert calls == [tmp_path]
+    record_dependency_install(tmp_path)
+    assert not launch.resume_pending_dependency_install(tmp_path)
+
+
+def test_bootstrap_runs_before_heavy_imports():
+    # A failed pip update cannot strand the recovery command behind aiohttp.
+    source = (Path(__file__).resolve().parents[1]/'launch.py').read_text()
+    assert source.index('if resume_pending_dependency_install(PROJECT_ROOT)') < source.index('from aiohttp import web')
+
+
+def test_real_launcher_repairs_pending_install_without_site_packages(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path/'pre_vnc').mkdir()
+    for source, destination in [
+        (root/'launch.py', tmp_path/'launch.py'),
+        (root/'pre_vnc/__init__.py', tmp_path/'pre_vnc/__init__.py'),
+        (root/'pre_vnc/updater.py', tmp_path/'pre_vnc/updater.py'),
+    ]:
+        destination.write_bytes(source.read_bytes())
+    save_install_state(tmp_path, {'pending':True})
+    # Intercept process creation in the child so this test cannot open an
+    # installer/UAC window. -S proves no aiohttp/Crypto installation is needed.
+    harness = '''import asyncio, runpy, subprocess, sys
+def capture(command, **options):
+    assert '-UpdateOnly' in command and '-WaitForPid' in command
+    print('installer-handoff-verified')
+subprocess.Popen = capture
+sys.argv = ['launch.py', '--upgrade']
+runpy.run_path('launch.py', run_name='__main__')
+'''
+    result = subprocess.run([sys.executable, '-S', '-c', harness], cwd=tmp_path,
+        text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert 'installer-handoff-verified' in result.stdout
+    assert 'Finishing the pending dependency update' in result.stdout
+
+
+def test_menu_restores_terminal_before_dependency_handoff_exits():
+    from pre_vnc.terminal import run_menu
+    events = iter(['down', 'down', 'enter'])
+    restored = []
+    class Terminal:
+        def __enter__(self): return self
+        def __exit__(self, *args): restored.append(True)
+        def draw(self, frame): pass
+        def read_key(self, timeout): return next(events)
+    def handoff():
+        raise DependencyUpdateStarted()
+    with pytest.raises(DependencyUpdateStarted):
+        run_menu('Remote', lambda:{'phase':'stopped'}, lambda:None, lambda:None,
+            update=handoff, terminal_factory=Terminal, interactive=True)
+    assert restored == [True]
+
+
+def test_installer_preflight_blocks_live_worker_without_aiohttp(tmp_path, monkeypatch):
+    saved = {'control_port':12345, 'control_token':'disposable-token', 'instance':'test'}
+    path = tmp_path/'logs/runtime'
+    path.mkdir(parents=True)
+    (path/'bridge-state.json').write_text(json.dumps(saved))
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, size): return json.dumps({'instance':'test', 'phase':'running'}).encode()
+    class Opener:
+        def open(self, request, timeout):
+            assert request.full_url == 'http://127.0.0.1:12345/status'
+            assert timeout == 2
+            return Response()
+    monkeypatch.setattr('pre_vnc.updater.urllib.request.build_opener', lambda *args:Opener())
+    with pytest.raises(RuntimeError, match='Stop the bridge'):
+        assert_bridge_stopped(tmp_path)
 
 
 @pytest.mark.parametrize('state', [{'phase':'stopping'}, {'phase':'legacy'}])
