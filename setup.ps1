@@ -148,7 +148,7 @@ function Set-PrivateFileAcl([string]$Path) {
 function New-BridgePassword {
     $path = Join-Path $SetupRoot 'config\private.txt'
     if (Test-Path -LiteralPath $path) {
-        if (!$UpdateOnly) { Set-PrivateFileAcl $path }
+        if (!$PreserveExisting) { Set-PrivateFileAcl $path }
         Write-Host 'Keeping the bridge password already configured on this PC.'
         return
     }
@@ -182,9 +182,11 @@ function New-BridgePassword {
 
 function Prepare-DependencyUpdate {
     $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
-    if (!(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt'))) { throw 'Initial setup is required before automatic dependency updates.' }
-    if (!(Test-Path -LiteralPath $venv)) { throw 'Project Python is missing. Run initial setup first.' }
-    Invoke-SetupCommand $venv @('-c', 'import sys; from pathlib import Path; from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path(sys.argv[1]))', $SetupRoot)
+    if ($UpdateOnly -and !(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt'))) { throw 'Initial setup is required before automatic dependency updates.' }
+    if (Test-Path -LiteralPath $venv) {
+        Invoke-SetupCommand $venv @('-c', 'import sys; from pathlib import Path; from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path(sys.argv[1]))', $SetupRoot)
+    }
+    elseif ($UpdateOnly) { throw 'Project Python is missing. Run initial setup first.' }
     $prefix = [IO.Path]::GetFullPath($SetupRoot).TrimEnd('\') + '\'
     $processes = @(Get-CimInstance Win32_Process | Where-Object {
         $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
@@ -216,7 +218,10 @@ function Invoke-RemoteDesktopSetupCore {
     Assert-PackageIntegrity
     if ($CheckOnly) { Write-Host 'Package check passed. No installation or configuration changes made.'; return }
     if (!(Test-Administrator)) { throw 'Run setup.cmd and accept the Windows administrator prompt.' }
-    if ($UpdateOnly) { Prepare-DependencyUpdate }
+    if ($PreserveExisting) {
+        Write-Host 'Existing installation detected. Upgrading components and keeping local preferences.'
+        Prepare-DependencyUpdate
+    }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $ProgressPreference = 'SilentlyContinue'
     New-Item -ItemType Directory -Path (Join-Path $SetupRoot 'logs') -Force | Out-Null
@@ -234,6 +239,7 @@ function Invoke-RemoteDesktopSetupCore {
     if (!(Test-Path -LiteralPath $venv)) {
         Invoke-SetupCommand $python @('-m', 'venv', (Join-Path $SetupRoot '.venv'))
     }
+    if ($PreserveExisting) { Invoke-SetupCommand $venv @('-m', 'pre_vnc.updater', '--begin-install') }
     Invoke-SetupCommand $venv @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $SetupRoot 'requirements.txt'))
     $vcInstaller = Get-VerifiedDownload $lock.vc_runtime
     Invoke-DependencyInstaller $vcInstaller '/install /quiet /norestart'
@@ -248,18 +254,18 @@ function Invoke-RemoteDesktopSetupCore {
     Copy-Item -LiteralPath $tunnel -Destination (Join-Path $tools 'cloudflared.exe') -Force
     $uvncInstaller = Get-VerifiedDownload $lock.ultravnc
     $updateOptions = @{}
-    if ($UpdateOnly) { $updateOptions.PreserveLocalState = $true }
+    if ($PreserveExisting) { $updateOptions.PreserveLocalState = $true }
     Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\bootstrap.ps1') @($uvncInstaller) $updateOptions
     $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
     $savedStreaming = $null
-    if ($UpdateOnly -and (Test-Path -LiteralPath $streamingPath)) {
+    if ($PreserveExisting -and (Test-Path -LiteralPath $streamingPath)) {
         $savedStreaming = [IO.File]::ReadAllBytes($streamingPath)
         $streamingEnabled = ([Text.Encoding]::UTF8.GetString($savedStreaming).TrimStart([char]0xFEFF) | ConvertFrom-Json).enabled
         if (!$streamingEnabled) { $PreVncOnly = $true }
     }
     try {
         if ($PreVncOnly) {
-            if (!$UpdateOnly) { Copy-Item -LiteralPath (Join-Path $SetupRoot 'config\streaming.example.json') -Destination $streamingPath -Force }
+            if ($null -eq $savedStreaming) { Copy-Item -LiteralPath (Join-Path $SetupRoot 'config\streaming.example.json') -Destination $streamingPath -Force }
             Write-Host 'PreVNC-only mode selected.'
         }
         else {
@@ -273,7 +279,7 @@ function Invoke-RemoteDesktopSetupCore {
     Invoke-SetupCommand $venv @('-m', 'pip', 'check', '--disable-pip-version-check')
     Invoke-SetupCommand $venv @((Join-Path $SetupRoot 'launch.py'), '--check')
     Invoke-SetupCommand (Join-Path $tools 'cloudflared.exe') @('--version')
-    if (!$UpdateOnly) { Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') }
+    if (!$PreserveExisting -or !$UpdateOnly) { Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') }
     Invoke-SetupCommand $venv @('-m', 'pre_vnc.updater', '--record-install')
     Write-Host ''
     Write-Host 'Setup complete. In a NEW terminal or SSH connection, run remote from anywhere.'
@@ -282,8 +288,18 @@ function Invoke-RemoteDesktopSetupCore {
     Write-Host 'Keep this folder in place. The console task points to it.'
 }
 
+function Test-ExistingInstallation {
+    # Older installations have no update receipt. Detect their durable local
+    # state rather than relying on version metadata introduced by this release.
+    foreach ($relative in @('config\private.txt', 'config\streaming.json', 'logs\runtime\engine-secrets.json')) {
+        if (Test-Path -LiteralPath (Join-Path $SetupRoot $relative) -PathType Leaf) { return $true }
+    }
+    return $false
+}
+
 function Invoke-RemoteDesktopSetup {
-    if (!$UpdateOnly -or $CheckOnly) { Invoke-RemoteDesktopSetupCore; return }
+    $PreserveExisting = $UpdateOnly -or (Test-ExistingInstallation)
+    if (!$PreserveExisting -or $CheckOnly) { Invoke-RemoteDesktopSetupCore; return }
     $runtime = Join-Path $SetupRoot 'logs\runtime'
     New-Item -ItemType Directory -Path $runtime -Force | Out-Null
     try {

@@ -36,6 +36,15 @@ closing it does not start/stop remote access. `remote` forwards options to
 GitHub Download ZIP supports initial setup, but automatic updates require a Git
 clone. Use the clone method above for an installation friends can update.
 
+To upgrade an older installation with the new setup, stop the bridge and close
+its menus, replace the program files **in the same installation folder**, then
+run `.\setup.cmd`. Setup detects existing local state without needing an update
+receipt. It keeps the password, streaming preferences (including disabled
+streaming), pairing data and worker permissions while refreshing components.
+Do not delete `config` or `logs`, or extract into a different empty folder:
+those contain that PC's settings and pairing data. A new empty folder is a new
+installation, not an automatic migration from an unrelated directory.
+
 ## Update
 
 Choose **Update** in the menu, or run:

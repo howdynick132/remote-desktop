@@ -17,6 +17,7 @@ Assert (!$bootstrapSource.Contains("'/components=server'")) 'obsolete component 
 Write-Host 'PASS: explicit UltraVNC server component selection.'
 . (Join-Path $project 'setup.ps1')
 $prepareDependencyUpdate = ${function:Prepare-DependencyUpdate}
+$detectExistingInstallation = ${function:Test-ExistingInstallation}
 $sandbox = Join-Path $project ('.package-cache\setup-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'config') -Force | Out-Null
 $SetupRoot = $sandbox
@@ -83,6 +84,8 @@ if ($PackageRoot) {
 
 # Record the entire setup sequence using mock external installers/commands.
 # No host service, task, Python installation, or display setting is modified.
+function Test-ExistingInstallation { return $false }
+function Prepare-DependencyUpdate { $script:events.Add('update-preflight') }
 $SetupRoot = $sandbox
 Copy-Item -LiteralPath (Join-Path $project 'config\setup.lock.json') -Destination (Join-Path $sandbox 'config\setup.lock.json')
 Copy-Item -LiteralPath (Join-Path $project 'config\streaming.example.json') -Destination (Join-Path $sandbox 'config\streaming.example.json')
@@ -134,7 +137,6 @@ Write-Host 'PASS: clean-PC dependency ordering, normal setup, and PreVNC-only se
 
 # Update uses the same pinned installers after preflight, but never re-asks for
 # passwords, rewrites command ownership, or loses custom streaming preferences.
-function Prepare-DependencyUpdate { $script:events.Add('update-preflight') }
 $UpdateOnly = $true
 $PreVncOnly = $false
 $streamingPath = Join-Path $sandbox 'config\streaming.json'
@@ -178,6 +180,39 @@ Assert ($script:events.Count -eq 0) 'concurrent installer did not reach pip or c
 $UpdateOnly = $false
 $PreVncOnly = $false
 Write-Host 'PASS: automatic dependency updates, settings/ACL preservation, disabled-streaming preference and interrupted-install safety (external installers mocked).'
+
+# Plain setup.cmd must upgrade installations from BEFORE receipt-based Update.
+Set-Item -Path Function:\Test-ExistingInstallation -Value $detectExistingInstallation
+Assert (Test-ExistingInstallation) 'legacy installation is detected from durable local state'
+Assert (!(Test-Path -LiteralPath (Join-Path $sandbox 'config\update-state.json'))) 'legacy fixture has no new updater receipt'
+[IO.File]::WriteAllBytes($streamingPath, $customStreaming)
+$pairingPath = Join-Path $sandbox 'logs\runtime\engine-secrets.json'
+[IO.File]::WriteAllText($pairingPath, '{"agent_token":"disposable-pairing-fixture"}')
+$pairingBytes = [IO.File]::ReadAllBytes($pairingPath)
+$script:events.Clear()
+Invoke-RemoteDesktopSetup
+$eventsText = $script:events -join "`n"
+Assert ($script:events[0] -eq 'update-preflight') 'normal legacy setup checks quiescence before replacing components'
+Assert ($eventsText.Contains('install_streaming.ps1:-PreserveLocalState')) 'normal legacy setup preserves worker ownership'
+Assert ($eventsText.Contains('--begin-install')) 'normal legacy setup guards interrupted upgrades'
+Assert ($eventsText.Contains('install_command.ps1')) 'normal legacy setup adds the new remote command'
+Assert ([Convert]::ToBase64String($customStreaming) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($streamingPath))) 'normal legacy setup retains ALL custom preferences exactly'
+Assert ([Convert]::ToBase64String($before) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($secretPath))) 'normal legacy setup retains password bytes'
+Assert ((Get-Acl -LiteralPath $secretPath).Sddl -eq $privateAcl) 'normal legacy setup preserves existing private permissions'
+Assert ([Convert]::ToBase64String($pairingBytes) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($pairingPath))) 'normal legacy setup does not replace pairing keys'
+
+$script:simulateStreamingFailure = $true
+$rejected = $false
+try { Invoke-RemoteDesktopSetup } catch { $rejected = $true }
+Assert $rejected 'normal legacy setup propagates failed component replacement'
+Assert ([Convert]::ToBase64String($customStreaming) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($streamingPath))) 'normal legacy setup preserves preferences even if replacement fails'
+$script:simulateStreamingFailure = $false
+[IO.File]::WriteAllText($streamingPath, '{"enabled":false,"fps":120,"custom":"legacy disabled"}')
+$script:events.Clear()
+Invoke-RemoteDesktopSetup
+Assert (!(($script:events -join "`n").Contains('install_streaming.ps1'))) 'normal legacy setup retains intentionally disabled streaming'
+Assert ((Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).custom -eq 'legacy disabled') 'normal legacy setup retains unknown future/custom fields'
+Write-Host 'PASS: normal setup upgrades pre-updater versions without resetting password, preferences, pairing or permissions (external installers mocked).'
 
 # Exercise the real update preflight with fake process/task inventories only.
 $script:fakeProcesses = @()

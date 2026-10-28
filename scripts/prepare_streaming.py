@@ -14,7 +14,9 @@ from pre_vnc.display import atomic_json  # noqa: E402
 
 def prepare() -> None:
     streaming_path = ROOT / "config" / "streaming.json"
-    existing = json.loads(streaming_path.read_text(encoding="utf-8")) if streaming_path.exists() else {}
+    existing = json.loads(streaming_path.read_text(encoding="utf-8-sig")) if streaming_path.exists() else {}
+    if not isinstance(existing, dict):
+        raise ValueError('Existing streaming preferences must be a JSON object; they were not replaced.')
     runtime = ROOT / "logs" / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     secret_path = runtime / "engine-secrets.json"
@@ -153,14 +155,14 @@ def prepare() -> None:
             "enabled": True,
             "width": 1920,
             "height": 1080,
-            # Retain a separately chosen host resolution across setup reruns.
-            **{key: existing[key] for key in ("host_width", "host_height", "game_width", "game_height") if key in existing},
             "fps": 60,
             "bitrate_kbps": 20000,
             "preserve_refresh_rate": True,
             "agent_port": 6082,
             "backend": "http://127.0.0.1:6083",
             "identity": "bridge",
+            # Fill new defaults without resetting any older/custom preference.
+            **existing,
         },
     )
     print("Prepared local streaming config. No display or service changes.")

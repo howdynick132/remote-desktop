@@ -31,6 +31,13 @@ runs setup. It does not start a tunnel or capture until an authenticated session
 requests it. Keep the extracted folder in place after setup. Run setup again
 after moving it, using the same Windows account.
 
+UPGRADING AN OLDER VERSION
+Stop the bridge and close its menus. Extract/replace the new program files in
+the SAME installed folder, then run .\setup.cmd. Do not delete config or logs.
+Setup automatically keeps the old password, streaming preferences, pairing data
+and worker permissions, even if that version predates the Update feature.
+Extracting to a different empty folder creates a separate new installation.
+
 The bridge password is stored on THIS PC in config\private.txt with restricted
 Windows permissions. Pairing keys/certificates are generated on THIS PC under
 logs\runtime. Keep this installed folder private. To share with someone else,

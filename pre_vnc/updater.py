@@ -191,6 +191,10 @@ def update(root, *, active=False, apply_live=None, install_components=None):
 
 if __name__ == '__main__':
     import sys
-    if sys.argv[1:] != ['--record-install']:
-        raise SystemExit('This internal command only records a verified dependency installation.')
-    record_dependency_install(Path(__file__).resolve().parents[1])
+    root = Path(__file__).resolve().parents[1]
+    if sys.argv[1:] == ['--record-install']:
+        record_dependency_install(root)
+    elif sys.argv[1:] == ['--begin-install']:
+        save_install_state(root, {**install_state(root), 'pending':True})
+    else:
+        raise SystemExit('This internal command only manages dependency installation receipts.')
