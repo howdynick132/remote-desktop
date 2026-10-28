@@ -27,3 +27,6 @@ vendor/installers/
 vendor/noVNC/
 dist/
 .package-cache/
+# Local historical implementation notes, not part of the distributable software.
+docs/STREAMING_IMPLEMENTATION.md
+docs/STREAMING_OVERHAUL_PLAN.md
