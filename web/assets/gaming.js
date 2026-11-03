@@ -2,6 +2,7 @@ import {HostCursor} from './host-cursor.js';
 import {AutoMouse} from './auto-mouse.js';
 import {keyboardReady} from './input-control.js';
 import {TransportMemory} from './transport-memory.js';
+import {InputPressure} from './input-pressure.js';
 let modules;
 export function preloadGaming(){
   if(!modules)modules=Promise.all([import('/stream/stream/index.js'),import('/stream/default_settings.js')]);
@@ -32,6 +33,8 @@ export async function createGaming(parent, ready, callbacks) {
   let closedAt=0, measuredAt=performance.now(), measuredFrames=0, presentedFps=0;
   const listeners = new AbortController();
   const input = stream.getInput();
+  const inputPressure=new InputPressure();
+  inputPressure.observe(input);
   let cursorStorage;
   try{cursorStorage=localStorage;}catch{}
   const hostCursor=new HostCursor(ready.cursor_epoch,cursorStorage);
@@ -65,6 +68,7 @@ export async function createGaming(parent, ready, callbacks) {
   // Patch the final canvas commit, not packet receipt: a decoder failure
   // must never be mistaken for a visibly presented frame.
   const observeRenderer = () => {
+    inputPressure.observe(input);
     const peer = stream.transport?.peer;
     if (peer) for (const receiver of peer.getReceivers()) {
       if ('jitterBufferTarget' in receiver && receiver.jitterBufferTarget !== 0) {
@@ -153,7 +157,7 @@ export async function createGaming(parent, ready, callbacks) {
       locked:document.pointerLockElement===parent,mode:input.getConfig().mouseMode}),
     cursorState:()=>({desiredHidden:hostCursor.desired,appliedHidden:hostCursor.applied,
       keyboardReady:keyboardReady(input),ordered:input.keyboard?.channel?.ordered??null}),
-    stats: () => stream.getStats().getCurrentStats(),
+    stats: () => ({...stream.getStats().getCurrentStats(),inputPressure:inputPressure.stats()}),
     audio: interaction,
     setHostCursorHidden(hidden){
       const previous=hostCursor.desired;hostCursor.setHidden(hidden);
@@ -173,6 +177,7 @@ export async function createGaming(parent, ready, callbacks) {
       renderedVideo?.cancelVideoFrameCallback?.(frameRequest);
       if(document.pointerLockElement===parent)document.exitPointerLock();
       releaseKeys(); stream.getStats().setEnabled(false);
+      inputPressure.close();
       clearInterval(input.gamepadRumbleInterval);
       try{await stream.stop();}catch{ /* already disconnected */ }
       try{await stream.transport?.close?.();}catch{ /* already disconnected */ }

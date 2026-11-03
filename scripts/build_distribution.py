@@ -33,7 +33,7 @@ FIXED_FILES = (
     "scripts/remove_single_click_mode.ps1", "web/desktop.html", "web/login.html",
     "web/assets/app.css", "web/assets/desktop.js", "web/assets/gaming.js",
     "web/assets/microphone.js", "web/assets/microphone-worklet.js",
-    "web/assets/input-control.js", "web/assets/top-edge.js", "web/assets/transport-memory.js",
+    "web/assets/input-control.js", "web/assets/input-pressure.js", "web/assets/top-edge.js", "web/assets/transport-memory.js",
     "web/assets/session-policy.js", "web/assets/cursor-toggle.js", "web/assets/host-cursor.js", "web/assets/auto-mouse.js",
     "web/assets/cursor-toggle.css", "web/public/login.css", "web/public/favicon.svg",
 )

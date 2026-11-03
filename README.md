@@ -127,5 +127,14 @@ setup syntax/orchestration and update behavior without enabling remote access or
 changing its display. Real game, protected-desktop and speaker-level audio-sync
 tests remain separate from these isolated checks.
 
+Latency recovery keeps normal frame and audio quality settings unchanged. Stale
+pointer motion is disposable during transport congestion; key/button releases,
+scroll and controller input are not discarded by that pressure limiter. Decoder
+bursts draw the newest frame instead of repainting every obsolete frame. Retired
+WebSocket receivers are removed on transport teardown, and private key/clipboard
+data is not logged. These safeguards cannot cancel bytes already in TCP or prove
+that a particular network path is healthy. Latency regressions exercise controlled
+stalls and reconnect cycles without injecting input into the host desktop.
+
 Supported setup: **Windows 11 x64**, internet access and administrator approval.
 The existing separate Mac bridge is not changed by this Windows repository.

@@ -139,6 +139,77 @@ def main():
         this.logger''', '''        this.boundTryDequeueSendQueue = this.tryDequeueSendQueue.bind(this);
         this.channel?.addEventListener("open", this.boundTryDequeueSendQueue);
         this.logger''')
+    # Stable listener identities are required for removal. New bind() values
+    # cannot remove old listeners and keep retired decoders/streams reachable.
+    replace('transport/web_socket.js', '''        this.ws.addEventListener("close", this.onWsClose.bind(this));''', '''        this.boundOnWsClose = this.onWsClose.bind(this);
+        this.ws.addEventListener("close", this.boundOnWsClose);''')
+    replace('transport/web_socket.js', '''        this.ws.addEventListener("message", this.onMessage.bind(this));''', '''        this.boundOnMessage = this.onMessage.bind(this);
+        this.ws.addEventListener("message", this.boundOnMessage);''')
+    replace('transport/web_socket.js', '''        this.ws.removeEventListener("message", this.onMessage.bind(this));''', '''        this.ws.removeEventListener("message", this.boundOnMessage);
+        this.receiveListeners.length = 0;''')
+    replace('transport/web_socket.js', '''        return null;
+    }
+    close()''', '''        return this.ws.bufferedAmount;
+    }
+    close()''')
+    replace('transport/web_socket.js', '''            // do nothing, we don't own this ws, the stream owns the ws''', '''            for (const channel of this.channels) channel?.close();
+            this.ws.removeEventListener("close", this.boundOnWsClose);
+            this.onclose = null;
+            // We do not own this ws; the stream may reuse it for signaling.''')
+    # Suppress hot-path/private keystroke and raw stats console retention. Keep
+    # bounded counters/stats and actionable warnings/errors available.
+    replace('input.js', '''        if ("debug" in console) {
+            console.debug(isDown ? "DOWN" : "UP", event.code, convertToKey(event), convertToModifiers(event).toString(16));
+        }''', '''        // Do not log physical key codes or retain per-key console records.''')
+    replace('input.js', '''        console.debug("PASTE", data);''', '''        // Clipboard contents must not enter the debug console.''')
+    replace('input.js', '''            console.debug("PASTE TEXT", text);''', '''            // Never log clipboard text.''')
+    replace('transport/webrtc.js', '''            console.debug("----------------- raw video stats -----------------");''', '''            // Keep metrics, not a growing raw-console history.''')
+    replace('transport/webrtc.js', '''                console.debug("raw video stats", key, value);''', '''                // Raw RTC reports can contain transport identifiers.''')
+    replace('transport/webrtc.js', '''            console.debug(`Tried sending packet to ${this.label} with readyState ${(_a = this.channel) === null || _a === void 0 ? void 0 : _a.readyState}. Buffering it for the future.`);''', '''            // Disconnected input must not create a per-packet console backlog.''')
+    # RTC jitter-buffer delays are cumulative seconds, not instantaneous ms.
+    # Normalize by emitted frames so an old session does not look slower just
+    # because its counter has been increasing for longer (WebRTC Stats spec).
+    for metric, field in (
+        ('jitterBufferDelay', 'webrtcJitterBufferDelayMs'),
+        ('jitterBufferTargetDelay', 'webrtcJitterBufferTargetDelayMs'),
+        ('jitterBufferMinimumDelay', 'webrtcJitterBufferMinimumDelayMs'),
+    ):
+        replace('transport/webrtc.js', f'statsData.{field} = value.{metric};',
+                f'statsData.{field} = value.jitterBufferEmittedCount > 0\n'
+                f'                        ? value.{metric} * 1000 / value.jitterBufferEmittedCount : null;')
+    replace('transport/webrtc.js', 'statsData.webrtcJitterMs = value.jitter;',
+            'statsData.webrtcJitterMs = value.jitter * 1000;')
+    for metric, field in (
+        ('totalDecodeTime', 'webrtcTotalDecodeTimeMs'),
+        ('totalAssemblyTime', 'webrtcTotalAssemblyTimeMs'),
+        ('totalProcessingDelay', 'webrtcTotalProcessingDelayMs'),
+    ):
+        replace('transport/webrtc.js', f'statsData.{field} = value.{metric};',
+                f'statsData.{field} = value.{metric} * 1000;')
+    # Immediate normal frames retain the low-latency path. A burst of decoded
+    # stale frames is coalesced to the newest frame at the next paint, rather
+    # than repeatedly drawing every old frame and starving input handling.
+    replace('video/canvas_frame.js', '''        if (this.drawOnSubmit) {
+            this.drawCurrentFrameIfReady();
+        }
+    }
+    onAnimationFrame()''', '''        if (this.drawOnSubmit) {
+            const now = performance.now();
+            if (now - (this.lastImmediateDraw ?? -Infinity) >= 1000 / 120) {
+                if (this.animationFrameRequest != null) cancelAnimationFrame(this.animationFrameRequest);
+                this.animationFrameRequest = null;
+                this.lastImmediateDraw = now;
+                this.drawCurrentFrameIfReady();
+            } else if (this.animationFrameRequest == null) {
+                this.animationFrameRequest = requestAnimationFrame(() => {
+                    this.animationFrameRequest = null;
+                    this.lastImmediateDraw = performance.now();
+                    this.drawCurrentFrameIfReady();
+                });
+            }
+        }
+    }
+    onAnimationFrame()''')
     print('Pinned Moonlight browser patches applied.')
 
 
