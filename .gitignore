@@ -10,6 +10,8 @@ __pycache__/
 config/private.txt
 config/streaming.json
 config/update-state.json
+config/update-access.json
+config/publisher.private.json
 .agents/
 .codex/
 package-manifest.json

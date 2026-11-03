@@ -42,6 +42,14 @@ if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
         and Path(sys.executable).resolve() != VENV_PYTHON.resolve()):
     raise SystemExit(forward_to_project_python())
 
+if __name__ == '__main__':
+    from pre_vnc.package_recovery import recover as recover_package
+    try:
+        if recover_package(PROJECT_ROOT):
+            print('Recovered the previous program files after an interrupted update. Preferences were kept.',flush=True)
+    except RuntimeError as exc:
+        raise SystemExit('Update recovery: '+str(exc)) from None
+
 
 def resume_pending_dependency_install(root):
     # Use only the stdlib updater here: a failed pip run may have left native
@@ -587,6 +595,8 @@ def repository_update(root: Path, check_only=False):
     from pre_vnc.updater import check_updates, update
     if check_only:
         result = check_updates(root)
+        if result.get('kind')=='release':
+            return f"Installed: {result['installed']}; latest release: {result['version']}. " + ('Update available.' if result['behind'] else 'Up to date.')
         return f"GitHub: {result['behind']} update commit(s) available; {result['ahead']} local commit(s)."
     current = control(root) or legacy_status(root) or {}
     if current.get('phase') == 'stopping':
@@ -606,7 +616,7 @@ def main() -> None:
     modes.add_argument("--start", action="store_true", help="start in background without opening the menu")
     modes.add_argument("--restart", action="store_true", help="stop, wait for cleanup, then start a fresh tunnel")
     modes.add_argument("--update", action="store_true", help="push application changes without changing the tunnel URL")
-    modes.add_argument("--upgrade", action="store_true", help="check GitHub and fast-forward to the latest software")
+    modes.add_argument("--upgrade", action="store_true", help="install the latest verified release (or fast-forward a developer checkout)")
     modes.add_argument("--check-updates", action="store_true", help="check GitHub without changing application files")
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)

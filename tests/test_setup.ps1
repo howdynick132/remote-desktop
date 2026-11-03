@@ -15,12 +15,32 @@ $bootstrapSource = Get-Content -LiteralPath (Join-Path $project 'scripts\bootstr
 Assert ($bootstrapSource.Contains('/components=UltraVNC_Server')) 'UltraVNC uses the actual server component identifier'
 Assert (!$bootstrapSource.Contains("'/components=server'")) 'obsolete component selector is not used'
 Write-Host 'PASS: explicit UltraVNC server component selection.'
+# Load only the pure INI merge function, never execute bootstrap on the host.
+$bootstrapAst=[Management.Automation.Language.Parser]::ParseInput($bootstrapSource,[ref]$null,[ref]$null)
+$mergeAst=$bootstrapAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Merge-UltraVncSettings'},$true)
+Invoke-Expression $mergeAst.Extent.Text
+$oldIni="[admin]`r`npasswd=existing-encrypted-value`r`npasswd2=existing-viewonly-value`r`nCustomPreference=keep`r`nLoopbackOnly=0`r`n[custom]`r`nvalue=keep-too"
+$newIni=Merge-UltraVncSettings $oldIni "[admin]`r`npasswd=placeholder`r`npasswd2=placeholder`r`nLoopbackOnly=1`r`nNewDefault=yes"
+Assert ($newIni.Contains('passwd=existing-encrypted-value') -and $newIni.Contains('passwd2=existing-viewonly-value')) 'both existing VNC password entries are preserved'
+Assert ($newIni.Contains('CustomPreference=keep') -and $newIni.Contains('value=keep-too')) 'custom VNC preferences are preserved'
+Assert ($newIni.Contains('LoopbackOnly=1') -and $newIni.Contains('NewDefault=yes')) 'required security and missing defaults are applied'
+Write-Host 'PASS: actual UltraVNC INI merge preserves password entries and preferences.'
 . (Join-Path $project 'setup.ps1')
 $prepareDependencyUpdate = ${function:Prepare-DependencyUpdate}
 $detectExistingInstallation = ${function:Test-ExistingInstallation}
 $sandbox = Join-Path $project ('.package-cache\setup-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'config') -Force | Out-Null
 $SetupRoot = $sandbox
+$legacyRoot=Join-Path $sandbox 'old install with spaces'
+New-Item -ItemType Directory -Path (Join-Path $legacyRoot 'config') -Force|Out-Null
+[IO.File]::WriteAllText((Join-Path $legacyRoot 'launch.py'),'# old fixture')
+[IO.File]::WriteAllText((Join-Path $legacyRoot 'config\private.txt'),'disposable legacy fixture')
+$legacyShim=Join-Path $sandbox 'old-remote.cmd'
+[IO.File]::WriteAllText($legacyShim,('"{0}\.venv\Scripts\python.exe" "{0}\launch.py" %*' -f $legacyRoot))
+Assert ((Find-LegacyInstall -ShimPath $legacyShim) -eq $legacyRoot) 'old registered folder is detected without copying preferences'
+[IO.File]::WriteAllText($legacyShim,'@echo unrelated command')
+Assert (!(Find-LegacyInstall -ShimPath $legacyShim)) 'unrelated command is not treated as an installation'
+Write-Host 'PASS: previous installation detection, including paths with spaces.'
 
 # Real secret input/ACL logic, with queued disposable SecureStrings replacing UI.
 $script:answers = [Collections.Generic.Queue[string]]::new()

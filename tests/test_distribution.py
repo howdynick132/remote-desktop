@@ -30,6 +30,9 @@ def test_distribution_round_trip_excludes_installed_state(tmp_path):
         assert all(not any(part in {"logs", ".venv", ".git", "tests", "__pycache__"}
                            for part in Path(name).parts) for name in names)
         assert not any("private.txt" in name or "turn.private" in name for name in names)
+        assert not any('session-landscape' in name or 'mac_remote' in name or name.endswith('.swift') for name in names)
+        assert 'RemoteDesktop/config/update-access.json' not in names
+        assert 'RemoteDesktop/config/publisher.private.json' not in names
         manifest = json.loads(archive.read("RemoteDesktop/package-manifest.json"))
         assert len(manifest["files"]) + 1 == len(names) == report["files"]
         for entry in manifest["files"]:

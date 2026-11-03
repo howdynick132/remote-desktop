@@ -32,11 +32,12 @@ requests it. Keep the extracted folder in place after setup. Run setup again
 after moving it, using the same Windows account.
 
 UPGRADING AN OLDER VERSION
-Stop the bridge and close its menus. Extract/replace the new program files in
-the SAME installed folder, then run .\setup.cmd. Do not delete config or logs.
-Setup automatically keeps the old password, streaming preferences, pairing data
-and worker permissions, even if that version predates the Update feature.
-Extracting to a different empty folder creates a separate new installation.
+Stop the bridge and close its menus, then run setup.cmd from the new original
+ZIP. Setup finds the old folder through the remote command or console task and
+replaces program files there, keeping passwords, streaming preferences, pairing
+data and worker permissions. If the old version has neither registration, use
+the same folder or setup.ps1 -InstallRoot "C:\RemoteDesktop". Do not delete config
+or logs. A different unrelated folder is never silently searched or deleted.
 
 The bridge password is stored on THIS PC in config\private.txt with restricted
 Windows permissions. Pairing keys/certificates are generated on THIS PC under
@@ -54,16 +55,25 @@ Launcher commands (from this folder):
 
 The remote command accepts the same options from any directory. Setup adds a
 per-user command directory to PATH; reconnect SSH/open a new terminal afterward.
-To receive private GitHub updates, install from a Git clone (see README.md in
-the repository). Choose Update in the CLI, or use remote --check-updates and
-remote --upgrade. Local edits/passwords are preserved. Updates that change native
+For future updates, choose Update in the CLI, or use remote --check-updates and
+remote --upgrade. NO GitHub account, token, Git installation or repo access is
+required. The original ZIP contains an update-access key. Updates are encrypted
+for holders of that key and authenticated with a separate pinned signing key.
+Unknown signatures, damaged downloads, unsafe paths and downgrades are rejected.
+Passwords and preferences are preserved. Updates that change native
 dependencies require stopping the bridge; Update installs/verifies those
 automatically without a manual setup rerun. The menu closes to release Windows
 library locks; accept UAC if prompted and reopen remote after installation.
 Interrupted installs retry when remote opens again. Local streaming preferences,
 passwords and pairing data are preserved. Live code-only updates can retain the
-existing URL. ZIP installs remain usable but Git-based
-automatic updates require a clone, not a generated package-manifest folder.
+existing URL. Program-file replacement has local rollback copies; an interrupted
+replacement is recovered before application imports on the next launch. Very old
+installs need the new original ZIP/setup once to gain this Update feature.
+
+The source repo stays private. A separate public feed hosts encrypted updates
+and signed metadata only, not readable source or access keys. Anyone who copies
+the original ZIP/key can decrypt future updates; this is possession-based access,
+not identity-based licensing. Keep the ZIP and config\update-access.json private.
 
 Closing the menu/terminal leaves a started bridge running. Stop it from the
 menu or with --stop. Each bridge automatically stops at the next 2:45 PM in
@@ -161,6 +171,9 @@ package-manifest.json lists the included files and SHA-256 hashes.
 Third-party notices are in THIRD_PARTY_NOTICES.txt and the bundled noVNC
 LICENSE.txt/AUTHORS. Setup downloads upstream streaming archives with their
 license files. This package does not include an existing user's runtime state.
+The original installer deliberately includes a distribution update-access key,
+not the sender's passwords, GitHub credentials or publisher signing key.
+Temporary landscape-rescue/session helpers and all Mac code are excluded.
 MICROPHONE FORWARDING (WINDOWS)
 Click Microphone: Off in an active unlocked fast desktop, then allow your
 browser to use the microphone. Select CABLE Output (VB-Audio Virtual Cable)

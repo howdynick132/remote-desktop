@@ -1,9 +1,31 @@
 # Requires Windows PowerShell 5.1, supplied with Windows 11.
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [int]$WaitForPid = 0)
+param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [int]$WaitForPid = 0,[string]$InstallRoot='')
 
 $ErrorActionPreference = 'Stop'
 $SetupRoot = $PSScriptRoot
+$SetupImportRoot=$PSScriptRoot
+
+function Find-LegacyInstall([string]$ShimPath='') {
+    $explicitShim=[bool]$ShimPath
+    if(!$ShimPath){$ShimPath=Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'}
+    $candidates=@()
+    if(Test-Path -LiteralPath $ShimPath){
+        $content=[IO.File]::ReadAllText($ShimPath)
+        if($content -match '"([^"\r\n]+)\\launch\.py"'){$candidates+= [IO.Path]::GetFullPath($Matches[1])}
+    }
+    if(!$explicitShim){
+        $task=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue
+        if($task){$candidates+= @($task.Actions|Where-Object {$_.WorkingDirectory}|ForEach-Object {[IO.Path]::GetFullPath($_.WorkingDirectory)})}
+    }
+    $valid=@($candidates|Select-Object -Unique|Where-Object {
+        (Test-Path -LiteralPath (Join-Path $_ 'launch.py')) -and
+        (Test-Path -LiteralPath (Join-Path $_ 'config\private.txt'))
+    })
+    if($valid.Count -gt 1){throw 'Multiple previous installations found. Rerun setup.ps1 -InstallRoot with the folder to upgrade.'}
+    if($valid.Count -eq 1){return $valid[0]}
+    return $null
+}
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -184,7 +206,7 @@ function Prepare-DependencyUpdate {
     $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
     if ($UpdateOnly -and !(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt'))) { throw 'Initial setup is required before automatic dependency updates.' }
     if (Test-Path -LiteralPath $venv) {
-        Invoke-SetupCommand $venv @('-c', 'import sys; from pathlib import Path; from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path(sys.argv[1]))', $SetupRoot)
+        Invoke-SetupCommand $venv @('-c', 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path(sys.argv[2]))', $SetupImportRoot,$SetupRoot)
     }
     elseif ($UpdateOnly) { throw 'Project Python is missing. Run initial setup first.' }
     $prefix = [IO.Path]::GetFullPath($SetupRoot).TrimEnd('\') + '\'
@@ -227,6 +249,8 @@ function Invoke-RemoteDesktopSetupCore {
     New-Item -ItemType Directory -Path (Join-Path $SetupRoot 'logs') -Force | Out-Null
     $lock = Get-Content -LiteralPath (Join-Path $SetupRoot 'config\setup.lock.json') -Raw | ConvertFrom-Json
     New-BridgePassword
+    $accessPath=Join-Path $SetupRoot 'config\update-access.json'
+    if(Test-Path -LiteralPath $accessPath){Set-PrivateFileAcl $accessPath}
     Write-Host 'Installing dependencies. Internet access is required.'
     $python = Find-SetupPython
     if (!$python) {
@@ -243,7 +267,7 @@ function Invoke-RemoteDesktopSetupCore {
     Invoke-SetupCommand $venv @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $SetupRoot 'requirements.txt'))
     $vcInstaller = Get-VerifiedDownload $lock.vc_runtime
     Invoke-DependencyInstaller $vcInstaller '/install /quiet /norestart'
-    if (!(Get-Command git.exe -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'))) {
+    if ((Test-Path -LiteralPath (Join-Path $SetupRoot '.git')) -and !(Get-Command git.exe -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'))) {
         $gitInstaller = Get-VerifiedDownload $lock.git
         Invoke-DependencyInstaller $gitInstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCANCEL'
     }
@@ -321,9 +345,27 @@ if ($MyInvocation.InvocationName -ne '.') {
             $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -ElevatedChild' -f $PSCommandPath
             if ($PreVncOnly) { $arguments += ' -PreVncOnly' }
             if ($UpdateOnly) { $arguments += ' -UpdateOnly' }
+            if ($InstallRoot) { $arguments += (' -InstallRoot "{0}"' -f $InstallRoot.Replace('"','')) }
             # This window is interactive: the recipient types their new password here.
             $process = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
             exit $process.ExitCode
+        }
+        if(!$CheckOnly -and !$UpdateOnly -and !(Test-ExistingInstallation)) {
+            $destination=if($InstallRoot){[IO.Path]::GetFullPath($InstallRoot)}else{Find-LegacyInstall}
+            if($destination -and $destination.TrimEnd('\') -ne $SetupRoot.TrimEnd('\')) {
+                $source=$SetupRoot
+                Assert-PackageIntegrity
+                $SetupRoot=$destination
+                try {
+                    Assert-SetupPlatform
+                    Prepare-DependencyUpdate
+                    $python=Find-SetupPython
+                    if(!$python){throw 'Python 3.12 is required to upgrade this legacy install. Install Python or rerun setup in the existing installation folder.'}
+                    Invoke-SetupCommand $python @((Join-Path $source 'scripts\migrate_install.py'),'--source',$source,'--target',$destination)
+                    $UpdateOnly=$true
+                    Write-Host 'Previous installation found. Replacing program files there and keeping its passwords and preferences.'
+                }catch{$SetupRoot=$source;throw}
+            }
         }
         Invoke-RemoteDesktopSetup
         if ($ElevatedChild -and !$UpdateOnly) { Read-Host 'Press Enter to close setup' | Out-Null }

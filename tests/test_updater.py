@@ -205,6 +205,7 @@ def test_real_launcher_repairs_pending_install_without_site_packages(tmp_path):
         (root/'launch.py', tmp_path/'launch.py'),
         (root/'pre_vnc/__init__.py', tmp_path/'pre_vnc/__init__.py'),
         (root/'pre_vnc/updater.py', tmp_path/'pre_vnc/updater.py'),
+        (root/'pre_vnc/package_recovery.py', tmp_path/'pre_vnc/package_recovery.py'),
     ]:
         destination.write_bytes(source.read_bytes())
     save_install_state(tmp_path, {'pending':True})

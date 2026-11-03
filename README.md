@@ -6,8 +6,12 @@ game mouse capture, Task View, and a protected-desktop login/recovery path.
 
 ## Install
 
-The owner must invite each friend using GitHub **Settings -> Collaborators**.
-Each person uses their own GitHub account; never share an owner's GitHub token.
+Friends install from the **original RemoteDesktop-Windows11.zip supplied by the
+owner**. Extract it to a permanent local NTFS folder, run `setup.cmd`, accept UAC
+and choose a bridge password. No GitHub account, Git installation, token or repo
+access is required for ZIP installs or their updates.
+
+Developer/source installations remain separate:
 
 With [Git for Windows](https://git-scm.com/download/win) installed, open PowerShell:
 
@@ -18,10 +22,11 @@ cd remote-desktop
 ```
 
 Accept the administrator prompt and choose a new bridge password. Setup downloads
-and verifies pinned Python, Git (if absent), Visual C++ runtime, UltraVNC Server,
+and verifies pinned Python, Visual C++ runtime, UltraVNC Server,
 noVNC, cloudflared and streaming dependencies. It explicitly installs the server
 component and verifies `winvnc.exe` and its service. No mirror/virtual-display
 driver is installed by this project. Keep the folder in a permanent location.
+Git is needed only for developer checkouts, not friends' ZIP installations.
 
 Open a **new terminal or SSH connection**, then run from any directory:
 
@@ -33,17 +38,19 @@ The menu offers Start, Restart, Update and Close (Stop when running). Opening or
 closing it does not start/stop remote access. `remote` forwards options to
 `launch.py` without requiring you to change folders or activate Python.
 
-GitHub Download ZIP supports initial setup, but automatic updates require a Git
-clone. Use the clone method above for an installation friends can update.
+Use the owner's prepared installer, not GitHub's automatic "Source code ZIP":
+only the original installer includes the update-access key. Never redistribute
+an installed folder or the publisher's private key.
 
-To upgrade an older installation with the new setup, stop the bridge and close
-its menus, replace the program files **in the same installation folder**, then
-run `.\setup.cmd`. Setup detects existing local state without needing an update
+To upgrade an older installation, stop the bridge and close its menus, then run
+the new original ZIP's `setup.cmd`. Setup detects the old folder through the
+installed `remote` command or console task and replaces program files there.
+For an undetectable legacy copy, extract into the same installed folder or pass
+`setup.ps1 -InstallRoot "C:\RemoteDesktop"`. It detects local state without an update
 receipt. It keeps the password, streaming preferences (including disabled
 streaming), pairing data and worker permissions while refreshing components.
-Do not delete `config` or `logs`, or extract into a different empty folder:
-those contain that PC's settings and pairing data. A new empty folder is a new
-installation, not an automatic migration from an unrelated directory.
+Do not delete `config` or `logs`: they contain that PC's settings and pairing
+data. Arbitrary unrelated folders are never scanned, moved or deleted.
 
 ## Update
 
@@ -54,11 +61,17 @@ remote --check-updates
 remote --upgrade
 ```
 
-Updates authenticate through Git and only fast-forward `main`. Local source
-edits, untracked files, local commits, unexpected origins or other branches are
-never reset/stashed/overwritten. Passwords, local settings, pairing keys and logs
-remain ignored on each PC. If SSH cannot prompt for GitHub authentication, sign
-into GitHub through Git locally first, then retry the update.
+ZIP installs fetch a small signed release manifest and encrypted package from
+the downloads-only update feed. The key from the original installer decrypts
+updates locally; an independent pinned RSA-PSS signature authenticates the
+release. No GitHub credentials are sent or installed. Program files are replaced
+transactionally with local rollback copies; passwords, settings, pairing data,
+update access and logs are not overwritten. Interrupted file replacement is
+recovered before application imports on the next launch. Corrupt, unsigned,
+wrong-key, downgrade and unsafe-path packages are rejected.
+
+Developer Git checkouts still fast-forward `main` through their own Git
+authentication and refuse dirty worktrees, unexpected remotes and local commits.
 
 Code-only updates can apply to a running bridge at its unchanged URL. Updates
 changing dependencies/native components ask you to stop first. Update then
@@ -101,6 +114,15 @@ visible, uncaptured mouse hold at the top edge.
 
 ## Privacy
 
+The source repository remains private and owner-only. The separate public
+`remote-desktop-updates` repository contains only encrypted update payloads and
+signed metadata, never a plaintext installer, source tree, update-access key,
+publisher signing secret or GitHub token. Possession of the original ZIP/key is
+the update entitlement; it is not identity-based licensing and recipients can
+copy that key. Keep original installers and `config/update-access.json` private.
+Software delivered to a recipient can be inspected; repository privacy is not
+a guarantee of client-side code secrecy.
+
 UltraVNC and the gateway bind to loopback. A tunnel URL is not authentication;
 retain the password gate. Secrets are generated locally and restricted with
 Windows ACLs. Never ZIP/upload an installed folder.
@@ -111,6 +133,16 @@ licenses remain with their runtimes; see
 [third-party notices](docs/PORTABLE_THIRD_PARTY_NOTICES.txt).
 
 ## Development
+
+Owner release publishing: keep `config/publisher.private.json` backed up privately
+and out of Git. It contains the signing secret and distribution access key.
+`scripts/prepare_release.py` builds the original installer, encrypted update and
+signed metadata under `dist/release`. Commit and push verified source; after CI
+passes, use `scripts/publish_release.py` (first run: `--create-feed`). It uploads
+the original ZIP only to the private source release and only `.enc`/signed
+metadata to the public feed. Never upload the plaintext `RemoteDesktop-update.zip`
+to the public feed. Publishing a stable release, not each experimental commit,
+makes an update available to friends.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
@@ -137,4 +169,7 @@ that a particular network path is healthy. Latency regressions exercise controll
 stalls and reconnect cycles without injecting input into the host desktop.
 
 Supported setup: **Windows 11 x64**, internet access and administrator approval.
+Windows on ARM is explicitly refused rather than claimed supported. Antivirus,
+UAC, GPU/driver support and third-party outages can still prevent setup; failures
+stop with an actionable message and must not be represented as universal success.
 The existing separate Mac bridge is not changed by this Windows repository.

@@ -22,7 +22,28 @@ function Set-SecretAcl([string]$Path) {
         $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($entry[0], $entry[1], $inheritance, $propagation, $allow)
         $acl.AddAccessRule($rule)
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    [IO.File]::SetAccessControl($Path, $acl)
+}
+function Merge-UltraVncSettings([string]$Current,[string]$Template) {
+    $sections=[ordered]@{}
+    $section=$null
+    foreach($line in ($Current -split '\r?\n')) {
+        if($line -match '^\s*\[([^\]]+)\]\s*$'){$section=$Matches[1];if(!$sections.Contains($section)){$sections[$section]=[ordered]@{}}}
+        elseif($section -and $line -match '^\s*([^;#=]+?)\s*=(.*)$'){$sections[$section][$Matches[1].Trim()]=$Matches[2]}
+    }
+    $required=@('LoopbackOnly','AllowLoopback','SocketConnect','HTTPConnect','PortNumber',
+        'MSLogonRequired','NewMSLogon','UseDSMPlugin','PollFullScreen')
+    $section=$null
+    foreach($line in ($Template -split '\r?\n')) {
+        if($line -match '^\s*\[([^\]]+)\]\s*$'){$section=$Matches[1];if(!$sections.Contains($section)){$sections[$section]=[ordered]@{}}}
+        elseif($section -and $line -match '^\s*([^;#=]+?)\s*=(.*)$'){
+            $key=$Matches[1].Trim();$value=$Matches[2]
+            if(!$sections[$section].Contains($key) -or $key -in $required){$sections[$section][$key]=$value}
+        }
+    }
+    $lines=[Collections.Generic.List[string]]::new()
+    foreach($name in $sections.Keys){$lines.Add("[$name]");foreach($key in $sections[$name].Keys){$lines.Add("$key=$($sections[$name][$key])")};$lines.Add('')}
+    return ($lines -join "`r`n")
 }
 function ConvertTo-UltraVncPasswordIni([string]$Password) {
     # UltraVNC's setpasswd source encrypts the first eight password bytes with
@@ -72,6 +93,19 @@ if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdent
 }
 
 $root = Split-Path -Parent $PSScriptRoot
+$existingIniPath=Join-Path $env:ProgramData 'UltraVNC\ultravnc.ini'
+$savedIniBytes=$null
+$iniEncoding=[Text.Encoding]::ASCII
+$savedIniText=$null
+if($PreserveLocalState -and (Test-Path -LiteralPath $existingIniPath)){
+    $savedIniBytes=[IO.File]::ReadAllBytes($existingIniPath)
+    # Keep legacy ANSI bytes and BOM-marked Unicode preferences intact.
+    $iniEncoding=[Text.Encoding]::Default
+    if($savedIniBytes.Length -ge 2 -and $savedIniBytes[0] -eq 255 -and $savedIniBytes[1] -eq 254){$iniEncoding=[Text.Encoding]::Unicode}
+    elseif($savedIniBytes.Length -ge 2 -and $savedIniBytes[0] -eq 254 -and $savedIniBytes[1] -eq 255){$iniEncoding=[Text.Encoding]::BigEndianUnicode}
+    elseif($savedIniBytes.Length -ge 3 -and $savedIniBytes[0] -eq 239 -and $savedIniBytes[1] -eq 187 -and $savedIniBytes[2] -eq 191){$iniEncoding=[Text.Encoding]::UTF8}
+    $savedIniText=$iniEncoding.GetString($savedIniBytes).TrimStart([char]0xFEFF)
+}
 $secret = Join-Path $root 'config\private.txt'
 if (-not (Test-Path -LiteralPath $secret)) { throw "Create $secret before bootstrap." }
 $line = Get-Content -LiteralPath $secret | Where-Object { $_ -match '^gateway_password=' } | Select-Object -First 1
@@ -130,7 +164,11 @@ if (-not $winVnc -or -not $service -or $olderVersion) {
 if ($winVnc -and [version]$winVnc.VersionInfo.FileVersion -lt $expectedVersion) { throw 'UltraVNC server version verification failed.' }
 $iniDirectory = Join-Path $env:ProgramData 'UltraVNC'
 New-Item -ItemType Directory -Force -Path $iniDirectory | Out-Null
-Copy-Item -LiteralPath (Join-Path $root 'config\ultravnc.ini.template') -Destination (Join-Path $iniDirectory 'ultravnc.ini') -Force
+$templatePath=Join-Path $root 'config\ultravnc.ini.template'
+if($null -ne $savedIniBytes){
+    $merged=Merge-UltraVncSettings $savedIniText ([IO.File]::ReadAllText($templatePath))
+    [IO.File]::WriteAllText((Join-Path $iniDirectory 'ultravnc.ini'),$merged,$iniEncoding)
+}else{Copy-Item -LiteralPath $templatePath -Destination (Join-Path $iniDirectory 'ultravnc.ini') -Force}
 
 if (-not $winVnc) { throw 'UltraVNC winvnc.exe was not installed.' }
 
@@ -144,10 +182,12 @@ if (-not (Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue)) {
     throw 'UltraVNC could not register uvnc_service.'
 }
 $iniPath = Join-Path $iniDirectory 'ultravnc.ini'
-$iniText = [IO.File]::ReadAllText($iniPath)
-$encodedVncPassword = ConvertTo-UltraVncPasswordIni $vncPassword
-$iniText = [regex]::Replace($iniText, '(?m)^passwd=.*$', "passwd=$encodedVncPassword")
-[IO.File]::WriteAllText($iniPath, $iniText, [Text.Encoding]::ASCII)
+$iniText = [IO.File]::ReadAllText($iniPath,$iniEncoding)
+if($null -eq $savedIniBytes -or $savedIniText -notmatch '(?mi)^passwd=\S+'){
+    $encodedVncPassword = ConvertTo-UltraVncPasswordIni $vncPassword
+    $iniText = [regex]::Replace($iniText, '(?m)^passwd=.*$', "passwd=$encodedVncPassword")
+}
+[IO.File]::WriteAllText($iniPath, $iniText, $iniEncoding)
 if (-not ((Get-Content -LiteralPath (Join-Path $iniDirectory 'ultravnc.ini')) -match '^passwd=.{1,}')) {
     throw 'UltraVNC did not write the internal VNC password to ultravnc.ini.'
 }

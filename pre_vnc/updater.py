@@ -134,6 +134,9 @@ def git(root, *args):
 
 
 def check_updates(root):
+    if not (root/'.git').exists():
+        from .release_updates import latest
+        return latest(root)
     config = json.loads((root/'project.json').read_text())
     try:
         top = git(root, 'rev-parse', '--show-toplevel')
@@ -155,6 +158,9 @@ def check_updates(root):
 
 
 def update(root, *, active=False, apply_live=None, install_components=None):
+    if not (root/'.git').exists():
+        from .release_updates import update_package
+        return update_package(root,active=active,apply_live=apply_live,install_components=install_components)
     info = check_updates(root)
     if info['ahead']:
         raise RuntimeError('This checkout has local commits. Push/review them first; automatic update will not rewrite history.')

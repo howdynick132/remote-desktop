@@ -27,8 +27,13 @@ Invoke-SetupCommand $venv @('-m', 'pip', 'check')
 Invoke-SetupCommand $venv @('-c', 'import aiohttp; from Crypto.Cipher import DES; print(''PASS: fresh Python dependency imports.'')')
 $downloads = Join-Path $resolved 'vendor\downloads'
 New-Item -ItemType Directory -Path $downloads -Force | Out-Null
-foreach ($name in @('sunshine-v2026.914.233613.zip', 'moonlight-web-v2.10.0.zip')) {
-    Copy-Item -LiteralPath (Join-Path $project "vendor\downloads\$name") -Destination (Join-Path $downloads $name)
+$streamingLock=Get-Content -LiteralPath (Join-Path $resolved 'vendor\streaming.lock.json') -Raw|ConvertFrom-Json
+foreach ($entry in @(
+    @{Source='sunshine-v2026.914.233613.zip';Prefix='sunshine';Spec=$streamingLock.sunshine},
+    @{Source='moonlight-web-v2.10.0.zip';Prefix='moonlight-web';Spec=$streamingLock.moonlight_web}
+)) {
+    $cacheName=$entry.Prefix+'-'+$entry.Spec.sha256+'.zip'
+    Copy-Item -LiteralPath (Join-Path $project ('vendor\downloads\'+$entry.Source)) -Destination (Join-Path $downloads $cacheName)
 }
 # Skip all scheduled-task operations explicitly; no command-shadowing mocks.
 $taskBefore = Export-ScheduledTask -TaskName 'PreVNC-ConsoleAgent'
@@ -47,7 +52,8 @@ Invoke-SetupCommand (Join-Path $resolved 'vendor\tools\cloudflared.exe') @('--ve
 # A disposable secret permits a read-only preflight against this host's already
 # installed UltraVNC service. This does not connect to or reconfigure that service.
 $secret = Join-Path $resolved 'config\private.txt'
-New-Item -ItemType File -Path $secret | Out-Null
+if(!(Test-Path -LiteralPath $secret)){New-Item -ItemType File -Path $secret | Out-Null}
+elseif([IO.File]::ReadAllText($secret) -ne 'gateway_password=disposable-package-verification-only'){throw 'Unexpected test secret file; not replacing it.'}
 Set-PrivateFileAcl $secret
 [IO.File]::WriteAllText($secret, 'gateway_password=disposable-package-verification-only')
 Invoke-SetupCommand $venv @((Join-Path $resolved 'launch.py'), '--check')

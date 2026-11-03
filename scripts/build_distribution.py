@@ -19,18 +19,20 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "RemoteDesktop/"
 FIXED_FILES = (
     "setup.cmd", "setup.ps1", "launch.cmd", "launch.py", "requirements.txt", "project.json",
-    "vendor-lock.json", "config/private.example.txt", "config/streaming.example.json",
+    "vendor-lock.json", "config/private.example.txt", "config/streaming.example.json", "config/update-signing-public.pem",
     "config/ultravnc.ini.template", "config/setup.lock.json", "vendor/streaming.lock.json",
     "pre_vnc/__init__.py", "pre_vnc/background.py", "pre_vnc/config.py",
     "pre_vnc/console_agent.py", "pre_vnc/display.py", "pre_vnc/engines.py",
     "pre_vnc/gateway.py", "pre_vnc/processes.py", "pre_vnc/rfb.py",
     "pre_vnc/live_gateway.py", "pre_vnc/live_update.py", "pre_vnc/updater.py",
+    "pre_vnc/release_updates.py", "pre_vnc/package_recovery.py",
     "pre_vnc/microphone.py", "pre_vnc/microphone_channel.py",
     "pre_vnc/streaming.py", "pre_vnc/terminal.py", "pre_vnc/cursor_state.py", "native/DisplayBridge.cs",
     "native/TestPattern.cs", "scripts/bootstrap.ps1", "scripts/install_streaming.ps1",
     "scripts/build_display_helper.ps1", "scripts/install_console_agent.ps1",
     "scripts/prepare_streaming.py", "scripts/patch_moonlight.py", "scripts/install_novnc.ps1", "scripts/install_command.ps1",
     "scripts/remove_single_click_mode.ps1", "web/desktop.html", "web/login.html",
+    "scripts/migrate_install.py",
     "web/assets/app.css", "web/assets/desktop.js", "web/assets/gaming.js",
     "web/assets/microphone.js", "web/assets/microphone-worklet.js",
     "web/assets/input-control.js", "web/assets/input-pressure.js", "web/assets/top-edge.js", "web/assets/transport-memory.js",
@@ -44,7 +46,7 @@ RENAMED_FILES = {
 }
 # Only noVNC's unmodified runtime modules and license notices, not its docs/tests/config.
 NOVNC_ROOT_FILES = ("LICENSE.txt", "AUTHORS", "package.json")
-TEXT_EXTENSIONS = {".py", ".ps1", ".cmd", ".js", ".css", ".html", ".json", ".txt", ".cs", ".svg"}
+TEXT_EXTENSIONS = {".py", ".ps1", ".cmd", ".js", ".css", ".html", ".json", ".txt", ".cs", ".svg", ".pem"}
 
 
 def digest(data: bytes) -> str:
@@ -88,6 +90,10 @@ def private_values(root: Path) -> set[bytes]:
 
     for path in (root / "logs" / "runtime").glob("*.json"):
         collect(json.loads(path.read_text(encoding="utf-8-sig")))
+    publisher = root/'config/publisher.private.json'
+    if publisher.exists():
+        data=json.loads(publisher.read_text())
+        values.update((data['update_key'],data['signing_private_key']))
     turn = root / "config" / "turn.private.json"
     if turn.exists():
         collect(json.loads(turn.read_text(encoding="utf-8-sig")))
@@ -119,7 +125,7 @@ def scan_payload(files: dict[str, bytes], needles: set[bytes]) -> None:
             raise ValueError(f"Personal or machine-specific content detected: {name}")
 
 
-def build(root: Path, output: Path) -> dict:
+def build(root: Path, output: Path, *, update_access=None) -> dict:
     files = {relative: read_source(root, relative) for relative in FIXED_FILES}
     for source, target in RENAMED_FILES.items():
         files[target] = read_source(root, source)
@@ -143,6 +149,14 @@ def build(root: Path, output: Path) -> dict:
         raise ValueError("noVNC runtime differs from the pinned upstream release")
     needles = private_values(root)
     scan_payload(files, needles)
+    # Only an explicitly provisioned original installer gets this restricted
+    # distribution key. Public encrypted update packages never contain it.
+    access_name='config/update-access.json'
+    if update_access is not None:
+        key=base64.b64decode(update_access,validate=True)
+        if len(key)!=32:
+            raise ValueError('Invalid update-access key')
+        files[access_name]=(json.dumps({'schema':1,'key':update_access})+'\n').encode()
     manifest = {
         "format": 1,
         "product": "Remote Desktop for Windows 11 x64",
@@ -166,13 +180,17 @@ def build(root: Path, output: Path) -> dict:
         extracted = {entry.filename[len(PREFIX):]: archive.read(entry) for entry in archive.infolist()}
         if extracted != files:
             raise ValueError("ZIP round-trip content mismatch")
-        scan_payload(extracted, needles)
+        scan_payload({n:d for n,d in extracted.items() if n!=access_name}, needles)
+        if access_name in extracted:
+            if json.loads(extracted[access_name])!={'schema':1,'key':update_access}:
+                raise ValueError('Unexpected installer access data')
     temporary.replace(output)
     report = {
         "archive": output.name,
         "sha256": digest(output.read_bytes()),
         "bytes": output.stat().st_size,
         "files": len(files),
+        "provisioned_update_access": update_access is not None,
         "checks": ["explicit source allowlist", "known local credential comparison",
                    "personal path / account / key / LAN address scan", "pinned upstream installer hash",
                    "noVNC rfb.js pin", "ZIP CRC and byte-for-byte extraction verification"],
