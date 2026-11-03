@@ -188,6 +188,15 @@ if($null -eq $savedIniBytes -or $savedIniText -notmatch '(?mi)^passwd=\S+'){
     $iniText = [regex]::Replace($iniText, '(?m)^passwd=.*$', "passwd=$encodedVncPassword")
 }
 [IO.File]::WriteAllText($iniPath, $iniText, $iniEncoding)
+$existingPassword=[regex]::Match($iniText,'(?mi)^passwd=(\S+)').Groups[1].Value
+if($PreserveLocalState -and $existingPassword -and $existingPassword -ne (ConvertTo-UltraVncPasswordIni $vncPassword)){
+    # Keep a custom legacy backend password usable without copying it into
+    # private.txt or requiring the recipient to type it again.
+    $compatPath=Join-Path $root 'config\vnc-compat.private.json'
+    if(!(Test-Path -LiteralPath $compatPath)){New-Item -ItemType File -Path $compatPath|Out-Null}
+    Set-SecretAcl $compatPath
+    [IO.File]::WriteAllText($compatPath,'{"read_service_password":true}',[Text.Encoding]::UTF8)
+}
 if (-not ((Get-Content -LiteralPath (Join-Path $iniDirectory 'ultravnc.ini')) -match '^passwd=.{1,}')) {
     throw 'UltraVNC did not write the internal VNC password to ultravnc.ini.'
 }

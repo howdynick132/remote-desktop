@@ -12,6 +12,7 @@ config/streaming.json
 config/update-state.json
 config/update-access.json
 config/publisher.private.json
+config/vnc-compat.private.json
 .agents/
 .codex/
 package-manifest.json

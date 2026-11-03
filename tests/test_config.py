@@ -2,7 +2,39 @@ from pathlib import Path
 
 import pytest
 
-from pre_vnc.config import ConfigurationError, derive_vnc_password, load_settings
+from pre_vnc.config import (
+    ConfigurationError,
+    derive_vnc_password,
+    load_settings,
+    legacy_service_password,
+)
+
+
+def test_custom_legacy_vnc_password_is_preserved_in_memory(tmp_path, monkeypatch):
+    import json
+    from Crypto.Cipher import DES
+
+    plain = b"old-pass"
+    cipher = DES.new(bytes((232, 74, 214, 96, 196, 114, 26, 224)), DES.MODE_ECB).encrypt(plain)
+    encoded = (cipher + bytes((sum(cipher) & 255,))).hex()
+    assert legacy_service_password(encoded) == "old-pass"
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "private.txt").write_text("gateway_password=unchanged-bridge-password")
+    (config / "vnc-compat.private.json").write_text(json.dumps({"read_service_password": True}))
+    service = tmp_path / "program-data/UltraVNC"
+    service.mkdir(parents=True)
+    (service / "ultravnc.ini").write_text("[ultravnc]\npasswd=" + encoded)
+    monkeypatch.setenv("ProgramData", str(service.parent))
+    settings = load_settings(tmp_path)
+    assert settings.vnc_password == "old-pass"
+    assert settings.gateway_password == "unchanged-bridge-password"
+    assert (config / "private.txt").read_text() == "gateway_password=unchanged-bridge-password"
+
+
+def test_invalid_legacy_password_is_not_silently_replaced():
+    with pytest.raises(ConfigurationError, match="invalid"):
+        legacy_service_password("0000000000000000FF")
 
 
 def test_vnc_password_is_deterministic_and_eight_ascii_bytes() -> None:
