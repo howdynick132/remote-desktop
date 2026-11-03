@@ -333,3 +333,26 @@ def test_same_signing_key_with_crlf_is_not_a_key_rotation(release):
     key = root / releases.PUBLIC_KEY
     key.write_bytes(key.read_bytes().replace(b"\n", b"\r\n"))
     assert "updated" in releases.update_package(root, get=get)
+
+
+def test_owner_credentials_are_not_forwarded_to_asset_storage():
+    import urllib.request
+    from scripts.publish_release import NoCredentialRedirect
+
+    original = urllib.request.Request(
+        "https://api.github.com/repos/owned/test/releases/assets/1",
+        headers={"Authorization": "Bearer disposable-test-only"},
+    )
+    redirect = NoCredentialRedirect().redirect_request(
+        original,
+        None,
+        302,
+        "redirect",
+        {},
+        "https://release-assets.githubusercontent.com/owned-test",
+    )
+    assert not redirect.has_header("Authorization")
+    with pytest.raises(RuntimeError, match="Unexpected"):
+        NoCredentialRedirect().redirect_request(
+            original, None, 302, "redirect", {}, "https://example.invalid/owned-test"
+        )

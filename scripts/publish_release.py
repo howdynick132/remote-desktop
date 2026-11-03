@@ -149,8 +149,6 @@ def publish(directory, *, create_feed=False):
     ):
         try:
             release = api(f"/repos/{repo}/releases/tags/{tag}")
-            if not release["draft"]:
-                raise RuntimeError("Release already published; do not overwrite stable artifacts.")
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
@@ -168,12 +166,19 @@ def publish(directory, *, create_feed=False):
         # Never attach an installer, key, source ZIP or publisher data publicly.
         if repo == FEED and set(assets) != {"RemoteDesktop-Windows11.enc", "update.json"}:
             raise RuntimeError("Invalid public asset allowlist.")
-        existing = {item["name"] for item in api(f"/repos/{repo}/releases/{release['id']}/assets")}
+        existing = {
+            item["name"]: item for item in api(f"/repos/{repo}/releases/{release['id']}/assets")
+        }
+        if repo == FEED and not set(existing) <= set(assets):
+            raise RuntimeError("Unexpected public-feed asset; refusing publication.")
         for name in assets:
             if name in existing:
-                raise RuntimeError("Draft asset exists; inspect it rather than silently overwrite.")
-            url = release["upload_url"].split("{", 1)[0] + "?name=" + urllib.parse.quote(name)
-            uploaded = api(url, binary=(directory / name).read_bytes())
+                uploaded = existing[name]
+            else:
+                if not release["draft"]:
+                    raise RuntimeError("Stable release is incomplete; not modifying it.")
+                url = release["upload_url"].split("{", 1)[0] + "?name=" + urllib.parse.quote(name)
+                uploaded = api(url, binary=(directory / name).read_bytes())
             if uploaded["size"] != (directory / name).stat().st_size:
                 raise RuntimeError("Upload size mismatch.")
             expected = hashlib.sha256((directory / name).read_bytes()).hexdigest()
@@ -181,10 +186,14 @@ def publish(directory, *, create_feed=False):
                 raise RuntimeError("GitHub asset digest mismatch.")
             if hashlib.sha256(api(uploaded["url"], download=True)).hexdigest() != expected:
                 raise RuntimeError("Uploaded asset download verification failed.")
-        stable = api(
-            f"/repos/{repo}/releases/{release['id']}",
-            {"draft": False, "make_latest": "true"},
-            method="PATCH",
+        stable = (
+            api(
+                f"/repos/{repo}/releases/{release['id']}",
+                {"draft": False, "make_latest": "true"},
+                method="PATCH",
+            )
+            if release["draft"]
+            else release
         )
         urls["updates" if repo == FEED else "private_installer"] = stable["html_url"]
     return {
