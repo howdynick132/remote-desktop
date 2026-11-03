@@ -326,3 +326,10 @@ def test_legacy_obsolete_program_is_backed_up_and_removed(release):
     backup = releases.apply_files(root, files)
     assert not retired.exists()
     assert (backup / "pre_vnc/retired_legacy.py").read_bytes() == b"old module"
+
+
+def test_same_signing_key_with_crlf_is_not_a_key_rotation(release):
+    root, _, get, *_ = release
+    key = root / releases.PUBLIC_KEY
+    key.write_bytes(key.read_bytes().replace(b"\n", b"\r\n"))
+    assert "updated" in releases.update_package(root, get=get)

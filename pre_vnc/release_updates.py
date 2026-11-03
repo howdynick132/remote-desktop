@@ -444,7 +444,14 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
     files = inspect_archive(decrypt(root, encrypted, info["manifest"]))
     if json.loads(files["project.json"])["version"] != info["version"]:
         raise RuntimeError("Package version differs from its signed release.")
-    if files[PUBLIC_KEY] != (root / PUBLIC_KEY).read_bytes():
+    from Crypto.PublicKey import RSA
+
+    incoming_key = RSA.import_key(files[PUBLIC_KEY])
+    current_key = RSA.import_key((root / PUBLIC_KEY).read_bytes())
+    if (
+        incoming_key.has_private()
+        or incoming_key.export_key() != current_key.public_key().export_key()
+    ):
         raise RuntimeError("Update signing-key replacement requires a new original installer.")
     dependency_names = set(DEPENDENCY_FILES) | {n for n in files if n.startswith("native/")}
     needs_setup = pending or any(

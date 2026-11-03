@@ -360,7 +360,14 @@ if ($MyInvocation.InvocationName -ne '.') {
                     Assert-SetupPlatform
                     Prepare-DependencyUpdate
                     $python=Find-SetupPython
-                    if(!$python){throw 'Python 3.12 is required to upgrade this legacy install. Install Python or rerun setup in the existing installation folder.'}
+                    if(!$python){
+                        [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                        $migrationLock=Get-Content -LiteralPath (Join-Path $source 'config\setup.lock.json') -Raw|ConvertFrom-Json
+                        $pythonInstaller=Get-VerifiedDownload $migrationLock.python
+                        Invoke-DependencyInstaller $pythonInstaller '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1 Include_pip=1 Include_test=0 Include_doc=0 Shortcuts=0'
+                        $python=Find-SetupPython
+                        if(!$python){throw 'Python 3.12 verification failed. Restart Windows if requested, then rerun setup.'}
+                    }
                     Invoke-SetupCommand $python @((Join-Path $source 'scripts\migrate_install.py'),'--source',$source,'--target',$destination)
                     $UpdateOnly=$true
                     Write-Host 'Previous installation found. Replacing program files there and keeping its passwords and preferences.'

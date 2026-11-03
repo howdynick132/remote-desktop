@@ -29,7 +29,12 @@ def owner_keys(root, *, bits=3072):
     if private.exists():
         value = json.loads(private.read_text())
         key = RSA.import_key(value["signing_private_key"])
-        if not key.has_private() or public.read_bytes() != key.public_key().export_key() + b"\n":
+        verification = RSA.import_key(public.read_bytes())
+        if (
+            not key.has_private()
+            or verification.has_private()
+            or verification.export_key() != key.public_key().export_key()
+        ):
             raise RuntimeError("Publisher key pair does not match; nothing rotated.")
         return value
     if public.exists():
