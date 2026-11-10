@@ -3,6 +3,7 @@ import {AutoMouse} from './auto-mouse.js';
 import {keyboardReady} from './input-control.js';
 import {TransportMemory} from './transport-memory.js';
 import {InputPressure} from './input-pressure.js';
+import {ControllerBridge} from './controller.js';
 let modules;
 export function preloadGaming(){
   if(!modules)modules=Promise.all([import('/stream/stream/index.js'),import('/stream/default_settings.js')]);
@@ -31,8 +32,11 @@ export async function createGaming(parent, ready, callbacks) {
   let stopped = false, frames = 0, lastFrame = 0, first = true, frameRequest;
   let gamepadRequest, inputAt = 0, renderedVideo;
   let closedAt=0, measuredAt=performance.now(), measuredFrames=0, presentedFps=0;
+  let transportRememberedAt=0;
   const listeners = new AbortController();
   const input = stream.getInput();
+  const controllers=new ControllerBridge(input,{onChange:state=>callbacks.controller?.(state),
+    onInput:()=>{inputAt=Date.now();}});
   const inputPressure=new InputPressure();
   inputPressure.observe(input);
   let cursorStorage;
@@ -63,7 +67,10 @@ export async function createGaming(parent, ready, callbacks) {
     measuredFrames++;
     const elapsed=performance.now()-measuredAt;
     if(elapsed>=1000){presentedFps=measuredFrames*1000/elapsed;measuredFrames=0;measuredAt=performance.now();}
-    if (first) { first = false; transportMemory.presented(transport,stream.transport?.implementationName); callbacks.frame(); }
+    if(first||Date.now()-transportRememberedAt>30000){
+      transportRememberedAt=Date.now();transportMemory.presented(transport,stream.transport?.implementationName);
+    }
+    if (first) { first = false; callbacks.frame(); }
   };
   // Patch the final canvas commit, not packet receipt: a decoder failure
   // must never be mistaken for a visibly presented frame.
@@ -100,7 +107,7 @@ export async function createGaming(parent, ready, callbacks) {
   stream.addInfoListener(event => {
     const detail = event.detail;
     if (detail.type === 'addDebugLine') {
-      if (detail.additional?.type?.startsWith('fatal')) {transportMemory.clear();callbacks.error(detail.line);}
+      if (detail.additional?.type?.startsWith('fatal')) {transportMemory.failed(transport,!first);callbacks.error(detail.line);}
       if (detail.line.includes('Using transport:')) callbacks.status(detail.line);
     }
     observeRenderer();
@@ -112,7 +119,7 @@ export async function createGaming(parent, ready, callbacks) {
       if(!closedAt)closedAt=Date.now();
       // Upstream intentionally closes/replaces its signaling socket during
       // transport fallback. Its 500ms restart must not revoke the display lease.
-      if(!stopped && Date.now()-closedAt>2500){transportMemory.clear();callbacks.error('Fast desktop connection closed');}
+      if(!stopped && Date.now()-closedAt>2500){transportMemory.failed(transport,!first);callbacks.error('Fast desktop connection closed');}
     }else closedAt=0;
   }, 500);
   function listen(target, name, handler, options={}) {
@@ -140,19 +147,22 @@ export async function createGaming(parent, ready, callbacks) {
     try{input.raiseAllKeys();}catch{input.pressedKeys?.clear();}
     for(let button=1;button<=5;button++)try{input.sendMouseButton(false,button);}catch{ /* disconnected */ }
   }
-  listen(window, 'blur', releaseKeys);
-  listen(window, 'pagehide', releaseKeys);
+  function releaseInput(){releaseKeys();controllers.suspend();}
+  listen(window, 'blur', releaseInput);
+  listen(window, 'pagehide', releaseInput);
+  listen(window, 'focus', ()=>controllers.resume());
+  listen(window, 'pageshow', ()=>controllers.resume());
   listen(parent, 'focusout', releaseKeys);
-  listen(document, 'visibilitychange', () => {if(document.hidden) releaseKeys();});
-  listen(window,'gamepadconnected',event => input.onGamepadConnect?.(event.gamepad));
-  listen(window,'gamepaddisconnected',event => input.onGamepadDisconnect?.(event));
-  const update = () => {if(stopped)return; input.onTouchUpdate(rect()); input.onGamepadUpdate?.(); gamepadRequest=requestAnimationFrame(update);};
+  listen(document, 'visibilitychange', () => {if(document.hidden) releaseInput();else controllers.resume();});
+  listen(window,'gamepaddisconnected',event=>controllers.remove(event.gamepad.index));
+  const update = () => {if(stopped)return; input.onTouchUpdate(rect()); controllers.update(); gamepadRequest=requestAnimationFrame(update);};
   update();
   stream.getStats().setEnabled(true);
   return {
     get frames() {return frames;}, get lastFrame() {return lastFrame;},
     get inputAt() {return inputAt;},
     get fps() {return presentedFps;},
+    controllerState:()=>controllers.status,
     mouseState:()=>({relative:autoMouse.relative,captureRequired:autoMouse.relative||autoMouse.captureRequired,
       locked:document.pointerLockElement===parent,mode:input.getConfig().mouseMode}),
     cursorState:()=>({desiredHidden:hostCursor.desired,appliedHidden:hostCursor.applied,
@@ -171,6 +181,7 @@ export async function createGaming(parent, ready, callbacks) {
     },
     async stop() {
       if(stopped)return;
+      controllers.stop();
       try{hostCursor.setHidden(false);hostCursor.sync(input);}catch{ /* disconnected */ }
       stopped=true; listeners.abort(); clearInterval(probe); cancelAnimationFrame(gamepadRequest);
       clearTimeout(cursorRetry);cursorSocket?.close();autoMouse.stop();

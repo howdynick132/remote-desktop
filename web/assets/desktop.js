@@ -10,6 +10,10 @@ const modeLabel=document.getElementById('connection-mode');
 const retryButton=document.getElementById('reconnect'), cadButton=document.getElementById('cad');
 const fullscreenButton=document.getElementById('fullscreen'), fullscreenHint=document.getElementById('fullscreen-hint');
 const statsPanel=document.getElementById('stream-stats');
+const controllerLabel=document.createElement('span');
+controllerLabel.id='controller-status';controllerLabel.hidden=true;
+controllerLabel.title='Connect a controller to this device and press a button. Keep this tab focused. Standard Xbox/PlayStation layouts are forwarded as an Xbox controller; rumble is not forwarded.';
+document.querySelector('header .controls').prepend(controllerLabel);
 const policy=new SessionPolicy();
 const videoOnly=new URLSearchParams(location.search).has('video-only');
 let hintTimer, fullscreenBusy=false, rfb, retries=0, reconnectTimer;
@@ -65,7 +69,12 @@ async function requestJson(url,options={},timeout=4000){
 
 function endpoint(){return `${location.protocol==='https:'?'wss':'ws'}://${location.host}/websockify`;}
 function setStatus(text,state){status.textContent=text; status.dataset.state=state;}
-function controls(active){for(const id of ['mouse','audio','stats-toggle'])document.getElementById(id).hidden=!active;microphone.setAvailable(active);taskViewButton.disabled=!active;topEdge.setEnabled(active);}
+function controls(active){for(const id of ['mouse','audio','stats-toggle'])document.getElementById(id).hidden=!active;controllerLabel.hidden=!active;microphone.setAvailable(active);taskViewButton.disabled=!active;topEdge.setEnabled(active);}
+function needsRecovery(state=latestState){
+  // Skip the slower renderer during a normal warm reconnect, but retain it
+  // for protected desktops, real host loss, or repeated media incompatibility.
+  return !state.host_ready||!state.unlocked||policy.pauseUntil>Date.now()||policy.failures>=2;
+}
 function connect(){
   if(gaming || preparing || videoOnly || document.hidden)return;
   clearTimeout(reconnectTimer);
@@ -117,7 +126,7 @@ async function stopGaming(reason,failed=false,release=true){
     }finally{
       preparing=false;controls(false);statsPanel.hidden=true;
       status.title=reason;setStatus(reason,'connecting');
-      if(!videoOnly)connect();
+      if(!videoOnly&&needsRecovery())connect();
     }
   })();
   try{await stopping;}finally{stopping=null;}
@@ -125,17 +134,25 @@ async function stopGaming(reason,failed=false,release=true){
 async function startGaming(){
   if(gaming || preparing || stopping || document.hidden)return;
   const epoch=++gamingEpoch;
-  preparing=true;modeLabel.textContent='Fast desktop';setStatus('Preparing 1080p60','connecting');
+  preparing=true;modeLabel.textContent='Fast desktop';
+  setStatus(latestState.host_ready?'Connecting to ready desktop':'Preparing 1080p60','connecting');
   // Fetch/parse media modules while the native display/encoder prepares.
   // Catch here as well so a failed preload cannot create an unhandled rejection.
   preloadGaming().catch(()=>{});
   try{
     const ready=await action('start');
+    if(epoch===gamingEpoch&&ready.host_ready)setStatus('Connecting to ready desktop','connecting');
     ready.client_id=clientId;
     if(epoch!==gamingEpoch)return;
     const layer=document.createElement('div');layer.className='gaming-layer';
     gamingLayer=layer;layer.style.visibility='hidden';screen.appendChild(layer);
     const candidate=await createGaming(layer,ready,{
+      controller(state){
+        if(epoch!==gamingEpoch)return;
+        controllerLabel.textContent=state.blocked?'Controller: browser blocked':state.paused?'Controller: paused':
+          !state.ready?'Controller: connecting':state.count?`Controller: ${state.count} connected`:
+          state.unsupported?'Controller: use standard mode':'Controller: press a button';
+      },
       frame(){
         if(epoch!==gamingEpoch || !gamingLayer)return;
         layer.style.visibility='visible';clearTimeout(reconnectTimer);
@@ -155,7 +172,7 @@ async function startGaming(){
     preparedAt=Date.now();
   }catch(error){if(epoch===gamingEpoch)await stopGaming('Fast desktop retry: '+error.message,true,false);}
 }
-window.bridgeDiagnostics=()=>({revision:bridgeRevision,microphone:microphone.active,frames:gaming?.frames || 0,presentedFps:gaming?.fps || 0,stats:gaming?.stats(),mouse:gaming?.mouseState(),cursor:gaming?.cursorState?.(),
+window.bridgeDiagnostics=()=>({revision:bridgeRevision,microphone:microphone.active,frames:gaming?.frames || 0,presentedFps:gaming?.fps || 0,stats:gaming?.stats(),mouse:gaming?.mouseState(),cursor:gaming?.cursorState?.(),controller:gaming?.controllerState?.(),
   mode:gaming?.frames?'fast':preparing?'preparing':'recovery',failures:policy.failures,
   recoveries:[...recoveries],
   state:latestState,rfbConnected:!!rfb?._rfbConnectionState && rfb._rfbConnectionState==='connected'});
@@ -176,7 +193,7 @@ async function poll(){
         await stopGaming(state.reason,true,false);
     }else if(!stopping && policy.canStart(state,!document.hidden)){
       void startGaming();
-    }else if(!rfb && !videoOnly && !document.hidden &&
+    }else if(!rfb && !videoOnly && !document.hidden && needsRecovery(state) &&
       (state.available || !state.enabled || Date.now()-openedAt>3000)){
       connect();status.title=state.reason || '';
     }

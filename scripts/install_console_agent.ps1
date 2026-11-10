@@ -9,4 +9,4 @@ $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive 
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Loopback-only console worker. No capture or monitor changes until the authenticated launcher owns a session.' -Force | Out-Null
 Start-ScheduledTask -TaskName 'PreVNC-ConsoleAgent'
-Write-Output 'Console agent registered at logon and started. It is idle until a stream starts.'
+Write-Output 'Console agent registered at logon and started. It is idle until the bridge launcher starts.'

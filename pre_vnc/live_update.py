@@ -68,6 +68,7 @@ class GatewayChild:
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
             ready = await self.receive()
+            self.prewarm_protocol = ready.get('prewarm_protocol', 0)
             self.port = ready['port']
             if not isinstance(self.port, int) or not 1 <= self.port <= 65535:
                 raise RuntimeError('Invalid gateway port')
@@ -139,6 +140,8 @@ class GatewayManager:
             await self.runner.setup()
             await web.TCPSite(self.runner, self.settings.host, self.settings.port).start()
             self.port = self.runner.addresses[0][1]
+            if getattr(child, 'prewarm_protocol', 0):
+                await child.command('activate')
             self.publish(live_updates=True, revision=self.revision, gateway_pid=child.process.pid)
         except BaseException:
             await self.close()
@@ -234,6 +237,8 @@ class GatewayManager:
                     await replacement.start()
                     if 'state' in locals():
                         await replacement.command('import', state=state)
+                    if getattr(replacement, 'prewarm_protocol', 0):
+                        await replacement.command('activate')
                     self.active = replacement
                 self.publish(update_state='failed', update_error=str(exc))
                 raise

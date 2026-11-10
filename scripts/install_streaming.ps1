@@ -8,6 +8,10 @@ $activeEngines=Get-CimInstance Win32_Process | Where-Object {
     $_.ExecutablePath -and $_.ExecutablePath.StartsWith($projectRoot,[StringComparison]::OrdinalIgnoreCase)
 }
 if($activeEngines) {throw 'Stop remote gaming before rebuilding its running engine files.'}
+if(!$ProvisionOnly) {
+    & "$PSScriptRoot\install_gamepad.ps1" -Offline:$Offline
+    if(!$? -or $LASTEXITCODE -ne 0){throw 'Controller driver setup did not complete.'}
+}
 $existingAgent=$null
 if(!$ProvisionOnly) {$existingAgent=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue}
 if($existingAgent) {
@@ -50,5 +54,5 @@ if(!$ProvisionOnly) {
     else {& "$PSScriptRoot\install_console_agent.ps1"}
 }
 else {Write-Output 'Provision-only mode: no console task was registered, stopped or started.'}
-Write-Output 'Gaming engine installed. No capture or display changes until an authenticated browser requests gaming.'
+Write-Output 'Gaming engine installed. The bridge launcher prepares the unlocked desktop and keeps it ready until stopped or the daily cutoff.'
 Write-Output 'Direct WebRTC may require the optional narrow UDP firewall rule. WSS video fallback is available without it.'

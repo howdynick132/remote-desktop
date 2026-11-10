@@ -58,6 +58,7 @@ async def serve(root: Path, owner: int):
     settings = replace(settings, web_root=Path(__file__).resolve().parents[1] / 'web')
     app = create_app(settings)
     app[STREAMING_KEY].owner_pid = owner  # Retain the stable supervisor's safety lease.
+    app[STREAMING_KEY].warmup_suspended = True  # Preflight must remain non-mutating.
     runner = web.AppRunner(app, access_log=None, shutdown_timeout=3)
 
     def reply(value):
@@ -67,7 +68,7 @@ async def serve(root: Path, owner: int):
     try:
         await runner.setup()
         await web.TCPSite(runner, '127.0.0.1', 0).start()
-        reply({'port': runner.addresses[0][1]})
+        reply({'port': runner.addresses[0][1], 'prewarm_protocol': 1})
         while True:
             line = await asyncio.to_thread(sys.stdin.buffer.readline, MAX_IPC + 1)
             if not line:
@@ -84,6 +85,10 @@ async def serve(root: Path, owner: int):
                 elif operation == 'refresh_worker':
                     if app[STREAMING_KEY].enabled:
                         await app[STREAMING_KEY].ensure_console_agent(restart=True)
+                    app[STREAMING_KEY].warmup_suspended = False
+                    reply({'ok': True})
+                elif operation == 'activate':
+                    app[STREAMING_KEY].warmup_suspended = False
                     reply({'ok': True})
                 elif operation == 'stop':
                     break

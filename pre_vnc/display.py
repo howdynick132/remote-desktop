@@ -46,7 +46,7 @@ class DisplayLease:
         self.helper = root / "vendor" / "display-helper" / "DisplayBridge.exe"
         # Separate executable permits an update while an older recovery guard
         # is still protecting a live session. Never replace/kill that process.
-        self.guard_helper = root / "vendor" / "display-helper" / "DisplayGuardV3.exe"
+        self.guard_helper = root / "vendor" / "display-helper" / "DisplayGuardV4.exe"
         self.runtime = root / "logs" / "runtime"
         self.runtime.mkdir(parents=True, exist_ok=True)
         self.journal = self.runtime / "display-journal.json"

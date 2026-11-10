@@ -8,7 +8,7 @@ if ($OutputDirectory) { $targetDirectory = $OutputDirectory }
 New-Item -ItemType Directory -Path $targetDirectory -Force | Out-Null
 & $compiler /nologo /target:exe /optimize+ /r:System.Web.Extensions.dll "/out:$targetDirectory\DisplayBridge.exe" "$projectRoot\native\DisplayBridge.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Display helper compilation failed.' }
-& $compiler /nologo /target:exe /optimize+ /r:System.Web.Extensions.dll "/out:$targetDirectory\DisplayGuardV3.exe" "$projectRoot\native\DisplayBridge.cs"
+& $compiler /nologo /target:exe /optimize+ /r:System.Web.Extensions.dll "/out:$targetDirectory\DisplayGuardV4.exe" "$projectRoot\native\DisplayBridge.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Display mode guard compilation failed.' }
 & $compiler /nologo /target:exe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$targetDirectory\TestPattern.exe" "$projectRoot\native\TestPattern.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Live test pattern compilation failed.' }

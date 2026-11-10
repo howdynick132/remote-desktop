@@ -4,6 +4,14 @@ Private Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.1
+
+- Recognize oversized game startup windows even when taskbar/chrome makes them
+  shorter than the native game mode (including Fortnite at 2560x1380).
+  Ordinary 1080p fullscreen apps and normal captioned windows stay unchanged.
+- Includes controller forwarding and the already-staged warm-host reconnect
+  improvements; video quality and the 2:45 PM cutoff are unchanged.
+
 ## Install
 
 Friends install from the **original RemoteDesktop-Windows11.zip supplied by the
@@ -101,7 +109,23 @@ Remote access automatically stops at **2:45 PM PC-local time**; Windows stays on
 and development/testing can continue. Normal restart/next launch creates a new
 temporary tunnel URL. Live code-only updates preserve the current URL.
 
-The logon console worker remains idle until authenticated streaming is requested.
+The logon console worker remains idle until the bridge launcher is running.
+While Windows is unlocked the launcher prepares the fast desktop once, even
+before a browser connects, and keeps its engine processes and guarded display
+layout ready across client disconnects. Only the authenticated current viewer
+can open input/media/microphone channels. Expired viewers lose those channels,
+not the bridge's preparation. Windows locking, a real engine/worker failure,
+launcher exit and the 2:45 cutoff still release the display and engines. Unlock
+or a recovered engine triggers background preparation again with bounded retries.
+This means the remote single-screen layout stays active while the launcher runs,
+including with no browser open. Set `keep_fast_desktop_ready` to `false` in
+`config/streaming.json` for the old browser-owned lifetime instead.
+
+Fresh browser media/ICE/decoder negotiation is still required; there is no dummy
+viewer continuously encoding video in the background. Preparation is removed
+from warm reconnects, not the network handshake. A working WebSocket fallback
+hint survives established-session disconnects and is refreshed during actual
+frame presentation; failed new attempts invalidate it so WebRTC can be retried.
 Temporary display changes preserve refresh rates and Windows DPI, with independent
 native recovery. A game's 1440p image is scaled into the stream, not cropped;
 saved game settings are untouched. Each PC/browser/network needs acceptance QA.
@@ -111,6 +135,25 @@ safety exit and a click can recapture. Brief cursor-status disconnects do not
 unlock a game; unsafe movement is blocked if client capture is lost while the
 host remains captured. Task View is available from the toolbar or a three-second
 visible, uncaptured mouse hold at the top edge.
+
+### Controllers (PC host)
+
+Connect an Xbox, PlayStation, or other browser-standard gamepad to the **client**
+device. Open the fast desktop in an HTTPS browser tab and press a controller
+button once so the browser exposes it. The toolbar reports the connection.
+Rocket League sees a virtual Xbox 360 controller with the normal ABXY layout,
+both sticks and analog triggers. No game settings or keyboard bindings change.
+Keep the tab focused; switching away releases/removes the virtual controller,
+and returning reconnects it. A controller already connected before loading the
+page is detected too. Up to four standard controllers are forwarded. Rumble,
+gyro, touchpads and nonstandard/raw controller mappings are not forwarded.
+
+Setup/Update installs the hash-pinned, publisher-signed ViGEmBus dependency with
+administrator approval, unless PreVNC-only/provision-only mode was requested.
+An existing healthy driver is reused. No automatic reboot occurs; setup reports
+when Windows needs one. ViGEmBus is the free, end-of-life Xbox/DS4 backend still
+supported by the pinned Sunshine release; a paid Virtual HID license is not
+required or installed. The separate Mac host implementation is unchanged.
 
 ## Privacy
 

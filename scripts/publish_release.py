@@ -127,6 +127,8 @@ def publish(directory, *, create_feed=False):
         )
     notes = (
         f"Windows Remote Desktop {version}\n\n"
+        "- Fix oversized Fortnite/game startup windows being cropped on the 1080p desktop.\n"
+        "- Keep the host prepared across viewer reconnects; Xbox/PlayStation controller forwarding included.\n"
         "- Performance, audio recovery and reliable local/host cursor controls included.\n"
         "- Account-free signed/encrypted updates for original-ZIP installations.\n"
         "- Automatic dependency maintenance, interrupted-update recovery and legacy preference preservation.\n"

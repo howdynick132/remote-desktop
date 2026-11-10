@@ -124,6 +124,7 @@ public class DisplayBridge {
     [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rect rect);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out Rect rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point point);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
@@ -156,6 +157,22 @@ public class DisplayBridge {
     public static bool IsFullscreenArea(int left,int top,int right,int bottom,int ml,int mt,int mr,int mb,bool shell) {
         return !shell && right>left && bottom>top && left<=ml+2 && top<=mt+2 && right>=mr-2 && bottom>=mb-2;
     }
+    public static bool IsGameWindowClass(string name) {
+        // Engine-owned windows may retain WS_CAPTION even with custom/hidden
+        // chrome. Do not grant that exception to ordinary captioned apps.
+        return name=="UnrealWindow" || name=="UnityWndClass";
+    }
+    public static bool WindowRequestsGameMode(int width,int height,int monitorWidth,int monitorHeight,
+            int wantedWidth,int wantedHeight,bool coversOutput,bool caption,bool gameClass) {
+        if(wantedWidth<=0 || wantedHeight<=0 || monitorWidth<=0 || monitorHeight<=0
+                || !coversOutput || (caption && !gameClass))return false;
+        if(width<=monitorWidth+2 && height<=monitorHeight+2)return false;
+        // A windowed/borderless game may reserve taskbar/chrome height, e.g.
+        // Fortnite's 2560x1380. One requested axis plus coverage of the current
+        // output is enough; demanding BOTH native axes misses this startup.
+        return (width>=wantedWidth-2 && height>=monitorHeight-2)
+            || (height>=wantedHeight-2 && width>=monitorWidth-2);
+    }
     static bool? ForegroundFullscreen(out long identity,int wantedWidth,int wantedHeight,out bool requestsMode) {
         requestsMode=false;
         var window=GetForegroundWindow();
@@ -168,14 +185,23 @@ public class DisplayBridge {
         if(shell) return false;
         // Custom-chrome maximized apps can include their title bar in the
         // client rectangle. A normal caption is not fullscreen game mode.
-        if((GetWindowLongW(window,-16)&0x00C00000)!=0) return false;
+        bool caption=(GetWindowLongW(window,-16)&0x00C00000)!=0;
         Rect client;var origin=new Point();
         var info=new MonitorInfo {size=Marshal.SizeOf(typeof(MonitorInfo))};
         if(!GetClientRect(window,out client) || !ClientToScreen(window,ref origin)
                 || !GetMonitorInfoW(MonitorFromWindow(window,2),ref info)) return null;
-        requestsMode=wantedWidth>0 && wantedHeight>0 && client.right>=wantedWidth-2 && client.bottom>=wantedHeight-2;
-        return IsFullscreenArea(origin.x,origin.y,origin.x+client.right,origin.y+client.bottom,
+        bool fullscreen=IsFullscreenArea(origin.x,origin.y,origin.x+client.right,origin.y+client.bottom,
             info.monitor.left,info.monitor.top,info.monitor.right,info.monitor.bottom,false);
+        bool coversOutput=fullscreen;
+        bool gameClass=IsGameWindowClass(name.ToString());
+        Rect frame;
+        if(caption && gameClass && GetWindowRect(window,out frame))
+            coversOutput=IsFullscreenArea(frame.left,frame.top,frame.right,frame.bottom,
+                info.monitor.left,info.monitor.top,info.monitor.right,info.monitor.bottom,false);
+        requestsMode=WindowRequestsGameMode(client.right,client.bottom,
+            info.monitor.right-info.monitor.left,info.monitor.bottom-info.monitor.top,
+            wantedWidth,wantedHeight,coversOutput,caption,gameClass);
+        return !caption && fullscreen;
     }
 
     static byte[] Copy(IntPtr p, int count) { var b = new byte[count]; Marshal.Copy(p,b,0,count); return b; }

@@ -11,6 +11,21 @@ public class DisplayModePolicyTests {
     public static int Main() {
         try {
             var expected=Mode(1920,1080);
+            // Fortnite's actual Nov 10 startup: 2560x1380 window on a 1080p
+            // desktop. Taskbar/title-bar height must not hide an oversized game.
+            Check(DisplayBridge.WindowRequestsGameMode(2560,1380,1920,1080,2560,1440,true,false,false),"Fortnite 2560x1380 borderless startup ignored");
+            Check(DisplayBridge.WindowRequestsGameMode(2560,1380,1920,1080,2560,1440,true,true,true),"Captioned Unreal game startup ignored");
+            Check(DisplayBridge.WindowRequestsGameMode(2500,1440,1920,1080,2560,1440,true,false,false),"Height-led oversized game ignored");
+            Check(!DisplayBridge.WindowRequestsGameMode(1920,1080,1920,1080,2560,1440,true,false,true),"Ordinary 1080p fullscreen game enlarged");
+            Check(!DisplayBridge.WindowRequestsGameMode(2560,1380,1920,1080,2560,1440,true,true,false),"Oversized normal captioned application enlarged");
+            Check(!DisplayBridge.WindowRequestsGameMode(2560,1380,1920,1080,2560,1440,false,false,true),"Offscreen/non-covering window enlarged");
+            Check(!DisplayBridge.WindowRequestsGameMode(2560,720,1920,1080,2560,1440,true,false,true),"Wide short window enlarged");
+            Check(!DisplayBridge.WindowRequestsGameMode(1280,1440,1920,1080,2560,1440,true,false,true),"Tall narrow window enlarged");
+            Check(!DisplayBridge.WindowRequestsGameMode(2560,1440,2560,1440,2560,1440,true,false,true),"Native-sized window requested redundant promotion");
+            Check(!DisplayBridge.WindowRequestsGameMode(2560,1380,1920,1080,0,0,true,false,true),"Disabled game profile requested");
+            Check(DisplayBridge.IsGameWindowClass("UnrealWindow"),"Unreal window class not recognized");
+            Check(DisplayBridge.IsGameWindowClass("UnityWndClass"),"Unity window class not recognized");
+            Check(!DisplayBridge.IsGameWindowClass("Chrome_WidgetWin_1"),"Ordinary browser identified as a game");
             Check(!DisplayBridge.GameProfileRequested(true,false,Mode(1920,1080),2560,1440),"1080p fullscreen app forced to 1440p");
             Check(DisplayBridge.GameProfileRequested(true,false,Mode(2560,1440),2560,1440),"Game requested 1440p ignored");
             Check(DisplayBridge.GameProfileRequested(false,true,Mode(1920,1080),2560,1440),"Oversized game window ignored");

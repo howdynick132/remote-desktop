@@ -27,9 +27,14 @@ needed. No router port forwarding, Windows password collection, SSH server,
 or Wake-on-LAN setup is performed.
 
 The PreVNC-ConsoleAgent scheduled task runs idle at logon for the account that
-runs setup. It does not start a tunnel or capture until an authenticated session
-requests it. Keep the extracted folder in place after setup. Run setup again
-after moving it, using the same Windows account.
+runs setup. Starting the bridge prepares the unlocked fast desktop and keeps
+its engines and guarded remote display layout ready even with no browser open.
+Clients still need the bridge password. Locking Windows, stopping the bridge,
+or the daily 2:45 cutoff releases the prepared desktop. New browser media
+connections still require negotiation. Set keep_fast_desktop_ready to false in
+config\streaming.json for the old browser-owned preparation behavior.
+Keep the extracted folder in place after setup. Run setup again after moving
+it, using the same Windows account.
 
 UPGRADING AN OLDER VERSION
 Stop the bridge and close its menus, then run setup.cmd from the new original

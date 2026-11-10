@@ -123,6 +123,7 @@ async def test_engine_cursor_epoch_survives_renderer_reconnect(tmp_path, monkeyp
     runtime.mkdir(parents=True)
     (runtime / 'engine-secrets.json').write_text('{}')
     (runtime / 'sunshine-state.json').write_text('{}')
+    (runtime / 'sunshine.conf').write_text('controller = disabled\n')
     engines = Engines(tmp_path)
     monkeypatch.setattr('pre_vnc.engines.OwnedJob', MagicMock)
 

@@ -4,7 +4,7 @@ $project = Split-Path $PSScriptRoot -Parent
 function Assert([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw "FAIL: $Message" }
 }
-foreach ($file in @('setup.ps1', 'scripts\bootstrap.ps1', 'scripts\install_streaming.ps1', 'scripts\install_novnc.ps1', 'scripts\build_display_helper.ps1')) {
+foreach ($file in @('setup.ps1', 'scripts\bootstrap.ps1', 'scripts\install_streaming.ps1', 'scripts\install_gamepad.ps1', 'scripts\install_novnc.ps1', 'scripts\build_display_helper.ps1')) {
     $tokens = $null
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $project $file), [ref]$tokens, [ref]$errors)

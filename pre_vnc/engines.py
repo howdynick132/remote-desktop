@@ -6,11 +6,40 @@ import asyncio
 import json
 import subprocess
 import secrets as random_secrets
+import os
+import tempfile
 from pathlib import Path
 
 import aiohttp
 
 from .processes import OwnedJob
+
+
+def configure_gamepads(path: Path) -> None:
+    """Migrate only our three input settings on an older installed runtime.
+
+    Live-update startup must not require rerunning all provisioning (which can
+    rewrite unrelated stream preferences). Pairing files are never touched.
+    """
+    values = {'controller': 'enabled', 'gamepad_driver': 'vigembus', 'gamepad': 'x360'}
+    source = path.read_bytes().decode('utf-8')
+    newline = '\r\n' if '\r\n' in source else '\n'
+    lines = [line for line in source.splitlines(keepends=True)
+             if line.split('=', 1)[0].strip() not in values]
+    text = ''.join(lines)
+    if text and not text.endswith(('\r', '\n')):
+        text += newline
+    text += ''.join(f'{key} = {value}{newline}' for key, value in values.items())
+    if text == source:
+        return
+    fd, temporary = tempfile.mkstemp(prefix='controller-config-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(text.encode('utf-8'))
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 class Engines:
@@ -50,6 +79,7 @@ class Engines:
         await self.stop()
         secrets = json.loads((self.runtime / "engine-secrets.json").read_text(encoding="utf-8"))
         conf = self.runtime / "sunshine.conf"
+        configure_gamepads(conf)
         if not (self.runtime / "sunshine-state.json").exists():
             result = await asyncio.to_thread(
                 subprocess.run,

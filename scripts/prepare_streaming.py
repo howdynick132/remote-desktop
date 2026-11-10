@@ -127,7 +127,9 @@ def prepare() -> None:
         "upnp": "disabled",
         "origin_web_ui_allowed": "pc",
         "system_tray": "disabled",
-        "controller": "disabled",
+        "controller": "enabled",
+        "gamepad_driver": "vigembus",
+        "gamepad": "x360",
         "install_steam_audio_drivers": "disabled",
         "dd_configuration_option": "disabled",
         # Leave adapter_name and encoder unset so Sunshine detects this PC's
@@ -153,6 +155,7 @@ def prepare() -> None:
         streaming_path,
         {
             "enabled": True,
+            "keep_fast_desktop_ready": True,
             "width": 1920,
             "height": 1080,
             "fps": 60,

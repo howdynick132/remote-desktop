@@ -47,6 +47,21 @@ class StreamingController:
         self.last_agent_restart = float("-inf")
         self.client_id = None
         self.ipc_failed_at = None
+        # The bridge process owns native preparation; a browser owns only its
+        # authenticated input/media connection. Candidate builds defer warming
+        # until the supervisor promotes them, so preflight cannot touch displays.
+        self.warmup_suspended = False
+        self.closing = False
+        self.next_warm_attempt = 0.0
+        self.warm_failures = 0
+
+    @property
+    def keep_ready(self):
+        return self.enabled and self.config.get('keep_fast_desktop_ready', True)
+
+    @property
+    def host_ready(self):
+        return bool(self.nonce and 'host_id' in self.stream_info and 'app_id' in self.stream_info)
 
     async def start(self):
         if not self.enabled:
@@ -83,6 +98,9 @@ class StreamingController:
         return {
             "enabled": self.enabled,
             "phase": self.phase,
+            "host_ready": self.host_ready,
+            "viewer_attached": self.owner_session is not None,
+            "keep_fast_desktop_ready": bool(self.keep_ready),
             "reason": self.reason,
             "unlocked": self.status.get("session", {}).get("unlocked", False),
             # An agent HTTP response is not yet a console-state observation.
@@ -105,6 +123,12 @@ class StreamingController:
         if not self.enabled:
             raise RuntimeError("Gaming is disabled")
         async with self.lock:
+            if self.closing or self.warmup_suspended:
+                raise RuntimeError('Fast desktop is activating or stopping')
+            if (self.keep_ready and self.owner_session and self.owner_session != session
+                    and (not self.validate_session(self.owner_session)
+                         or time.monotonic() - self.last_browser_ping > BROWSER_LEASE_SECONDS)):
+                await self._detach_viewer('Previous viewer disconnected')
             if self.owner_session:
                 if self.owner_session != session:
                     raise RuntimeError("Another session owns the gaming stream")
@@ -116,41 +140,76 @@ class StreamingController:
                 self.phase = "ready"
                 self.reason = "Reconnecting video without changing the display layout"
                 LOG.info("Resuming hardware stream on existing display lease")
-                return self.public_state()
+                return {**self.public_state(), 'reused_host': self.host_ready}
             self.owner_session = session
             self.client_id = client_id
-            self.nonce = secrets.token_hex(24)
             self.last_browser_ping = time.monotonic()
-            self.phase = "preparing"
-            self.reason = "Preparing hardware stream and temporary single-screen layout"
             try:
-                self.stream_info = await self.agent(
-                    "POST",
-                    "/prepare",
-                    {
-                        "owner_pid": self.owner_pid,
-                        "nonce": self.nonce,
-                        # Capture desktop and encoded video need not match.
-                        # Sunshine scales the full host image to the client's
-                        # requested stream size in its existing encoder path.
-                        "width": self.config.get("host_width", self.config.get("width", 1920)),
-                        "height": self.config.get("host_height", self.config.get("height", 1080)),
-                        "game_width": self.config.get("game_width", 0),
-                        "game_height": self.config.get("game_height", 0),
-                    },
-                )
+                reused = self.host_ready
+                if not reused:
+                    await self._prepare_native()
                 self.phase = "ready"
                 self.last_browser_ping = time.monotonic()
                 self.browser_visible = True
                 self.frame_count = 0
                 self.last_frame_at = time.monotonic()
-                self.reason = "Waiting for the first presented video frame"
-                LOG.info("Hardware stream prepared")
-                return self.public_state()
+                self.reason = "Connecting to ready fast desktop" if reused else "Waiting for the first presented video frame"
+                LOG.info("Viewer attached; reused native preparation=%s", reused)
+                return {**self.public_state(), 'reused_host': reused}
             except BaseException as exc:
                 with contextlib.suppress(Exception):
                     await self._restore(str(exc))
                 raise
+
+    async def _prepare_native(self):
+        """Caller holds lock. Works without any browser/password session."""
+        self.nonce = secrets.token_hex(24)
+        self.phase = 'preparing'
+        self.reason = 'Preparing fast desktop in the background'
+        self.stream_info = await self.agent('POST', '/prepare', {
+            'owner_pid': self.owner_pid, 'nonce': self.nonce,
+            'width': self.config.get('host_width', self.config.get('width', 1920)),
+            'height': self.config.get('host_height', self.config.get('height', 1080)),
+            'game_width': self.config.get('game_width', 0),
+            'game_height': self.config.get('game_height', 0),
+        })
+        timings = self.stream_info.get('prepare_timings_ms', {})
+        LOG.info('Native fast desktop ready; viewer_present=%s engine_ms=%s display_ms=%s',
+                 bool(self.owner_session), timings.get('engine'), timings.get('display'))
+        self.phase = 'ready'
+        self.reason = 'Fast desktop ready; waiting for a viewer'
+        self.warm_failures = 0
+        self.next_warm_attempt = 0.0
+
+    async def _keep_warm(self):
+        if (not self.keep_ready or self.closing or self.warmup_suspended or self.host_ready
+                or self.lock.locked() or time.monotonic() < self.next_warm_attempt):
+            return
+        async with self.lock:
+            if self.host_ready or self.closing:
+                return
+            try:
+                await self._prepare_native()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.warm_failures += 1
+                self.next_warm_attempt = time.monotonic() + min(30, 2 ** min(self.warm_failures, 5))
+                with contextlib.suppress(Exception):
+                    await self._restore('Fast desktop prewarm retry: ' + str(exc)[:160])
+
+    async def _detach_viewer(self, reason):
+        """Revoke all viewer capabilities without releasing the native lease."""
+        self.owner_session = self.client_id = None
+        self.frame_count = 0
+        socket = getattr(self, 'active_socket', None)
+        self.active_socket = None
+        if socket is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(socket.close(code=1001, message=b'Viewer detached'), 1.5)
+        # Cursor/microphone relays recheck viewer identity every <=1 second.
+        self.phase = 'ready' if self.host_ready else 'recovery'
+        self.reason = reason
 
     def ping(
         self, session: str, presented: bool = False, visible: bool = True, frame_count: int = 0,
@@ -180,12 +239,16 @@ class StreamingController:
                 raise RuntimeError("No matching gaming lease")
             if session is not None and client_id != self.client_id:
                 return
+            if session is not None and self.keep_ready and not self.closing:
+                await self._detach_viewer(reason)
+                return
             await self._restore(reason)
 
     async def _restore(self, reason):
         if self.owner_session:
             LOG.info("Releasing hardware/display lease: %s", reason)
         try:
+            await self._detach_viewer(reason)
             if self.nonce and self.client:
                 await self.agent("POST", "/restore", {"nonce": self.nonce})
         finally:
@@ -197,18 +260,17 @@ class StreamingController:
 
     async def check_once(self):
         """Control-plane glitches are not an instruction to reset the monitors."""
+        if self.closing or self.warmup_suspended:
+            return
         try:
-            if self.owner_session:
-                # Independent of browser rendering/status fetches, including startup.
-                await self.agent("POST", "/heartbeat", {"nonce": self.nonce})
             status = await self.agent("GET", "/status")
             self.status = status
-            if self.owner_session and status.get('display'):
+            if self.nonce and status.get('display'):
                 self.stream_info['display'] = status['display']
             self.ipc_failed_at = None
             # Source upgrades take effect on the user's next launcher restart.
             # Never replace a worker while it or this gateway owns a stream.
-            if (not status.get("cursor_protocol") or status.get("display_protocol", 0) < 3) and status.get("active") is False and not self.owner_session:
+            if (not status.get("cursor_protocol") or status.get("display_protocol", 0) < 3) and status.get("active") is False and not self.nonce and not self.owner_session:
                 await self.ensure_console_agent(restart=True)
                 self.status = {}
                 self.reason = "Updating idle console worker for cursor/display support"
@@ -217,12 +279,24 @@ class StreamingController:
             if session.get("worker_session") is not None and session.get(
                 "worker_session"
             ) != session.get("session_id"):
-                if self.owner_session and not self.lock.locked():
+                if self.nonce and not self.lock.locked():
                     await self.restore(reason="Windows console session changed")
                 await self.ensure_console_agent(restart=True)
                 self.status = {}
                 self.reason = "Moving console worker to the active Windows session"
                 return
+            if self.nonce:
+                reason = None
+                if not session.get('unlocked'):
+                    reason = 'Windows login / protected desktop'
+                elif status.get('engine_alive') is False or status.get('active') is False:
+                    reason = status.get('error') or 'Native video engine exited'
+                if reason and not self.lock.locked():
+                    await self.restore(reason=reason)
+                    self.next_warm_attempt = time.monotonic() + 2
+                    return
+                # Renew even with no viewer, but never after a safety failure.
+                await self.agent('POST', '/heartbeat', {'nonce': self.nonce})
             if self.owner_session:
                 reason = None
                 if not self.validate_session(self.owner_session):
@@ -239,13 +313,26 @@ class StreamingController:
                 # tabs may intentionally stop presenting frames. Neither condition
                 # should release a healthy native display lease.
                 if reason and not self.lock.locked():
-                    await self.restore(reason=reason)
+                    if self.keep_ready and reason in {
+                            'Bridge password session expired', 'Browser heartbeat absent for 30 seconds'}:
+                        async with self.lock:
+                            await self._detach_viewer(reason)
+                    else:
+                        await self.restore(reason=reason)
+            if session.get('unlocked') and not self.nonce and status.get('active') is False:
+                await self._keep_warm()
         except Exception as exc:
             now = time.monotonic()
             if self.ipc_failed_at is None:
                 self.ipc_failed_at = now
                 LOG.warning("Console IPC interrupted; preserving lease during recovery: %s", exc)
-            if not self.owner_session:
+            if self.nonce and now - self.ipc_failed_at < IPC_GRACE_SECONDS:
+                # A lost status response must not also suppress the independent
+                # authenticated native heartbeat. This remains bounded by the
+                # existing IPC grace; never renew an indefinitely unknown host.
+                with contextlib.suppress(Exception):
+                    await self.agent('POST', '/heartbeat', {'nonce': self.nonce})
+            if not self.nonce:
                 # Cold unlocked startup should not wait out the active-stream
                 # grace period before starting its missing interactive task.
                 self.status = {}
@@ -253,7 +340,7 @@ class StreamingController:
             if now - self.ipc_failed_at >= IPC_GRACE_SECONDS:
                 self.status = {}
                 self.reason = "Console agent unavailable: " + str(exc)[:200]
-                if self.owner_session and not self.lock.locked():
+                if self.nonce and not self.lock.locked():
                     with contextlib.suppress(Exception):
                         await self.restore(reason=self.reason)
                 await self.ensure_console_agent()
@@ -293,6 +380,7 @@ class StreamingController:
             await asyncio.to_thread(start_task)
 
     async def close(self):
+        self.closing = True
         for release in self.pending_releases:
             release.cancel()
         await asyncio.gather(*self.pending_releases, return_exceptions=True)

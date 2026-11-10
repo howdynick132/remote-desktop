@@ -43,7 +43,7 @@ if ((Export-ScheduledTask -TaskName 'PreVNC-ConsoleAgent') -cne $taskBefore) {
 }
 $conf = Get-Content -LiteralPath (Join-Path $resolved 'logs\runtime\sunshine.conf') -Raw
 if ($conf -match '(?m)^(adapter_name|encoder)\s*=') { throw 'Machine-specific encoder configuration.' }
-foreach ($file in @('vendor\sunshine\Sunshine\sunshine.exe', 'vendor\moonlight-web\package\web-server.exe', 'vendor\moonlight-web\package\streamer.exe', 'vendor\display-helper\DisplayBridge.exe', 'vendor\display-helper\DisplayGuardV3.exe', 'logs\runtime\engine-secrets.json')) {
+foreach ($file in @('vendor\sunshine\Sunshine\sunshine.exe', 'vendor\moonlight-web\package\web-server.exe', 'vendor\moonlight-web\package\streamer.exe', 'vendor\display-helper\DisplayBridge.exe', 'vendor\display-helper\DisplayGuardV4.exe', 'logs\runtime\engine-secrets.json')) {
     if (!(Test-Path -LiteralPath (Join-Path $resolved $file))) { throw "Missing provisioned dependency: $file" }
 }
 New-Item -ItemType Directory -Path (Join-Path $resolved 'vendor\tools') -Force | Out-Null

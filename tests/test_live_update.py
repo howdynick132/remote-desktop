@@ -40,6 +40,63 @@ def test_session_handoff_does_not_extend_expiry_or_cross_password_change(tmp_pat
     assert changed[SESSIONS_KEY].validate(token) is None
 
 
+async def test_real_child_preflight_defers_native_work_until_supervisor_activation(tmp_path):
+    """Real child/IPC/lifetime with an owned inert native endpoint, no displays."""
+    from pre_vnc.live_update import GatewayChild
+    settings = fixture_root(tmp_path)
+    (tmp_path/'config/streaming.json').write_text('{"enabled":true}')
+    runtime = tmp_path/'logs/runtime'
+    runtime.mkdir(parents=True)
+    (runtime/'engine-secrets.json').write_text('{"agent_token":"fixture-only"}')
+    source = tmp_path/'pre_vnc/streaming.py'
+    source.write_text(source.read_text()+'''
+# Isolated subprocess fixture: NEVER call the host console service/task.
+async def fixture_agent(self, method, path, body=None):
+    with (self.root/'fixture-native-calls.txt').open('a') as output:
+        output.write(path+'\\n')
+    if path == '/status':
+        return {'session':{'unlocked':True},'active':bool(self.nonce),
+                'engine_alive':bool(self.nonce),'cursor_protocol':1,'display_protocol':3}
+    if path == '/prepare':
+        return {'host_id':1,'app_id':2}
+    return {}
+async def fixture_task(self, **kwargs):
+    raise RuntimeError('Native task access forbidden in owned fixture')
+StreamingController.agent = fixture_agent
+StreamingController.ensure_console_agent = fixture_task
+''')
+    child = GatewayChild(tmp_path, snapshot_source(tmp_path))
+    await child.start()
+    probe = tmp_path/'fixture-native-calls.txt'
+    try:
+        await asyncio.sleep(1.1)
+        assert not probe.exists(), 'Candidate preflight touched the native worker'
+        await child.command('activate')
+        for _ in range(150):
+            if probe.exists() and '/prepare' in probe.read_text():
+                break
+            await asyncio.sleep(.01)
+        assert probe.read_text().count('/prepare') == 1, 'No browser should be needed to prepare'
+        await asyncio.sleep(1.1)
+        assert probe.read_text().count('/prepare') == 1
+        assert '/heartbeat' in probe.read_text()
+    finally:
+        await child.stop()
+    assert probe.read_text().count('/restore') == 1, 'Stopping an idle warm bridge must restore'
+    # A normal cold launcher start activates its child automatically too.
+    manager = GatewayManager(settings)
+    await manager.start()
+    try:
+        for _ in range(150):
+            if probe.read_text().count('/prepare') == 2:
+                break
+            await asyncio.sleep(.01)
+        assert probe.read_text().count('/prepare') == 2
+    finally:
+        await manager.close()
+    assert probe.read_text().count('/restore') == 2
+
+
 async def test_real_gateway_push_keeps_origin_cookie_and_old_build_on_bad_update(tmp_path):
     settings = fixture_root(tmp_path)
     manager = GatewayManager(settings)

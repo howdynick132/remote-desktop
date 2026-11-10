@@ -14,7 +14,8 @@ from pre_vnc.streaming import StreamingController
 
 def configured(tmp_path: Path) -> StreamingController:
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "streaming.json").write_text(json.dumps({"enabled": True}))
+    # Preserve coverage of opt-out, browser-owned lease behavior too.
+    (tmp_path / "config" / "streaming.json").write_text(json.dumps({"enabled": True, "keep_fast_desktop_ready": False}))
     return StreamingController(tmp_path)
 
 

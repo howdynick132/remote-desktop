@@ -77,6 +77,9 @@ def test_streaming_provisioning_generates_fresh_portable_state(tmp_path, monkeyp
     config = (runtime / "sunshine.conf").read_text()
     assert "adapter_name =" not in config and "encoder =" not in config
     assert "bind_address = 127.0.0.1" in config
+    assert 'controller = enabled' in config
+    assert 'gamepad_driver = vigembus' in config
+    assert 'gamepad = x360' in config
     secrets = json.loads((runtime / "engine-secrets.json").read_text())
     assert len(secrets["agent_token"]) >= 48
     first_token = secrets["agent_token"]

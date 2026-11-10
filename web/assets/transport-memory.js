@@ -16,5 +16,11 @@ export class TransportMemory {
       else if(actual==='webrtc')this.clear();
     }catch{}
   }
+  failed(explicit,hadFrames){
+    // A dropped established session is not evidence that its proven transport
+    // stopped working. Only invalidate a hint when the next attempt cannot
+    // present even one frame (e.g. a genuinely different client network).
+    if(!hadFrames&&explicit!=='websocket'&&explicit!=='webrtc')this.clear();
+  }
   clear(){try{this.storage?.removeItem(this.key);}catch{}}
 }

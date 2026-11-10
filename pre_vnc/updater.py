@@ -23,6 +23,7 @@ DEPENDENCY_FILES = (
     'scripts/install_streaming.ps1', 'scripts/install_console_agent.ps1',
     'scripts/build_display_helper.ps1', 'scripts/patch_moonlight.py',
     'scripts/prepare_streaming.py', 'scripts/install_command.ps1',
+    'scripts/install_gamepad.ps1',
 )
 
 
