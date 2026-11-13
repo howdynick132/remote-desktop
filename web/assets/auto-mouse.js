@@ -76,6 +76,11 @@ export class AutoMouse {
     // Games can briefly show a cursor during fullscreen transitions. Require
     // a stable release; fresh captured telemetry cancels the pending unlock.
     if(!relative&&this.relative){
+      if(state.releaseStable===true){
+        if(this.releaseTimer!==null)this.clearTimer(this.releaseTimer);
+        this.releaseTimer=null;this.relative=false;this.captureRequired=false;
+        this.suppressed=false;this.release();return;
+      }
       if(this.releaseTimer===null)this.releaseTimer=this.setTimer(()=>{
         this.releaseTimer=null;this.relative=false;this.captureRequired=false;
         this.suppressed=false;this.release();

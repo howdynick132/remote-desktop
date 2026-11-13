@@ -174,7 +174,7 @@ async function startGaming(){
 }
 window.bridgeDiagnostics=()=>({revision:bridgeRevision,microphone:microphone.active,frames:gaming?.frames || 0,presentedFps:gaming?.fps || 0,stats:gaming?.stats(),mouse:gaming?.mouseState(),cursor:gaming?.cursorState?.(),controller:gaming?.controllerState?.(),
   mode:gaming?.frames?'fast':preparing?'preparing':'recovery',failures:policy.failures,
-  recoveries:[...recoveries],
+  recoveries:[...recoveries],performanceTimeline:gaming?.performanceTimeline?.(),
   state:latestState,rfbConnected:!!rfb?._rfbConnectionState && rfb._rfbConnectionState==='connected'});
 async function poll(){
   if(polling)return;
@@ -187,7 +187,7 @@ async function poll(){
       if(gaming?.frames){
         const data=gaming.stats(),fps=gaming.fps || data.transport?.webrtcFps;
         if(fps)setStatus('Connected · 1080p · '+Math.round(fps)+' FPS','connected');
-        statsPanel.textContent=`1080p · ${fps?.toFixed(1) || '60 target'} FPS · ${data.videoCodec || 'H264'}\n${data.videoPipeline || ''}\n${JSON.stringify(data.transport || {},null,2)}`;
+        if(!statsPanel.hidden)statsPanel.textContent=`1080p · ${fps?.toFixed(1) || '60 target'} FPS · ${data.videoCodec || 'H264'}\n${data.videoPipeline || ''}\nRecent interval (signals are clues, not a root-cause verdict):\n${JSON.stringify(data.health || {},null,2)}\n${JSON.stringify(data.transport || {},null,2)}`;
       }
       if(state.phase==='recovery' && gaming && Date.now()-preparedAt>1500)
         await stopGaming(state.reason,true,false);
@@ -210,7 +210,7 @@ async function heartbeat(){
   try{
     const input=gaming?.inputAt || 0;
     await action('heartbeat',{presented:!!gaming?.frames,frame_count:gaming?.frames || 0,
-      visible:!document.hidden,input:input>lastGamingInput});
+      visible:!document.hidden,input:input>lastGamingInput,health:gaming?.health?.()});
     lastGamingInput=input;
   }catch(error){status.title='Retrying connection check: '+error.message;}
   finally{heartbeating=false;}

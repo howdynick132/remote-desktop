@@ -26,6 +26,9 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   assert.equal(pendingCursor.sync(input),false);assert.equal(pendingCursor.applied,false);assert.equal(keys.length,0);
   input.keyboard.channel.readyState='open';input.keyboard.channel.ordered=false;
   assert.equal(pendingCursor.sync(input),false);input.keyboard.channel.ordered=true;
+  input.keyboard.channel.maxRetransmits=0;
+  assert.equal(pendingCursor.sync(input),false,'Shortcut accepted a lossy key channel');
+  input.keyboard.channel.maxRetransmits=null;
   assert.equal(pendingCursor.sync(input),true);assert.equal(keys.length,9);
   // A replacement tab uses the same engine state; old/new instances reread it.
   new HostCursor('epoch-three',storage).sync(input);keys=[];
@@ -53,6 +56,9 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   mouse.observe({available:true,relative:false});assert.equal(doc.pointerLockElement,parent,'Transient host cursor release unlocked browser');
   mouse.observe({available:true,relative:true});assert.equal(releaseHold,null);
   hostRelease();assert.equal(mode,'follow');assert.equal(doc.pointerLockElement,null);assert.equal(mouse.canSendPointer(),true);
+  mouse.observe({available:true,relative:true});await tick();
+  mouse.observe({available:true,relative:false,releaseStable:true});
+  assert.equal(doc.pointerLockElement,null,'Host-confirmed release was double debounced');
   // Denial blocks dangerous absolute motion; an engagement click can retry.
   parent.requestPointerLock=async()=>{requests++;throw Error('gesture required');};
   mouse.observe({available:true,relative:true});await tick();assert.equal(hint.hidden,false);assert.equal(mode,'follow');

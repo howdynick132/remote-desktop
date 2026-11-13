@@ -127,6 +127,8 @@ def publish(directory, *, create_feed=False):
         )
     notes = (
         f"Windows Remote Desktop {version}\n\n"
+        "- Reliable click placement, precise relative movement and bounded pointer congestion recovery.\n"
+        "- Conservative game-cursor capture, stats lifecycle fixes and recent-window latency diagnostics.\n"
         "- Fix oversized Fortnite/game startup windows being cropped on the 1080p desktop.\n"
         "- Keep the host prepared across viewer reconnects; Xbox/PlayStation controller forwarding included.\n"
         "- Performance, audio recovery and reliable local/host cursor controls included.\n"

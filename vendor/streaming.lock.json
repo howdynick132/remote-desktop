@@ -24,6 +24,9 @@
     "Backport upstream PR 163: clamp negative video duration after timestamp wrap/reset",
     "Bound generated audio output backlog to 100ms and close consumed AudioData",
     "Preserve monotonic Opus sample timestamps/durations through WebCodecs",
-    "Allow bounded client-specific WebRTC negotiation budget before encoded fallback"
+    "Allow bounded client-specific WebRTC negotiation budget before encoded fallback",
+    "Send click position before button on the same reliable channel",
+    "Preserve fractional relative mouse movement without batching delay",
+    "Detach stable stats listeners and bound asynchronous stats sampling"
   ]
 }

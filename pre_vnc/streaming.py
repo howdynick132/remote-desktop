@@ -11,8 +11,12 @@ import time
 import subprocess
 import logging
 from pathlib import Path
+from collections import deque
 
 import aiohttp
+
+from .performance import sanitize_health
+from .display import atomic_json
 
 LOG = logging.getLogger(__name__)
 BROWSER_LEASE_SECONDS = 30
@@ -46,6 +50,12 @@ class StreamingController:
         self.owner_pid = os.getpid()
         self.last_agent_restart = float("-inf")
         self.client_id = None
+        self.client_health = {}
+        self.health_history = deque(maxlen=120)
+        self.client_health_at = 0.0
+        self.health_saved_at = float('-inf')
+        self.health_task = None
+        self.health_pending = None
         self.ipc_failed_at = None
         # The bridge process owns native preparation; a browser owns only its
         # authenticated input/media connection. Candidate builds defer warming
@@ -101,6 +111,9 @@ class StreamingController:
             "host_ready": self.host_ready,
             "viewer_attached": self.owner_session is not None,
             "keep_fast_desktop_ready": bool(self.keep_ready),
+            "client_health": ({**self.client_health,
+                'ageMs': round((time.monotonic() - self.client_health_at) * 1000)}
+                if self.client_health else None),
             "reason": self.reason,
             "unlocked": self.status.get("session", {}).get("unlocked", False),
             # An agent HTTP response is not yet a console-state observation.
@@ -135,12 +148,15 @@ class StreamingController:
                 # A replacement renderer/page resumes the existing native lease.
                 # Its counters start at zero; do not compare them with the old page.
                 self.client_id = client_id
+                self.client_health = {}
+                self.health_saved_at = float('-inf')
                 self.last_browser_ping = self.last_frame_at = time.monotonic()
                 self.frame_count = 0
                 self.phase = "ready"
                 self.reason = "Reconnecting video without changing the display layout"
                 LOG.info("Resuming hardware stream on existing display lease")
                 return {**self.public_state(), 'reused_host': self.host_ready}
+            self.health_history.clear()
             self.owner_session = session
             self.client_id = client_id
             self.last_browser_ping = time.monotonic()
@@ -200,7 +216,11 @@ class StreamingController:
 
     async def _detach_viewer(self, reason):
         """Revoke all viewer capabilities without releasing the native lease."""
+        had_viewer = self.owner_session is not None
         self.owner_session = self.client_id = None
+        self.client_health = {}
+        if had_viewer:
+            self._save_health({'active': False, 'samples': list(self.health_history)})
         self.frame_count = 0
         socket = getattr(self, 'active_socket', None)
         self.active_socket = None
@@ -213,13 +233,22 @@ class StreamingController:
 
     def ping(
         self, session: str, presented: bool = False, visible: bool = True, frame_count: int = 0,
-        client_id=None,
+        client_id=None, health=None,
     ):
         if session != self.owner_session:
             raise RuntimeError("No matching gaming lease")
         if client_id != self.client_id:
             return  # A late heartbeat from the replaced page must not affect it.
         self.last_browser_ping = time.monotonic()
+        if health is not None:
+            self.client_health = sanitize_health(health)
+            self.client_health_at = time.monotonic()
+            if self.client_health:
+                self.health_history.append({'received_at': time.time(), 'metrics': self.client_health})
+            if self.client_health and self.client_health_at - self.health_saved_at >= 5:
+                self._save_health({'active': True, 'received_at': time.time(),
+                                   'metrics': self.client_health, 'samples': list(self.health_history)})
+                self.health_saved_at = self.client_health_at
         self.browser_visible = visible
         if frame_count > self.frame_count:
             self.frame_count = frame_count
@@ -227,6 +256,25 @@ class StreamingController:
         if presented and self.frame_count:
             self.phase = "streaming"
             self.reason = "Hardware video active"
+
+    def _save_health(self, value):
+        # One small replace-in-place diagnostic, never an unbounded session log.
+        # Optional telemetry must never break heartbeat/input/media recovery.
+        # Disk/antivirus stalls must not block the gateway's media/input loop.
+        # Coalesce pending writes: at most one worker and one latest snapshot.
+        self.health_pending = value
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self.health_task is None or self.health_task.done():
+            self.health_task = loop.create_task(self._flush_health())
+
+    async def _flush_health(self):
+        while self.health_pending is not None:
+            value, self.health_pending = self.health_pending, None
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(atomic_json, self.root / 'logs/runtime/client-health.json', value)
 
     async def restore(self, session: str | None = None, reason="Returned to recovery", *,
                       client_id=None):
@@ -394,3 +442,6 @@ class StreamingController:
         finally:
             if self.client:
                 await self.client.close()
+            if self.health_task:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(self.health_task), 1)

@@ -317,7 +317,7 @@ async def bridge_action(request: web.Request) -> web.Response:
                 request.app[SESSIONS_KEY].record_input(session)
             controller.ping(session, presented=body.get("presented", False), visible=body.get("visible", True),
                             frame_count=max(0, min(2**53, int(body.get("frame_count", 0)))),
-                            client_id=body.get("client_id"))
+                            client_id=body.get("client_id"), health=body.get('health'))
             result = {"ok": True}
         elif operation == "stop":
             body = await request.json() if request.can_read_body else {}

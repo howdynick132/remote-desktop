@@ -27,7 +27,7 @@ FIXED_FILES = (
     "pre_vnc/live_gateway.py", "pre_vnc/live_update.py", "pre_vnc/updater.py",
     "pre_vnc/release_updates.py", "pre_vnc/package_recovery.py",
     "pre_vnc/microphone.py", "pre_vnc/microphone_channel.py",
-    "pre_vnc/streaming.py", "pre_vnc/terminal.py", "pre_vnc/cursor_state.py", "native/DisplayBridge.cs",
+    "pre_vnc/streaming.py", "pre_vnc/terminal.py", "pre_vnc/cursor_state.py", "pre_vnc/performance.py", "native/DisplayBridge.cs",
     "native/TestPattern.cs", "scripts/bootstrap.ps1", "scripts/install_streaming.ps1",
     "scripts/build_display_helper.ps1", "scripts/install_console_agent.ps1",
     "scripts/prepare_streaming.py", "scripts/patch_moonlight.py", "scripts/install_novnc.ps1", "scripts/install_command.ps1",
@@ -35,7 +35,7 @@ FIXED_FILES = (
     "scripts/migrate_install.py", "scripts/install_gamepad.ps1",
     "web/assets/app.css", "web/assets/desktop.js", "web/assets/gaming.js",
     "web/assets/microphone.js", "web/assets/microphone-worklet.js",
-    "web/assets/input-control.js", "web/assets/input-pressure.js", "web/assets/top-edge.js", "web/assets/transport-memory.js", "web/assets/controller.js",
+    "web/assets/input-control.js", "web/assets/input-pressure.js", "web/assets/top-edge.js", "web/assets/transport-memory.js", "web/assets/controller.js", "web/assets/performance.js",
     "web/assets/session-policy.js", "web/assets/cursor-toggle.js", "web/assets/host-cursor.js", "web/assets/auto-mouse.js",
     "web/assets/cursor-toggle.css", "web/public/login.css", "web/public/favicon.svg",
 )

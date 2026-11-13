@@ -16,6 +16,77 @@ def replace(relative, old, new):
 
 
 def main():
+    # Actual input packets: position and button must share the SAME reliable
+    # channel. An earlier unreliable move may have been dropped or reordered.
+    replace('input.js', '''        if (this.config.mouseMode == "relative" || this.config.mouseMode == "follow") {
+            this.sendMouseButton(true, button);
+        }''', '''        if (this.config.mouseMode == "relative") {
+            this.sendMouseButton(true, button);
+        }
+        else if (this.config.mouseMode == "follow") {
+            this.sendMousePositionClientCoordinates(event.clientX, event.clientY, rect, true, button);
+        }''')
+    replace('input.js', '''        const scaledMovementX = movementX / rect.width * this.streamerSize[0];
+        const scaledMovementY = movementY / rect.height * this.streamerSize[1];
+        this.sendMouseMove(scaledMovementX, scaledMovementY);''', '''        if (!(rect.width > 0 && rect.height > 0 && this.streamerSize[0] > 0 && this.streamerSize[1] > 0)
+                || !Number.isFinite(movementX) || !Number.isFinite(movementY)) return;
+        const x = movementX / rect.width * this.streamerSize[0] + (this.relativeRemainderX || 0);
+        const y = movementY / rect.height * this.streamerSize[1] + (this.relativeRemainderY || 0);
+        const wholeX = Math.trunc(x), wholeY = Math.trunc(y);
+        this.relativeRemainderX = x - wholeX;
+        this.relativeRemainderY = y - wholeY;
+        // Preserve subpixel sums, but never wrap i16 or replay an unbounded
+        // outlier over later events. No timer or extra frame of input delay.
+        const dx = Math.max(-32768, Math.min(32767, wholeX));
+        const dy = Math.max(-32768, Math.min(32767, wholeY));
+        if (dx || dy) this.sendMouseMove(dx, dy);''')
+    replace('input.js', '''    setConfig(config) {
+        Object.assign(this.config, config);''', '''    setConfig(config) {
+        this.relativeRemainderX = this.relativeRemainderY = 0;
+        Object.assign(this.config, config);''')
+    replace('input.js', '''        this.streamerSize = streamerSize;
+        this.registerBufferedControllers();''', '''        this.streamerSize = streamerSize;
+        this.relativeRemainderX = this.relativeRemainderY = 0;
+        this.registerBufferedControllers();''')
+    # Binding a new function for removal cannot remove the old listener. Also
+    # detach when disabled and bound async getStats work to one pending sample.
+    replace('stats.js', '''        this.statsChannel = null;
+        this.updateIntervalId = null;''', '''        this.statsChannel = null;
+        this.boundOnRawData = this.onRawData.bind(this);
+        this.updating = false;
+        this.updateIntervalId = null;''')
+    replace('stats.js', '''        if (this.enabled) {
+            if (this.statsChannel) {
+                this.statsChannel.removeReceiveListener(this.onRawData.bind(this));
+                this.statsChannel = null;
+            }
+            if (!this.statsChannel && this.transport) {''', '''        if (this.statsChannel) {
+            this.statsChannel.removeReceiveListener(this.boundOnRawData);
+            this.statsChannel = null;
+        }
+        if (this.enabled) {
+            if (!this.statsChannel && this.transport) {''')
+    replace('stats.js', 'channel.addReceiveListener(this.onRawData.bind(this));',
+            'channel.addReceiveListener(this.boundOnRawData);')
+    replace('stats.js', '''            Promise.all([
+                this.updateTransportStats(),
+                this.updateVideoStats(),
+                this.updateAudioStats(),
+            ]);''', '''            if (this.updating) return;
+            this.updating = true;
+            try {
+                yield Promise.all([
+                    this.updateTransportStats(), this.updateVideoStats(), this.updateAudioStats(),
+                ]);
+            } catch { /* A closing/replaced peer is not an unhandled failure. */ }
+            finally { this.updating = false; }''')
+    replace('stats.js', '''            const stats = yield ((_a = this.transport) === null || _a === void 0 ? void 0 : _a.getStats());
+            for (const key in stats) {
+                const value = stats[key];
+                this.statsData.transport[key] = value;
+            }''', '''            const transport = this.transport;
+            const stats = yield transport.getStats();
+            if (transport === this.transport) this.statsData.transport = stats;''')
     replace('index.js', '''            // Wait for negotiation, but don't let a stuck ICE check block fallback forever.
             const result''', '''            // Bridge auto mode has a shorter bounded fallback budget; an
             // explicit WebRTC choice retains the upstream negotiation window.

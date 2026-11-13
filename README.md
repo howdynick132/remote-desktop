@@ -4,6 +4,18 @@ Private Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.2
+
+- Reliable click positioning, precise small relative mouse movement and
+  latest-position-only recovery after input congestion.
+- Avoid false automatic mouse capture when a normal maximized app hides its
+  typing cursor; keep explicit game confinement and manual capture available.
+- Bound stats listener/polling work and show recent RTT, jitter-buffer, decode,
+  loss, frame-age and scheduling signals in Stats. Diagnostics exclude content,
+  addresses and raw input. A bounded coarse owner-only heartbeat summary is saved
+  locally for later diagnosis; signals are not automatic root-cause verdicts.
+- [Performance investigation, priorities and test gates](docs/PERFORMANCE_PLAN.md).
+
 ### 0.5.1
 
 - Recognize oversized game startup windows even when taskbar/chrome makes them

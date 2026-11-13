@@ -4,6 +4,7 @@ import {keyboardReady} from './input-control.js';
 import {TransportMemory} from './transport-memory.js';
 import {InputPressure} from './input-pressure.js';
 import {ControllerBridge} from './controller.js';
+import {MediaClock,RealtimeHealth} from './performance.js';
 let modules;
 export function preloadGaming(){
   if(!modules)modules=Promise.all([import('/stream/stream/index.js'),import('/stream/default_settings.js')]);
@@ -38,6 +39,9 @@ export async function createGaming(parent, ready, callbacks) {
   const controllers=new ControllerBridge(input,{onChange:state=>callbacks.controller?.(state),
     onInput:()=>{inputAt=Date.now();}});
   const inputPressure=new InputPressure();
+  const health=new RealtimeHealth();
+  const mediaClock=new MediaClock();
+  let clockPipe,clockOriginal,clockWrapper;
   inputPressure.observe(input);
   let cursorStorage;
   try{cursorStorage=localStorage;}catch{}
@@ -62,7 +66,7 @@ export async function createGaming(parent, ready, callbacks) {
   };
   const frame = () => {
     if (stopped) return;
-    try{hostCursor.sync(input);}catch(error){callbacks.status(error.message);}
+    if(first)try{hostCursor.sync(input);}catch(error){callbacks.status(error.message);}
     frames++; lastFrame = Date.now();
     measuredFrames++;
     const elapsed=performance.now()-measuredAt;
@@ -76,23 +80,41 @@ export async function createGaming(parent, ready, callbacks) {
   // must never be mistaken for a visibly presented frame.
   const observeRenderer = () => {
     inputPressure.observe(input);
+    // Storage/cursor control is not per-frame rendering work. UI changes still
+    // sync immediately; this handles reconnect/state reconciliation only.
+    if(frames&&Date.now()-lastFrame<1000)try{hostCursor.sync(input);}catch(error){callbacks.status(error.message);}
     const peer = stream.transport?.peer;
     if (peer) for (const receiver of peer.getReceivers()) {
       if ('jitterBufferTarget' in receiver && receiver.jitterBufferTarget !== 0) {
         try {receiver.jitterBufferTarget=0;} catch { /* Browser/network may impose its own floor. */ }
       }
     }
-    let pipe = stream.getVideoRenderer();
+    const renderer=stream.getVideoRenderer();
+    let pipe = renderer;
+    let clockAttached=false;
     while (pipe) {
+      if(!clockAttached&&typeof pipe.submitFrame==='function'){
+        if(pipe!==clockPipe){
+          if(clockPipe&&clockPipe.submitFrame===clockWrapper)clockPipe.submitFrame=clockOriginal;
+          mediaClock.reset();clockPipe=pipe;
+          clockOriginal=pipe.submitFrame;
+          const observedPipe=pipe;
+          const submit=pipe.submitFrame.bind(pipe);
+          clockWrapper=(frame,...args)=>{if(!stopped&&clockPipe===observedPipe)mediaClock.frame(frame.timestamp);return submit(frame,...args);};
+          pipe.submitFrame=clockWrapper;
+        }
+        clockAttached=true;
+      }
       if (typeof pipe.commitFrame === 'function' && !pipe.bridgeObserved) {
         const commit = pipe.commitFrame.bind(pipe);
-        pipe.commitFrame = (...args) => { const result = commit(...args); frame(); return result; };
+        pipe.commitFrame = (...args) => { const result = commit(...args); if(stream.getVideoRenderer()===renderer)frame(); return result; };
         pipe.bridgeObserved = true;
       }
       pipe = pipe.getBase?.();
     }
     const video = parent.querySelector('video');
     if (video && video !== renderedVideo && video.requestVideoFrameCallback) {
+      renderedVideo?.cancelVideoFrameCallback?.(frameRequest);
       renderedVideo = video;
       // Some browsers do not schedule presented-frame callbacks for a hidden
       // video. Reveal only once it has a decoded current frame; the actual
@@ -100,7 +122,11 @@ export async function createGaming(parent, ready, callbacks) {
       const decoded=()=>{if(!stopped && video.readyState>=2)parent.style.visibility='visible';};
       video.addEventListener('loadeddata',decoded,{once:true,signal:listeners.signal});
       decoded();
-      const presented = () => { frame(); if (!stopped) frameRequest = video.requestVideoFrameCallback(presented); };
+      const presented = (now,metadata) => {
+        if(stopped||renderedVideo!==video)return;
+        if(Number.isFinite(metadata?.mediaTime))mediaClock.frame(metadata.mediaTime*1000000);
+        frame();frameRequest=video.requestVideoFrameCallback(presented);
+      };
       frameRequest = video.requestVideoFrameCallback(presented);
     }
   };
@@ -122,6 +148,23 @@ export async function createGaming(parent, ready, callbacks) {
       if(!stopped && Date.now()-closedAt>2500){transportMemory.failed(transport,!first);callbacks.error('Fast desktop connection closed');}
     }else closedAt=0;
   }, 500);
+  let sampling=false;
+  const healthTimer=setInterval(async()=>{
+    if(stopped||sampling)return;
+    sampling=true;
+    try{
+      const transport=stream.transport,peer=transport?.peer;
+      let report;
+      try{report=await peer?.getStats();}catch{/* Missing data stays unknown. */}
+      if(stopped)return;
+      let buffered=0;
+      for(const channel of [input.keyboard,input.mouseReliable,input.mouseAbsolute,input.mouseRelative])
+        buffered=Math.max(buffered,inputPressure.buffered(channel));
+      health.sample({report,peer,transport:transport?.implementationName,stats:stream.getStats().getCurrentStats(),
+        frames,frameAgeMs:lastFrame?Math.max(0,Date.now()-lastFrame):null,mediaDriftMs:mediaClock.drift,
+        visible:!document.hidden,inputBufferedBytes:buffered});
+    }finally{sampling=false;}
+  },1000);
   function listen(target, name, handler, options={}) {
     target.addEventListener(name, handler, {...options, signal:listeners.signal});
   }
@@ -133,7 +176,7 @@ export async function createGaming(parent, ready, callbacks) {
   });
   listen(parent, 'keyup', event => {if(event.code !== 'Escape')event.preventDefault(); input.onKeyUp(event);});
   listen(parent, 'paste', event => {event.preventDefault(); interaction(); input.onPaste(event);});
-  listen(parent, 'mousedown', event => {event.preventDefault(); parent.focus(); interaction(); if(autoMouse.canSendPointer())input.onMouseDown(event,rect());});
+  listen(parent, 'mousedown', event => {event.preventDefault(); parent.focus(); interaction(); inputPressure.discardMotion(); if(autoMouse.canSendPointer())input.onMouseDown(event,rect());});
   listen(window, 'mouseup', event => input.onMouseUp(event));
   listen(parent, 'mousemove', event => {if(!autoMouse.canSendPointer())return; inputAt = Date.now(); input.onMouseMove(event,rect());});
   listen(parent, 'wheel', event => {event.preventDefault(); interaction(); if(autoMouse.canSendPointer())input.onMouseWheel(event);}, {passive:false});
@@ -147,15 +190,15 @@ export async function createGaming(parent, ready, callbacks) {
     try{input.raiseAllKeys();}catch{input.pressedKeys?.clear();}
     for(let button=1;button<=5;button++)try{input.sendMouseButton(false,button);}catch{ /* disconnected */ }
   }
-  function releaseInput(){releaseKeys();controllers.suspend();}
+  function releaseInput(){inputPressure.discardMotion();releaseKeys();controllers.suspend();}
   listen(window, 'blur', releaseInput);
   listen(window, 'pagehide', releaseInput);
   listen(window, 'focus', ()=>controllers.resume());
   listen(window, 'pageshow', ()=>controllers.resume());
-  listen(parent, 'focusout', releaseKeys);
+  listen(parent, 'focusout', ()=>{inputPressure.discardMotion();releaseKeys();});
   listen(document, 'visibilitychange', () => {if(document.hidden) releaseInput();else controllers.resume();});
   listen(window,'gamepaddisconnected',event=>controllers.remove(event.gamepad.index));
-  const update = () => {if(stopped)return; input.onTouchUpdate(rect()); controllers.update(); gamepadRequest=requestAnimationFrame(update);};
+  const update = () => {if(stopped)return; if(document.hidden||!document.hasFocus()||autoMouse.relative||autoMouse.captureRequired)inputPressure.discardMotion();else inputPressure.flush(); input.onTouchUpdate(rect()); controllers.update(); gamepadRequest=requestAnimationFrame(update);};
   update();
   stream.getStats().setEnabled(true);
   return {
@@ -163,11 +206,13 @@ export async function createGaming(parent, ready, callbacks) {
     get inputAt() {return inputAt;},
     get fps() {return presentedFps;},
     controllerState:()=>controllers.status,
+    health:()=>health.snapshot(),
+    performanceTimeline:()=>health.timeline(),
     mouseState:()=>({relative:autoMouse.relative,captureRequired:autoMouse.relative||autoMouse.captureRequired,
       locked:document.pointerLockElement===parent,mode:input.getConfig().mouseMode}),
     cursorState:()=>({desiredHidden:hostCursor.desired,appliedHidden:hostCursor.applied,
       keyboardReady:keyboardReady(input),ordered:input.keyboard?.channel?.ordered??null}),
-    stats: () => ({...stream.getStats().getCurrentStats(),inputPressure:inputPressure.stats()}),
+    stats: () => ({...stream.getStats().getCurrentStats(),inputPressure:inputPressure.stats(),health:health.snapshot()}),
     audio: interaction,
     setHostCursorHidden(hidden){
       const previous=hostCursor.desired;hostCursor.setHidden(hidden);
@@ -183,9 +228,10 @@ export async function createGaming(parent, ready, callbacks) {
       if(stopped)return;
       controllers.stop();
       try{hostCursor.setHidden(false);hostCursor.sync(input);}catch{ /* disconnected */ }
-      stopped=true; listeners.abort(); clearInterval(probe); cancelAnimationFrame(gamepadRequest);
+      stopped=true; listeners.abort(); clearInterval(probe); clearInterval(healthTimer); cancelAnimationFrame(gamepadRequest);
       clearTimeout(cursorRetry);cursorSocket?.close();autoMouse.stop();
       renderedVideo?.cancelVideoFrameCallback?.(frameRequest);
+      if(clockPipe&&clockPipe.submitFrame===clockWrapper)clockPipe.submitFrame=clockOriginal;
       if(document.pointerLockElement===parent)document.exitPointerLock();
       releaseKeys(); stream.getStats().setEnabled(false);
       inputPressure.close();
