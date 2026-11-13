@@ -16,6 +16,55 @@ def replace(relative, old, new):
 
 
 def main():
+    # Decoded video output needs the same ownership/backpressure discipline as
+    # audio. Never queue unlimited writer.write promises or retain GPU frames.
+    # Coalescing DECODED frames is safe; compressed interframes are not dropped.
+    replace('video/media_stream_track_generator_pipe.js', '''        this.isFirstSample = true;''', '''        this.isFirstSample = true;
+        this.pendingFrame = null;
+        this.writing = false;
+        this.stopped = false;
+        this.writerError = false;
+        this.droppedFrames = 0;''')
+    replace('video/media_stream_track_generator_pipe.js', '''    submitFrame(frame) {
+        if (this.isFirstSample)''', '''    submitFrame(frame) {
+        if (this.stopped || this.writerError) { frame.close(); return; }
+        if (this.isFirstSample)''')
+    replace('video/media_stream_track_generator_pipe.js', '''        this.writer.write(frame);
+    }
+    getBase()''', '''        if (this.pendingFrame) { this.pendingFrame.close(); this.droppedFrames++; }
+        this.pendingFrame = frame;
+        void this.drainFrames();
+    }
+    async drainFrames() {
+        if (this.writing || this.stopped || this.writerError) return;
+        this.writing = true;
+        try {
+            while (this.pendingFrame && !this.stopped) {
+                const frame = this.pendingFrame;
+                this.pendingFrame = null;
+                try { await this.writer.write(frame); }
+                finally { frame.close(); }
+            }
+        } catch {
+            this.writerError = true;
+            this.pendingFrame?.close(); this.pendingFrame = null;
+        } finally { this.writing = false; }
+    }
+    async cleanup() {
+        this.stopped = true;
+        this.pendingFrame?.close(); this.pendingFrame = null;
+        this.trackGenerator.stop();
+        try { await this.writer.abort(); } catch { /* already closed */ }
+        try { this.writer.releaseLock(); } catch { /* write is retiring */ }
+        if (typeof this.base.cleanup === "function") await this.base.cleanup();
+    }
+    reportStats(stats) {
+        if (typeof this.base.reportStats === "function") this.base.reportStats(stats);
+        stats.videoPendingFrames = (this.writing ? 1 : 0) + (this.pendingFrame ? 1 : 0);
+        stats.videoDroppedOutputFrames = this.droppedFrames;
+        stats.videoWriterError = this.writerError;
+    }
+    getBase()''')
     # Actual input packets: position and button must share the SAME reliable
     # channel. An earlier unreliable move may have been dropped or reordered.
     replace('input.js', '''        if (this.config.mouseMode == "relative" || this.config.mouseMode == "follow") {

@@ -7,10 +7,11 @@ FIELDS = {
     'receivedFps': 1000, 'presentedFps': 1000, 'freezeDelta': 100000,
     'hostProcessingMs': 60000, 'frameAgeMs': 3600000, 'timerLateMs': 3600000,
     'mediaDriftMs': 3600000,
+    'videoPendingFrames': 1000000, 'videoDroppedOutputFrames': 2**53,
     'inputBufferedBytes': 64 * 1024 * 1024,
 }
 SIGNALS = {'input-backpressure', 'browser-scheduling', 'network-or-receiver',
-           'decode-pressure', 'frame-stall', 'media-falling-behind'}
+           'decode-pressure', 'frame-stall', 'media-falling-behind', 'video-output-backpressure'}
 
 
 def sanitize_health(value):
@@ -22,7 +23,8 @@ def sanitize_health(value):
         result[key] = (round(number, 2) if type(number) in (int, float)
                        and 0 <= number <= maximum and math.isfinite(number) else None)
     for key, choices in (('transport', {'webrtc', 'web_socket'}),
-                         ('route', {'direct', 'relay'})):
+                         ('route', {'direct', 'relay'}),
+                         ('videoOutput', {'track-generator', 'canvas', 'video-element'})):
         result[key] = value.get(key) if isinstance(value.get(key), str) and value[key] in choices else 'unknown'
     result['visible'] = value.get('visible') is True
     signals = value.get('signals')

@@ -127,6 +127,7 @@ def publish(directory, *, create_feed=False):
         )
     notes = (
         f"Windows Remote Desktop {version}\n\n"
+        "- Bounded decoded-video output, retired-frame cleanup and validated timestamp diagnostics.\n"
         "- Reliable click placement, precise relative movement and bounded pointer congestion recovery.\n"
         "- Conservative game-cursor capture, stats lifecycle fixes and recent-window latency diagnostics.\n"
         "- Fix oversized Fortnite/game startup windows being cropped on the 1080p desktop.\n"

@@ -17,11 +17,12 @@ export class MediaClock {
   frame(timestampMicroseconds){
     if(!finite(timestampMicroseconds)||timestampMicroseconds<0)return;
     const time=this.now(),media=timestampMicroseconds/1000;
-    if(this.last!==null&&media<this.last)this.reset(); // wrap, reset or new pipeline
+    if(this.last!==null&&media<=this.last)this.reset(); // frozen, wrap, reset or new pipeline
+    const advancing=this.last!==null;
     this.last=media;
     const offset=time-media;
     this.base=this.base===null?offset:Math.min(this.base,offset);
-    this.drift=rounded(Math.max(0,offset-this.base));
+    this.drift=advancing?rounded(Math.max(0,offset-this.base)):null;
   }
 }
 export class RealtimeHealth {
@@ -36,11 +37,16 @@ export class RealtimeHealth {
     const point={protocol:1,transport:['webrtc','web_socket'].includes(transport)?transport:'unknown',
       route:'unknown',visible:!!visible,rttMs:transport==='web_socket'?rounded(stats.browserRtt):null,
       videoJitterBufferMs:null,audioJitterBufferMs:null,decodeMs:null,receiveMbps:null,
+      videoPendingFrames:rounded(stats.video?.videoPendingFrames),
+      videoDroppedOutputFrames:rounded(stats.video?.videoDroppedOutputFrames),
       lossPercent:null,receivedFps:null,freezeDelta:null,
       hostProcessingMs:rounded(stats.avgHostProcessingLatencyMs),
       presentedFps:elapsed>0&&frames>=this.lastFrames?rounded((frames-this.lastFrames)*1000/elapsed):null,
       frameAgeMs:rounded(frameAgeMs),mediaDriftMs:rounded(mediaDriftMs),inputBufferedBytes:rounded(inputBufferedBytes),
       timerLateMs:visible&&this.visible&&elapsed!==null?rounded(Math.max(0,elapsed-1000)):null};
+    const pipeline=typeof stats.videoPipeline==='string'?stats.videoPipeline:'';
+    point.videoOutput=pipeline.includes('video_media_stream_track_generator')?'track-generator':
+      pipeline.includes('canvas')?'canvas':pipeline.includes('video_element')?'video-element':'unknown';
     const next=new Map();
     if(report){
       let pair;
@@ -86,6 +92,7 @@ export class RealtimeHealth {
       if(point.decodeMs>1000/60)point.signals.push('decode-pressure');
       if(frames>0&&point.frameAgeMs>1500)point.signals.push('frame-stall');
       if(point.mediaDriftMs>150)point.signals.push('media-falling-behind');
+      if(point.videoPendingFrames>1)point.signals.push('video-output-backpressure');
     }
     this.current=point;this.history.push({...point,atMs:rounded(now),signals:[...point.signals]});
     if(this.history.length>this.limit)this.history.shift();

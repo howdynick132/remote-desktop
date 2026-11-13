@@ -1,6 +1,6 @@
 # Remote Desktop performance and reliability plan
 
-Date: 2026-11-13. Baseline: Windows 0.5.1 (`c7e1a88`).
+Date: 2026-11-13. Baseline: Windows 0.5.1 (`c7e1a88`). Final build: 0.5.3.
 
 ## Goal and boundaries
 
@@ -75,6 +75,7 @@ Expected benefit below is conditional, not a measured WAN speedup.
 | P0 | Conservative native cursor intent | Prevent false game capture in ordinary apps | Low; unusual captioned games may require manual capture | Known engine-class exception, explicit confinement retained, escape/blur tests |
 | P0 | Stats listener lifecycle fix | Prevent repeated setup from increasing callback work/memory | Low | Fresh/aged/replaced-channel regression and idempotent vendor patch |
 | P0 | Latest-position-only congestion recovery | Desktop pointer catches up after drain without replaying thousands of old moves | Low; at most one 9-byte absolute position | Clear on blur/click/teardown; never flush absolute motion into game capture |
+| P0 | Bound decoded-video sink writes and retire VideoFrames | Prevent stale decoded output/retained GPU resources when the video sink backpressures | Low/medium; discard intermediate decoded frames only while blocked | One in-flight + one newest pending, native browser presentation and all frames closed |
 | P1 | Bound and measure good -> congested -> recovered behavior | Keep stale work from replaying and keys/buttons from sticking | Medium; arbitrary compressed-frame drops corrupt interframes | Actual serializer, actual decoder/presentation and deterministic impairment tests |
 | P1 | Protocol-level input generation/state reconciliation and release acknowledgement | Repair lost/very late releases without breaking legitimately held game keys | High; requires native protocol support, not a blanket key timeout | Acknowledged state/connection generation, reconnect tests and game-hold acceptance |
 | P1 | Compare WebRTC direct, relayed UDP and WSS at affected locations | Potentially largest gain where WSS reliable-stream queues dominate | Medium/high; TURN hosting cost and access policy | Measure selected route, RTT/loss/jitter/receive rate; no firewall bypass |
@@ -108,6 +109,21 @@ transport. Do not switch protocols or open ports based on marketing claims.
 - Actual pinned stats module, 40 enable cycles: old one-packet parse count 40,
   new count 1; after disable, retained listeners 40 -> 0. Async stats work is
   bounded to one in-flight update, including peer replacement/teardown failures.
+- Live verification exposed a frozen upstream video clock, not proof of a huge
+  video delay. The diagnostic now reports unknown for repeated/reset timestamps.
+  Pinned Rust source has an inconsistent video header capacity/write layout;
+  native packet-clock repair remains a separate compatibility investigation,
+  not an unverified claim that it caused the school lag.
+- Actual pinned video-generator class with a blocked synthetic writer: 1,000
+  offered decoded frames previously caused 1,000 writes/retained frames. The
+  fixed class admits one write and retains at most two frames, then emits only
+  the newest pending frame. A real Web Streams slow-sink probe with 300 frames
+  measured newest-frame waiting about 4,674 ms -> 30 ms. This is an isolated sink
+  queue measurement including Windows timer behavior, not a WAN latency claim.
+- Real Chrome/Edge generated-video output under a deliberate 500 ms writer
+  pause stays at two pending frames, presents 1080p video after recovery, closes
+  every offered frame, and retains no old-frame history. Writer rejection and
+  repeated cleanup are separately covered.
 - Remove synchronous cursor-state storage reads from every video frame; initial
   presentation and existing low-frequency reconciliation handle reconnects,
   while explicit cursor-setting clicks still apply immediately. Old HTML video
@@ -200,6 +216,11 @@ unreproduced; the new diagnostics make the next episode attributable.
   pinned release before applying any configuration experiment.
 - [Pinned Sunshine input implementation](https://raw.githubusercontent.com/LizardByte/Sunshine/v2026.914.233613/src/input.cpp):
   current host cursor shortcut is a toggle, not an acknowledged set-state API.
+- [Pinned Moonlight WebSocket packet builder](https://raw.githubusercontent.com/MrCreativ3001/moonlight-web-stream/cd9d03cbf9a42b394f7b72a733a2f39cb5f0edd8/streamer/src/transport/web_socket/mod.rs)
+  and [its bounded byte buffer](https://raw.githubusercontent.com/MrCreativ3001/moonlight-web-stream/cd9d03cbf9a42b394f7b72a733a2f39cb5f0edd8/streamer/src/buffer.rs):
+  a frozen or unsupported timestamp must not become a fabricated end-to-end
+  freshness number. Do not rewrite native packet framing without binary/protocol
+  compatibility and real-client regression proof.
 - [Windows GetWindowRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)
   and [desktop duplication pointer composition](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api):
   DPI virtualization must not mix geometry spaces. A cursor already drawn into

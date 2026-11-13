@@ -70,6 +70,35 @@ const strip=s=>s.replace(/^import .*;\r?\n/gm,'');
   }
   const beforeInput=await probeInput(original,false),afterInput=await probeInput(staged,true);
   const beforeStats=await probeStats(original,false),afterStats=await probeStats(staged,true);
+  async function probeVideoOutput(base,verify){
+    const writes=[],releases=[],closed=new Set();let stopped=false;
+    const writer={write(frame){writes.push(frame.id);return new Promise(resolve=>releases.push(resolve));},
+      async abort(){for(const release of releases.splice(0))release();},releaseLock(){}};
+    globalThis.MediaStreamTrackGenerator=class{constructor(){this.writable={getWriter:()=>writer};}stop(){stopped=true;}};
+    const source=strip(read(base,'video/media_stream_track_generator_pipe.js'));
+    const pipes=read(base,'pipeline/pipes.js');
+    const {VideoMediaStreamTrackGeneratorPipe}=await import(uri('const globalObject=()=>globalThis;\n'+pipes+'\n'+source));
+    const pipe=new VideoMediaStreamTrackGeneratorPipe({implementationName:'owned',setTrack(){},cleanup(){}});
+    for(let id=0;id<1000;id++)pipe.submitFrame({id,close(){assert(!closed.has(id),'Video frame double closed');closed.add(id);}});
+    const duringStall={writerCalls:writes.length,retainedFrames:1000-closed.size};
+    if(verify){
+      assert.equal(writes.length,1,'Unbounded writes entered video output');assert.equal(closed.size,998);
+      const stats={};pipe.reportStats(stats);assert.equal(stats.videoPendingFrames,2);
+      releases.shift()();await new Promise(r=>setImmediate(r));assert.deepEqual(writes,[0,999],'Stale intermediate video frames replayed');
+      releases.shift()();await new Promise(r=>setImmediate(r));assert.equal(closed.size,1000);
+      await pipe.cleanup();assert(stopped);pipe.submitFrame({id:1000,close(){closed.add(1000);}});assert(closed.has(1000));
+      await pipe.cleanup();
+      const failedClosed=new Set();
+      globalThis.MediaStreamTrackGenerator=class{constructor(){this.writable={getWriter:()=>({
+        write:async()=>{throw Error('owned sink rejection');},abort:async()=>{},releaseLock(){}})};}stop(){}};
+      const failed=new VideoMediaStreamTrackGeneratorPipe({implementationName:'owned-failure',setTrack(){},cleanup(){}});
+      for(let id=0;id<3;id++)failed.submitFrame({id,close(){failedClosed.add(id);}});
+      await new Promise(r=>setImmediate(r));assert.equal(failed.writerError,true);assert.equal(failedClosed.size,3);
+      failed.submitFrame({id:3,close(){failedClosed.add(3);}});assert(failedClosed.has(3));await failed.cleanup();
+    }else{await writer.abort();await pipe.cleanup();}
+    return duringStall;
+  }
+  const beforeVideoOutput=await probeVideoOutput(original,false),afterVideoOutput=await probeVideoOutput(staged,true);
   const {InputPressure}=await import(uri(read(path.join(root,'web/assets'),'input-pressure.js')));
   let buffered=100000,mode='follow';const motion=[];
   const channel={estimatedBufferedBytes:()=>buffered,send:data=>motion.push(new Uint8Array(data))};
@@ -87,10 +116,11 @@ const strip=s=>s.replace(/^import .*;\r?\n/gm,'');
   pressure.flush();assert.equal(motion.length,1,'Blur/click discard replayed old position');pressure.close();
   const {MediaClock,RealtimeHealth}=await import(uri(read(path.join(root,'web/assets'),'performance.js')));
   let clockNow=0;const mediaClock=new MediaClock(()=>clockNow);
-  mediaClock.frame(0);clockNow=1000;mediaClock.frame(1000000);assert.equal(mediaClock.drift,0);
+  mediaClock.frame(0);assert.equal(mediaClock.drift,null);clockNow=1000;mediaClock.frame(1000000);assert.equal(mediaClock.drift,0);
   clockNow=3000;mediaClock.frame(1016667);assert(mediaClock.drift>1980,'Encoded media clock did not reveal stale delivered content');
   mediaClock.frame(3000000);assert.equal(mediaClock.drift,0,'Catch-up not reflected');
-  mediaClock.frame(0);assert.equal(mediaClock.drift,0,'Timestamp reset reported fake growing latency');
+  mediaClock.frame(0);assert.equal(mediaClock.drift,null,'Timestamp reset reported fake growing latency');
+  for(let n=0;n<1000;n++){clockNow+=1000;mediaClock.frame(0);assert.equal(mediaClock.drift,null,'Frozen sender timestamps were called real media delay');}
   mediaClock.reset();assert.equal(mediaClock.drift,null,'Fresh stream invented zero latency');
   let now=0;const health=new RealtimeHealth({now:()=>now,limit:120}),peer={};
   const video={id:'private-video-id',type:'inbound-rtp',kind:'video',timestamp:1000000,
@@ -119,7 +149,7 @@ const strip=s=>s.replace(/^import .*;\r?\n/gm,'');
   assert(busy.signals.includes('browser-scheduling'));assert(busy.signals.includes('input-backpressure'));assert(busy.signals.includes('frame-stall'));
   now+=3000;assert.deepEqual(health.sample({visible:false}).signals,[],'Background timer throttling misdiagnosed as a live stall');
   console.log(JSON.stringify({scope:'Actual pinned input/stats modules; controlled counters, not school WAN',
-    beforeInput,afterInput,beforeStats,afterStats,recentSpikeMs:spike.videoJitterBufferMs,
+    beforeInput,afterInput,beforeStats,afterStats,beforeVideoOutput,afterVideoOutput,recentSpikeMs:spike.videoJitterBufferMs,
     oldLifetimeAverageMs:Math.round(1218*1000/60060*100)/100,agedSamples:10000,boundedTimeline:120,
     congestionRecovery:{offeredAbsolutePositions:10000,retainedBytes:9,flushedLatestPositions:1,capturedModeWarp:false},
     hostInputInjected:false,qualityProfileUnchanged:true},null,2));

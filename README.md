@@ -4,6 +4,13 @@ Private Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.3
+
+- Bound decoded-video output to one in-flight and one newest pending frame;
+  close retired frames instead of accumulating writer promises/GPU resources.
+- Treat frozen/reset upstream timestamps as unknown, never as proof of growing
+  network/video latency. Includes all 0.5.2 input and diagnostic improvements.
+
 ### 0.5.2
 
 - Reliable click positioning, precise small relative mouse movement and

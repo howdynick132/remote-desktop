@@ -125,6 +125,30 @@ const server=http.createServer((req,res)=>{
         thirtyFreshDrawsAfterReleaseMs:performance.now()-releasedAt,lastDrawAgeMs:freshAfter.at(-1),
         configuredSize:[config.width,config.height],configuredFps:config.framerate,configuredBitrate:config.bitrate};
       clearInterval(encodeTimer);await encoder.flush();encoder.close();pipe.cleanup();
+      const {VideoMediaStreamTrackGeneratorPipe}=await import('/static/stream/video/media_stream_track_generator_pipe.js');
+      const generatedVideo=document.createElement('video');generatedVideo.muted=true;document.body.append(generatedVideo);
+      let generatedPresented=0,generatorStopped=false;
+      generatedVideo.requestVideoFrameCallback(function presented(){generatedPresented++;if(!generatorStopped)generatedVideo.requestVideoFrameCallback(presented);});
+      const generator=new VideoMediaStreamTrackGeneratorPipe({implementationName:'owned-real-video-element',
+        setTrack(track){generatedVideo.srcObject=new MediaStream([track]);void generatedVideo.play();},
+        cleanup(){generatedVideo.srcObject=null;}});
+      const nativeWrite=generator.writer.write.bind(generator.writer);let releaseOutput;
+      const gate=new Promise(resolve=>{releaseOutput=resolve;});let firstWrite=true,maxPending=0;
+      generator.writer.write=async frame=>{if(firstWrite){firstWrite=false;await gate;}return nativeWrite(frame);};
+      setTimeout(releaseOutput,500);const ownedFrames=[];
+      const generatedCount=soakMs?Math.max(90,Math.ceil(soakMs*60/1000)):90;
+      for(let i=0;i<generatedCount;i++){
+        draw(n++);const frame=new VideoFrame(source,{timestamp:Math.round(performance.now()*1000)});ownedFrames.push(frame);generator.submitFrame(frame);
+        const state={};generator.reportStats(state);maxPending=Math.max(maxPending,state.videoPendingFrames);await sleep(1000/60);
+      }
+      await until(()=>generatedPresented>=20);await until(()=>!generator.writing);
+      const sinkState={};generator.reportStats(sinkState);const generatedSize=[generatedVideo.videoWidth,generatedVideo.videoHeight];generatorStopped=true;await generator.cleanup();
+      let closedFrames=0;for(const frame of ownedFrames){try{frame.allocationSize();}catch{closedFrames++;}}
+      const generatedOutput={realPresentedFrames:generatedPresented,maxPendingFrames:maxPending,
+        droppedOlderDecodedFrames:sinkState.videoDroppedOutputFrames,offeredFrames:ownedFrames.length,
+        closedFrames,decodedSize:generatedSize};
+      if(maxPending>2||sinkState.videoDroppedOutputFrames<10||closedFrames!==generatedCount||generatedSize[0]!==1920||generatedSize[1]!==1080)throw Error('Real generated-video backpressure/ownership regression');
+      generatedVideo.remove();
       // Separate lifecycle-only fixture exercises the REAL gaming adapter. Its
       // synthetic callbacks are not counted as decoded-video evidence above.
       const {createGaming}=await import('/gaming.js');
@@ -142,7 +166,7 @@ const server=http.createServer((req,res)=>{
         if(adapter.frames!==before+1||old.cancelled!==1)throw Error('Replacement renderer lifecycle failed');
       }
       await adapter.stop();parent.remove();
-      return {scope:'Owned local browser RTC and actual pinned H264 decoder/canvas; no host/WAN or physical display latency claim',rtc,h264,
+      return {scope:'Owned local browser RTC and actual pinned H264 decoder/canvas; no host/WAN or physical display latency claim',rtc,h264,generatedOutput,
         adapterLifecycle:{retiredRendererCycles:40,retiredFramesCounted:0,activeFrameCallbacksKept:true,firstCount}};
     },{soakMs:Number(process.env.PREVNC_SOAK_MS||0)});
     console.log(JSON.stringify(result,null,2));

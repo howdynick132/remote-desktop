@@ -27,6 +27,7 @@
     "Allow bounded client-specific WebRTC negotiation budget before encoded fallback",
     "Send click position before button on the same reliable channel",
     "Preserve fractional relative mouse movement without batching delay",
-    "Detach stable stats listeners and bound asynchronous stats sampling"
+    "Detach stable stats listeners and bound asynchronous stats sampling",
+    "Bound generated decoded video output and close replaced VideoFrames"
   ]
 }
