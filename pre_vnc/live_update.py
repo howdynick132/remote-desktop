@@ -165,8 +165,10 @@ class GatewayManager:
         if request.headers.get('Upgrade', '').lower() == 'websocket':
             headers = {key: value for key, value in headers.items() if not key.lower().startswith('sec-websocket-')}
             try:
-                async with self.client.ws_connect(url, headers=headers, max_msg_size=32 * 1024 * 1024) as upstream:
-                    ws = web.WebSocketResponse(max_msg_size=32 * 1024 * 1024)
+                async with self.client.ws_connect(url, headers=headers, max_msg_size=32 * 1024 * 1024, compress=0) as upstream:
+                    # Media is already H264/Opus. This supervisor setting takes
+                    # effect at the next normal launch, not a child-only push.
+                    ws = web.WebSocketResponse(max_msg_size=32 * 1024 * 1024, compress=False)
                     await ws.prepare(request)
                     self.sockets.add(ws)
 

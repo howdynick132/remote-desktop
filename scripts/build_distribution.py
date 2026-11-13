@@ -27,7 +27,7 @@ FIXED_FILES = (
     "pre_vnc/live_gateway.py", "pre_vnc/live_update.py", "pre_vnc/updater.py",
     "pre_vnc/release_updates.py", "pre_vnc/package_recovery.py",
     "pre_vnc/microphone.py", "pre_vnc/microphone_channel.py",
-    "pre_vnc/streaming.py", "pre_vnc/terminal.py", "pre_vnc/cursor_state.py", "pre_vnc/performance.py", "native/DisplayBridge.cs",
+    "pre_vnc/streaming.py", "pre_vnc/terminal.py", "pre_vnc/cursor_state.py", "pre_vnc/performance.py", "pre_vnc/media_relay.py", "native/DisplayBridge.cs",
     "native/TestPattern.cs", "scripts/bootstrap.ps1", "scripts/install_streaming.ps1",
     "scripts/build_display_helper.ps1", "scripts/install_console_agent.ps1",
     "scripts/prepare_streaming.py", "scripts/patch_moonlight.py", "scripts/install_novnc.ps1", "scripts/install_command.ps1",

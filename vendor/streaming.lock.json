@@ -28,6 +28,8 @@
     "Send click position before button on the same reliable channel",
     "Preserve fractional relative mouse movement without batching delay",
     "Detach stable stats listeners and bound asynchronous stats sampling",
-    "Bound generated decoded video output and close replaced VideoFrames"
+    "Bound generated decoded video output and close replaced VideoFrames",
+    "Bound codec-setup and decode admission; flush translated decoders and gate interframes until keyframe recovery",
+    "Echo reserved type-1 RTT probes for end-to-end relay congestion detection without changing native probes"
   ]
 }

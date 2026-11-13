@@ -29,7 +29,7 @@ const server=http.createServer((req,res)=>{
       }`);return;
   }
   if(req.url==='/'){res.setHeader('Content-Type','text/html');res.end('<title>Owned performance probe</title><h1>Controlled 1080p media test</h1><p>No connection to a personal desktop</p><canvas id="source" width="1920" height="1080" style="width:45%"></canvas><canvas id="target" width="1920" height="1080" style="width:45%"></canvas><video muted autoplay style="width:45%"></video>');return;}
-  const base=req.url.startsWith('/static/')?path.join(root,'vendor/moonlight-web/package/static'):path.join(root,'web/assets');
+  const base=req.url.startsWith('/static/')?(process.env.PREVNC_BROWSER_STATIC||path.join(root,'vendor/moonlight-web/package/static')):path.join(root,'web/assets');
   const name=req.url.startsWith('/static/')?req.url.slice(8):req.url.slice(1);
   const target=path.resolve(base,name);
   if(!target.startsWith(path.resolve(base)+path.sep)||!target.endsWith('.js')||!fs.existsSync(target)){res.statusCode=404;res.end();return;}
@@ -44,7 +44,11 @@ const server=http.createServer((req,res)=>{
     const page=await browser.newPage({viewport:{width:1366,height:900}}),errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(base);assert.equal(await page.title(),'Owned performance probe');
-    const result=await page.evaluate(async({soakMs})=>{
+    const result=await page.evaluate(async({soakMs,forceTranslator})=>{
+      if(forceTranslator){
+        const supported=VideoDecoder.isConfigSupported.bind(VideoDecoder);
+        VideoDecoder.isConfigSupported=config=>config.codec.startsWith('avc3')?Promise.resolve({supported:false}):supported(config);
+      }
       const {RealtimeHealth}=await import('/performance.js');
       const {VideoDecoderPipe}=await import('/static/stream/video/video_decoder_pipe.js');
       const {CanvasFrameDrawPipe}=await import('/static/stream/video/canvas_frame.js');
@@ -119,7 +123,7 @@ const server=http.createServer((req,res)=>{
       const held=queued.length,releasedAt=performance.now(),countBefore=decoded;holding=false;freshAfter.length=0;
       for(const unit of queued)deliver(unit);queued=[];
       await until(()=>decoded>=countBefore+30&&freshAfter.at(-1)<150,15000);
-      const h264={decodedDraws:decoded,heldEncodedPackets:held,idrRequests:idrs,maxDecodeQueue:maxQueue,
+      const h264={decodedDraws:decoded,heldEncodedPackets:held,idrRequests:idrs,maxDecodeQueue:maxQueue,translated:!!pipe.translator,
         includingColdStartupP95Ms:percentile(startup,.95),steadySampleExcludesFirstDraws:20,
         encodeDecodeDrawP50Ms:percentile(baseline,.5),encodeDecodeDrawP95Ms:percentile(baseline,.95),
         thirtyFreshDrawsAfterReleaseMs:performance.now()-releasedAt,lastDrawAgeMs:freshAfter.at(-1),
@@ -168,7 +172,7 @@ const server=http.createServer((req,res)=>{
       await adapter.stop();parent.remove();
       return {scope:'Owned local browser RTC and actual pinned H264 decoder/canvas; no host/WAN or physical display latency claim',rtc,h264,generatedOutput,
         adapterLifecycle:{retiredRendererCycles:40,retiredFramesCounted:0,activeFrameCallbacksKept:true,firstCount}};
-    },{soakMs:Number(process.env.PREVNC_SOAK_MS||0)});
+    },{soakMs:Number(process.env.PREVNC_SOAK_MS||0),forceTranslator:process.env.PREVNC_FORCE_TRANSLATOR==='1'});
     console.log(JSON.stringify(result,null,2));
     assert.equal(result.rtc.width,1920);assert.equal(result.rtc.height,1080);assert(result.rtc.decodedPresented>=40);
     assert(result.rtc.stalledSignal);assert(result.rtc.tenPresentedFramesAfterResumeMs<2000);

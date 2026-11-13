@@ -127,6 +127,9 @@ def publish(directory, *, create_feed=False):
         )
     notes = (
         f"Windows Remote Desktop {version}\n\n"
+        "- Keyframe-safe WebSocket backlog recovery with bounded video/audio queues and end-to-end browser probes.\n"
+        "- Flush translated H264/HEVC decoders correctly, bound async setup/decode admission and rate-limit recovery requests.\n"
+        "- Preserve 1080p, 60 FPS target, configured bitrate and audio quality; no silent quality reduction.\n"
         "- Bounded decoded-video output, retired-frame cleanup and validated timestamp diagnostics.\n"
         "- Reliable click placement, precise relative movement and bounded pointer congestion recovery.\n"
         "- Conservative game-cursor capture, stats lifecycle fixes and recent-window latency diagnostics.\n"

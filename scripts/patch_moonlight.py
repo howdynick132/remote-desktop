@@ -212,6 +212,178 @@ def main():
         if (this.stopped || this.writerError) { sample.close(); return; }
         if (this.isFirstSample)''')
     replace('video/video_decoder_pipe.js','"H264": "avc3.42E01E"','"H264": "avc3.42E02A"')
+    decoder_source = (STATIC / 'video/video_decoder_pipe.js').read_text(encoding='utf-8')
+    if 'estimatedQueueDelayMs' in decoder_source:
+        replace('video/video_decoder_pipe.js', 'estimatedQueueDelayMs > 200', 'estimatedQueueDelayMs > 80')
+    # Bound admission BEFORE decode(), including asynchronous codec discovery.
+    # Reset the real decoder in BOTH Annex-B and translated avcC/hvcC paths;
+    # discard dependent interframes only as a chain and resume at a keyframe.
+    replace('video/video_decoder_pipe.js', '''        this.bufferedUnits = [];''', '''        this.bufferedUnits = [];
+        this.bufferedBytes = 0;
+        this.stopped = false;
+        this.recoveryNeeded = false;
+        this.lastIdrRequest = -Infinity;
+        this.droppedDecodeUnits = 0;
+        this.decoderResets = 0;''')
+    replace('video/video_decoder_pipe.js', '''    onOutput(frame) {
+        this.base.submitFrame(frame);
+    }''', '''    onOutput(frame) {
+        if (this.stopped) { frame.close(); return; }
+        this.base.submitFrame(frame);
+    }''')
+    replace('video/video_decoder_pipe.js', '''            this.reset();
+            this.decoderSetupFinished = true;
+            if ("setup" in this.base && typeof this.base.setup == "function") {
+                return yield this.base.setup(...arguments_1);
+            }''', '''            if (this.stopped) return;
+            this.reset();
+            if (typeof this.base.setup === "function") yield this.base.setup(...arguments_1);
+            if (this.stopped) return;
+            this.decoderSetupFinished = true;
+            const pending = this.bufferedUnits.splice(0);
+            this.bufferedBytes = 0;
+            for (const unit of pending) this.submitDecodeUnit(unit);''')
+    replace('video/video_decoder_pipe.js', '''        if (this.errored) {
+            console.debug("Cannot submit video decode unit because the stream errored");
+            return;
+        }
+        if (!this.decoderSetupFinished) {
+            this.bufferedUnits.push(unit);
+            return;
+        }
+        if (this.bufferedUnits.length > 0) {
+            const bufferedUnits = this.bufferedUnits.splice(0);
+            for (const bufferedUnit of bufferedUnits) {
+                this.submitDecodeUnit(bufferedUnit);
+            }
+        }
+        if (this.translator) {''', '''        if (this.stopped || this.errored) return;
+        const queueLimit = Math.max(3, Math.ceil((this.fps || 60) * 0.080));
+        if (!this.decoderSetupFinished) {
+            if (unit.type === "key") {
+                this.droppedDecodeUnits += this.bufferedUnits.length;
+                this.bufferedUnits.length = 0; this.bufferedBytes = 0;
+            }
+            // Never cache deltas without their dependency chain. A slow async
+            // codec probe must not retain seconds of compressed desktop data.
+            if (unit.type !== "key" && !this.bufferedUnits.length) {
+                this.droppedDecodeUnits++; this.recoveryNeeded = true; return;
+            }
+            this.bufferedUnits.push(unit);
+            this.bufferedBytes += unit.data.byteLength;
+            if (this.bufferedUnits.length > queueLimit || this.bufferedBytes > 8 * 1024 * 1024) {
+                this.droppedDecodeUnits += this.bufferedUnits.length;
+                this.bufferedUnits.length = 0; this.bufferedBytes = 0;
+                this.recoveryNeeded = true;
+            }
+            return;
+        }
+        if (this.decoder.decodeQueueSize >= queueLimit) {
+            this.reset(); this.recoveryNeeded = true;
+        }
+        if (this.needsKeyFrame && unit.type !== "key") {
+            this.droppedDecodeUnits++; this.recoveryNeeded = true; return;
+        }
+        if (this.translator) {''')
+    replace('video/video_decoder_pipe.js', '''            if (!chunk) {
+                console.debug("No chunk received!");
+                return;
+            }''', '''            if (!chunk || !chunk.byteLength) return;''')
+    replace('video/video_decoder_pipe.js', '''                console.debug("Resetting video decoder config with", configure);
+                this.decoder.reset();
+                this.decoder.configure(configure);
+                // This likely is an idr
+                this.requestedIdr = false;''', '''                this.decoder.reset();
+                this.decoder.configure(configure);''')
+    replace('video/video_decoder_pipe.js', '''            this.decoder.decode(encodedChunk);
+        }
+        else {''', '''            this.decoder.decode(encodedChunk);
+            this.needsKeyFrame = false;
+            this.recoveryNeeded = false;
+            this.requestedIdr = false;
+        }
+        else {''')
+    replace('video/video_decoder_pipe.js', '''            const encodedChunk = new EncodedVideoChunk({''', '''            if (this.decoder.state !== "configured") {
+                this.droppedDecodeUnits++; this.recoveryNeeded = true; return;
+            }
+            const encodedChunk = new EncodedVideoChunk({''')
+    replace('video/video_decoder_pipe.js', '''            this.needsKeyFrame = false;
+            this.requestedIdr = false;
+            const chunk''', '''            this.needsKeyFrame = false;
+            this.recoveryNeeded = false;
+            this.requestedIdr = false;
+            const chunk''')
+    replace('video/video_decoder_pipe.js', '''    reset() {
+        var _a;
+        if (!this.translator) {
+            this.decoder.reset();
+            this.needsKeyFrame = true;
+            if (this.config) {
+                this.decoder.configure(this.config);
+            }
+            else {
+                (_a = this.logger) === null || _a === void 0 ? void 0 : _a.debug("Failed to configure VideoDecoder because of missing config", { type: "fatal" });
+            }
+        }
+        else if (this.config) {
+            this.translator.setBaseConfig(this.config);
+        }
+    }''', '''    reset() {
+        if (this.stopped || this.decoder.state === "closed") return;
+        this.decoder.reset();
+        this.decoderResets++;
+        this.needsKeyFrame = true;
+        // Preserve the last parsed SPS/PPS/VPS description for translated
+        // streams, but actually flush their VideoDecoder, not just the parser.
+        const config = this.translator?.getCurrentConfig() || this.config;
+        if (config && (!this.translator || this.translator.hasDescription))
+            this.decoder.configure(config);
+    }''')
+    replace('video/video_decoder_pipe.js', '''        let requestIdr = false;
+        const estimatedQueueDelayMs = this.decoder.decodeQueueSize * 1000 / this.fps;
+        if (estimatedQueueDelayMs > 80 && this.decoder.decodeQueueSize > 2) {
+            // We have more than 200ms second backlog in the decoder
+            // -> This decoder is ass, request idr, flush that decoder
+            if (!this.requestedIdr) {
+                requestIdr = true;
+                this.reset();
+            }
+            console.debug(`Requesting idr because of decode queue size(${this.decoder.decodeQueueSize}) and estimated delay of the queue: ${estimatedQueueDelayMs}`);
+        }''', '''        if (this.stopped || this.errored) return false;
+        let requestIdr = false;
+        if (this.decoder.decodeQueueSize > Math.max(2, (this.fps || 60) * 0.080)) {
+            this.reset(); this.recoveryNeeded = true;
+        }
+        const now = performance.now();
+        if (this.recoveryNeeded && now - this.lastIdrRequest >= 250) requestIdr = true;''')
+    replace('video/video_decoder_pipe.js', '''        if (requestIdr) {
+            this.requestedIdr = true;
+        }''', '''        if (requestIdr) {
+            if (now - this.lastIdrRequest < 250) return false;
+            this.lastIdrRequest = now;
+            this.requestedIdr = true;
+        }''')
+    replace('video/video_decoder_pipe.js', '''    cleanup() {
+        this.decoder.close();''', '''    reportStats(stats) {
+        if (typeof this.base.reportStats === "function") this.base.reportStats(stats);
+        stats.videoDecodeQueue = this.decoder.decodeQueueSize;
+        stats.videoSetupQueue = this.bufferedUnits.length;
+        stats.videoDroppedDecodeUnits = this.droppedDecodeUnits;
+        stats.videoDecoderResets = this.decoderResets;
+    }
+    cleanup() {
+        if (this.stopped) return;
+        this.stopped = true;
+        this.bufferedUnits.length = 0; this.bufferedBytes = 0;
+        this.decoder.close();''')
+    # An application-level probe survives both HTTP/WS proxies; control PINGs
+    # are answered locally by those proxies and cannot measure browser delay.
+    # Type 0 remains the unmodified upstream probe. Type 1 is our relay echo.
+    replace('index.js', '''                if (ty == 0) {
+                    rtt.send(data);
+                }''', '''                if (ty == 0 || (ty === 1 && data.byteLength === 9)) {
+                    rtt.send(data);
+                }''')
     replace('video/openh264_decoder_pipe.js', '''            try {
                 yield import("../../libopenh264/decoder.js");
                 environmentSupported = true;
@@ -237,7 +409,6 @@ def main():
         if (this.canvas''')
     replace('video/canvas_frame.js', '''            if (this.animationFrameRequest == null) {''',
         '''            if (!this.drawOnSubmit && this.animationFrameRequest == null) {''')
-    replace('video/video_decoder_pipe.js', '''estimatedQueueDelayMs > 200''', '''estimatedQueueDelayMs > 80''')
     # Upstream PR #163: u32 microsecond timestamps wrap or reset; WebCodecs
     # rejects a negative duration and otherwise kills the decode pipeline.
     replace('video/depackitize_pipe.js',

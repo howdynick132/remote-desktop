@@ -20,6 +20,7 @@ from .config import Settings, load_settings
 from .rfb import RfbBackend, RfbError
 from .streaming import StreamingController
 from .microphone_channel import relay_microphone
+from .media_relay import MediaRelay
 
 LOG = logging.getLogger("pre_vnc.gateway")
 COOKIE_NAME = "__Host-pre-vnc"
@@ -360,9 +361,13 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
             # The authenticated owner may replace a half-open socket after a
             # network change/reload. Other password sessions are rejected above.
             await controller.active_socket.close(code=1001, message=b"Replaced by owner")
-        ws = web.WebSocketResponse(heartbeat=15, max_msg_size=32 * 1024 * 1024)
+        # H264/Opus are already compressed. Deflate adds CPU/latency without
+        # improving stream quality; no transport-control frames are repurposed.
+        ws = web.WebSocketResponse(heartbeat=15, max_msg_size=32 * 1024 * 1024, compress=False)
         await ws.prepare(request)
         controller.active_socket = ws
+        relay = MediaRelay()
+        controller.active_relay = relay
         try:
             async with ClientSession(headers=headers) as client:
                 # Pinned Moonlight's signaling endpoint does not answer WS
@@ -370,7 +375,7 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                 # WebRTC streams ~25s later with "No PONG received". Keep
                 # browser ping/pong above; local process + lease health is
                 # monitored separately by the controller/console agent.
-                async with client.ws_connect(backend, max_msg_size=32 * 1024 * 1024) as upstream:
+                async with client.ws_connect(backend, max_msg_size=32 * 1024 * 1024, compress=0) as upstream:
                     async def browser_to_backend():
                         async for message in ws:
                             if not request.app[SESSIONS_KEY].valid_id(session):
@@ -390,16 +395,20 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                                                    bitrate_kbps=min(30000, controller.config.get("bitrate_kbps", 20000)), hdr=False)
                                 await upstream.send_str(json.dumps(value))
                             elif message.type == WSMsgType.BINARY:
+                                if relay.consume_echo(message.data):
+                                    continue
                                 await upstream.send_bytes(message.data)
                     async def backend_to_browser():
                         async for message in upstream:
                             if not request.app[SESSIONS_KEY].valid_id(session):
                                 return
                             if message.type == WSMsgType.TEXT:
-                                await ws.send_str(message.data)
+                                relay.offer(message.data)
                             elif message.type == WSMsgType.BINARY:
-                                await ws.send_bytes(message.data)
-                    tasks = [asyncio.create_task(browser_to_backend()), asyncio.create_task(backend_to_browser())]
+                                relay.offer(message.data)
+                    tasks = [asyncio.create_task(browser_to_backend()), asyncio.create_task(backend_to_browser()),
+                             asyncio.create_task(relay.send(ws.send_bytes, ws.send_str)),
+                             asyncio.create_task(relay.monitor(upstream.send_bytes))]
                     try:
                         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                         for task in done:
@@ -413,6 +422,10 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
         except Exception as exc:
             LOG.info("gaming connection ended: %s", exc)
         finally:
+            LOG.info("Encoded socket relay summary: %s", relay.snapshot())
+            relay.close()
+            if getattr(controller, "active_relay", None) is relay:
+                controller.active_relay = None
             if getattr(controller, "active_socket", None) is ws:
                 controller.active_socket = None
                 # Browser lease expiry handles abandoned pages. Signaling loss

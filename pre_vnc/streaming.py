@@ -51,6 +51,7 @@ class StreamingController:
         self.last_agent_restart = float("-inf")
         self.client_id = None
         self.client_health = {}
+        self.active_relay = None
         self.health_history = deque(maxlen=120)
         self.client_health_at = 0.0
         self.health_saved_at = float('-inf')
@@ -111,6 +112,7 @@ class StreamingController:
             "host_ready": self.host_ready,
             "viewer_attached": self.owner_session is not None,
             "keep_fast_desktop_ready": bool(self.keep_ready),
+            "ws_relay": self.active_relay.snapshot() if self.active_relay else None,
             "client_health": ({**self.client_health,
                 'ageMs': round((time.monotonic() - self.client_health_at) * 1000)}
                 if self.client_health else None),

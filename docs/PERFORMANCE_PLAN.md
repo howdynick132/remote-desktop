@@ -1,6 +1,6 @@
 # Remote Desktop performance and reliability plan
 
-Date: 2026-11-13. Baseline: Windows 0.5.1 (`c7e1a88`). Final build: 0.5.3.
+Date: 2026-11-13. Baseline: Windows 0.5.1 (`c7e1a88`). Continued build: 0.5.4.
 
 ## Goal and boundaries
 
@@ -153,6 +153,105 @@ These results prove component correctness and bounded work, not a numeric
 end-to-end WAN latency improvement. The full school-location fluctuation remains
 unreproduced; the new diagnostics make the next episode attributable.
 
+## Deeper continuation: bounded encoded-media recovery (0.5.4)
+
+The previous output fix cannot remove video waiting BEFORE the decoder. The
+old gateway awaits each downstream send before reading the native socket. A
+slow consumer therefore pushes an ordered backlog into upstream/native/TCP
+queues while the browser's decode queue can still look healthy. The official
+[upstream report #181](https://github.com/MrCreativ3001/moonlight-web-stream/issues/181)
+describes this same class of failure; that report is supporting research, not
+proof of this user's school incident.
+
+### Implemented and measured
+
+1. `MediaRelay` reads native media independently from its single outgoing writer.
+   It retains at most five compressed video frames / 8 MiB, with an 80 ms local
+   queue-age budget; there is at most one additional in-flight write. On overflow
+   or expiry it discards the dependency chain and waits for a keyframe, never
+   decodes orphaned interframes. IDR requests have a 250 ms cooldown. Normal
+   frames are forwarded byte-identically, without intentional pacing delay.
+2. Audio has its own 100 ms / 64-packet bound and is not stuck behind queued
+   video. Severe measured congestion pauses new audio rather than replaying a
+   long old sequence. This can cause a short skip during an overload; neither
+   Opus format nor normal PCM/bitrate is altered. Critical control messages and
+   native RTT probes are retained. Independent partial stats are coalesced by
+   kind, not all into one sample that erases the other fields.
+3. Reserved type-1 application RTT echoes cross the actual browser and both
+   proxies. Native type-0 RTT is unchanged. This matters because Python proxies
+   answer WebSocket PINGs locally: using those PONGs would measure loopback,
+   not school-side congestion. Probe overhead is approximately ten small
+   request/echo pairs per second, with only one outstanding probe. A legacy
+   client that does not echo it produces UNKNOWN, not fabricated good latency.
+4. Delay above the best observed RTT by 100 ms suspends new video; recovery
+   requires less than 50 ms excess, a fresh keyframe and a 300 ms resume grace.
+   Multiple stable returned probes can rebase a genuinely changed route after
+   one second. An unanswered probe can never rebase itself or trigger a fake
+   recovery. Bytes already inside an OS/tunnel/network buffer cannot be recalled.
+5. Actual pinned decoder regressions reproduced two independent bugs: translated
+   avcC/hvcC reset did not reset the real `VideoDecoder`, and asynchronous setup
+   buffered every decode unit. The new common keyframe gate resets both paths,
+   admits at most roughly 80 ms before `decode()`, bounds setup bytes/units,
+   drains setup immediately and ignores late setup/output after cleanup. Missing
+   translated parameter sets request recovery instead of decoding unconfigured.
+
+### Evidence levels and results
+
+- Controlled executor using the actual pinned parser/decoder class: translated
+  reset leaves 99 queued units before, zero after; 10,000 units offered during
+  codec discovery retain at most five after. This is an executor model, not
+  hardware decoder latency. Normal admitted units and cleanup are also tested.
+- Actual H264 encoder -> separate Python process -> real WebSocket -> pinned
+  decoder -> canvas, owned 1080p synthetic content only. Two seconds of 50 ms
+  per-video-send restriction are followed by three seconds of 16 ms sends.
+  The old FIFO still displays 1.30-1.51-second-old frames; the candidate's final
+  frame age is 16-82 ms in the recorded runs. These are encode-to-canvas ages in
+  the isolated harness, NOT physical input-to-photon or school-WAN measurements.
+- Reverse test order / forced translated H264 in Edge confirms the improvement:
+  old final age 1,510 ms vs candidate 37 ms; warm p95 6.9 vs 6.8 ms. This guards
+  against claiming a codec warm-up advantage as a steady-state speedup.
+- Combined real Opus/H264 test: old recovered audio packet-to-decode age 1,282 ms
+  vs candidate 0.6 ms, using owned tones, 48 kHz stereo / 128 kbps test audio.
+  No audio writer error; RMS approximately 0.141 on both paths. The video quality
+  settings are identical (1920x1080 / 60 target / 20 Mbps). Congestion deliberately
+  causes keyframe-safe skips instead of an accumulating stale-frame replay.
+- Real two-proxy WebSocket integration checks the browser probe, native RTT
+  preservation, exact payload identity, authentication/origin gate, teardown and
+  non-negotiation of redundant media deflate in a newly started supervisor.
+- Real browser output/RTC test: 1,800 offered generated frames are all closed,
+  no more than two retained; 94 held H264 packets recover to 30 fresh draws in
+  about 500 ms through the translated decoder. This is distinct from relay tests.
+
+### Deployment scope and remaining priorities
+
+P0: ship the verified relay/decoder changes via the same-URL PC update path.
+The stable supervisor is immutable during a child-only push, so its new
+`compress=False` setting takes effect at the next NORMAL launcher start. Do not
+restart the tunnel just to make that small optimization live. The gateway
+setting, decoder changes and application-level probes do take effect now.
+
+P1: correlate a real school stall with the new relay/receiver metrics and compare
+direct RTC vs WSS at the affected locations. The school AP/path and browser
+scheduling/thermal conditions remain unmeasured; do not label a network theory
+as the incident's proven cause. A healthy point-in-time GPU/CPU sample is not
+proof that game render/encode contention never occurs.
+
+P2: evaluate upstream v3.0.1 in a separate migration. It fixes native framing and
+adds delay control, but also replaces the native transport library, removes the
+separate streamer executable, bundles a new WASM/frontend, changes API/config
+and certificate compatibility. A blind binary replacement would risk pairing,
+input, capture and recovery. The release was inspected/hash-verified but is NOT
+installed. Its native WS PING-based delay control would also need transparent
+end-to-end handling through our two proxies. Current application-level echoes
+avoid that compatibility trap without changing native pairing or transport.
+
+P2/P3: TURN/UDP, codec and regional-relay comparisons remain gated on real-path
+evidence and any required hosting/access choices. A sustainably sub-20-Mbps path
+cannot guarantee unchanged image quality, every 60-Hz frame and low latency
+simultaneously. No silent bitrate/resolution/FPS/audio reduction was introduced.
+Mac remains separate and unchanged; no game settings, display rescue or cutoff
+policy is part of this optimization.
+
 ## Measurement design
 
 1. Sample current path at good and bad school locations: actual transport,
@@ -230,3 +329,9 @@ unreproduced; the new diagnostics make the next episode attributable.
 - [RFC 8290](https://www.rfc-editor.org/rfc/rfc8290.html): excessive network queues
   can hurt responsiveness even when a link has high nominal speed. Router queue
   management is a separate, permission-gated network project, not a hidden fix.
+- [Upstream v3.0.1 delay controller](https://raw.githubusercontent.com/MrCreativ3001/moonlight-web-stream/v3.0.1/src/api/stream/web_socket/delay_controller.rs)
+  and [release](https://github.com/MrCreativ3001/moonlight-web-stream/releases/tag/v3.0.1):
+  congestion thresholds, keyframe recovery and migration differences inspected
+  before choosing the narrower compatibility-preserving relay implementation.
+- [aiohttp WebSocket reference](https://docs.aiohttp.org/en/stable/web_reference.html):
+  compression negotiation, send backpressure and control-frame autoping behavior.
