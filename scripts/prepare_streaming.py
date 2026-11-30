@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from pre_vnc.display import atomic_json  # noqa: E402
 
 
-def prepare() -> None:
+def prepare(*, preserve_local_state=False) -> None:
     streaming_path = ROOT / "config" / "streaming.json"
     existing = json.loads(streaming_path.read_text(encoding="utf-8-sig")) if streaming_path.exists() else {}
     if not isinstance(existing, dict):
@@ -118,9 +118,22 @@ def prepare() -> None:
     turn_path = ROOT / "config" / "turn.private.json"
     if turn_path.exists():
         config["webrtc"]["ice_servers"] = json.loads(turn_path.read_text(encoding="utf-8"))
-    atomic_json(runtime / "moonlight-config.json", config)
+    moonlight_config = runtime / "moonlight-config.json"
+    if preserve_local_state and moonlight_config.is_file():
+        previous = json.loads(moonlight_config.read_text(encoding="utf-8-sig"))
+        # Keep prior network preferences, but do not inherit a public bind,
+        # obsolete streamer path, storage path or public registration settings.
+        prior_webrtc = previous.get("webrtc", {})
+        config = {
+            **previous, **config, "webrtc": {**prior_webrtc, **config["webrtc"]}
+        }
+        for name in ("port_range", "include_loopback_candidates"):
+            if name in prior_webrtc:
+                config["webrtc"][name] = prior_webrtc[name]
+    atomic_json(moonlight_config, config)
     apps = runtime / "sunshine-apps.json"
-    atomic_json(apps, {"env": {}, "apps": [{"name": "Desktop", "image-path": "desktop.png"}]})
+    if not (preserve_local_state and apps.is_file()):
+        atomic_json(apps, {"env": {}, "apps": [{"name": "Desktop", "image-path": "desktop.png"}]})
     values = {
         "sunshine_name": "PreVNC Gaming",
         "bind_address": "127.0.0.1",
@@ -148,7 +161,19 @@ def prepare() -> None:
         "log_path": str(ROOT / "logs" / "sunshine.log"),
         "global_prep_cmd": "[]",
     }
-    (runtime / "sunshine.conf").write_text(
+    sunshine_config = runtime / "sunshine.conf"
+    if preserve_local_state and sunshine_config.is_file():
+        owned = {
+            "bind_address", "upnp", "origin_web_ui_allowed", "file_apps",
+            "file_state", "credentials_file", "pkey", "cert", "log_path",
+            "dd_configuration_option", "controller", "gamepad_driver", "gamepad",
+        }
+        for line in sunshine_config.read_text(encoding="utf-8-sig").splitlines():
+            key, separator, value = line.partition("=")
+            key = key.strip()
+            if separator and key and key[0].isalnum() and key not in owned:
+                values[key] = value.strip()
+    sunshine_config.write_text(
         "\n".join(f"{key} = {value}" for key, value in values.items()) + "\n", encoding="utf-8"
     )
     atomic_json(
@@ -172,4 +197,4 @@ def prepare() -> None:
 
 
 if __name__ == "__main__":
-    prepare()
+    prepare(preserve_local_state="--preserve-local-state" in sys.argv[1:])

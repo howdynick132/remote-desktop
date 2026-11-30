@@ -127,6 +127,8 @@ def publish(directory, *, create_feed=False):
         )
     notes = (
         f"Windows Remote Desktop {version}\n\n"
+        "- Clean install/repair of legacy or mixed-version folders. Retires stale app files, rebuilds private dependencies and keeps local settings and rollback copies.\n"
+        "- The CLI stays idle until Start. Quick Tunnel startup waits for registration, retries once on early failure, and explains a premature exit instead of showing exit 0 as success.\n"
         "- Keyframe-safe WebSocket backlog recovery with bounded video/audio queues and end-to-end browser probes.\n"
         "- Flush translated H264/HEVC decoders correctly, bound async setup/decode admission and rate-limit recovery requests.\n"
         "- Preserve 1080p, 60 FPS target, configured bitrate and audio quality; no silent quality reduction.\n"

@@ -60,3 +60,28 @@ def test_invalid_existing_preferences_are_never_replaced(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='not replaced'):
         module.prepare()
     assert target.read_text() == '["invalid-preference-object"]'
+
+
+def test_component_rebuild_keeps_runtime_preferences_and_reasserts_loopback(tmp_path, monkeypatch):
+    from scripts import prepare_streaming
+
+    monkeypatch.setattr(prepare_streaming, "ROOT", tmp_path)
+    (tmp_path / "config").mkdir()
+    prepare_streaming.prepare()
+    runtime = tmp_path / "logs/runtime"
+    sunshine = runtime / "sunshine.conf"
+    sunshine.write_text("bind_address = 0.0.0.0\nadapter_name = Fixture GPU\nnvenc_preset = 3\n")
+    apps = runtime / "sunshine-apps.json"
+    old_apps = b'{"env":{},"apps":[{"name":"Desktop"},{"name":"Existing game"}]}'
+    apps.write_bytes(old_apps)
+    moonlight = runtime / "moonlight-config.json"
+    moonlight.write_text('{"web_server":{"bind_address":"0.0.0.0:6083"},'
+                         '"webrtc":{"port_range":{"min":9901,"max":9902}}}')
+    prepare_streaming.prepare(preserve_local_state=True)
+    assert "adapter_name = Fixture GPU" in sunshine.read_text()
+    assert "nvenc_preset = 3" in sunshine.read_text()
+    assert "bind_address = 127.0.0.1" in sunshine.read_text()
+    assert apps.read_bytes() == old_apps
+    result = json.loads(moonlight.read_text())
+    assert result["web_server"]["bind_address"] == "127.0.0.1:6083"
+    assert result["webrtc"]["port_range"] == {"min": 9901, "max": 9902}

@@ -7,10 +7,11 @@ New-Item -ItemType Directory -Path $CommandDirectory -Force | Out-Null
 $commandPath = Join-Path $CommandDirectory 'remote.cmd'
 # Direct Python invocation has no extra console/PowerShell startup and forwards
 # quoted arguments. Absolute paths work from any current directory, including SSH.
-$content = "@echo off`r`nsetlocal`r`n`"$projectRoot\.venv\Scripts\python.exe`" `"$projectRoot\launch.py`" %*`r`nexit /b %ERRORLEVEL%`r`n"
+$batchRoot = $projectRoot.Replace('%','%%')
+$content = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nif not exist `"$batchRoot\.venv\Scripts\python.exe`" (`r`n  echo Remote Desktop setup is incomplete. Run setup.cmd in the installed folder.`r`n  exit /b 1`r`n)`r`n`"$batchRoot\.venv\Scripts\python.exe`" `"$batchRoot\launch.py`" %*`r`nexit /b %ERRORLEVEL%`r`n"
 if (Test-Path -LiteralPath $commandPath) {
     $old = [IO.File]::ReadAllText($commandPath)
-    if ($old -notmatch 'launch\.py') { throw 'A different remote command already exists at the installation target.' }
+    if ($old -notmatch '"[^"\r\n]+\\launch\.(?:py|cmd)"') { throw 'A different remote command already exists at the installation target.' }
 }
 [IO.File]::WriteAllText($commandPath, $content, [Text.Encoding]::Default)
 if (!$NoPathChange) {

@@ -36,13 +36,23 @@ config\streaming.json for the old browser-owned preparation behavior.
 Keep the extracted folder in place after setup. Run setup again after moving
 it, using the same Windows account.
 
-UPGRADING AN OLDER VERSION
-Stop the bridge and close its menus, then run setup.cmd from the new original
-ZIP. Setup finds the old folder through the remote command or console task and
-replaces program files there, keeping passwords, streaming preferences, pairing
-data and worker permissions. If the old version has neither registration, use
-the same folder or setup.ps1 -InstallRoot "C:\RemoteDesktop". Do not delete config
-or logs. A different unrelated folder is never silently searched or deleted.
+UPGRADING OR REPAIRING AN OLDER VERSION
+Stop the old bridge, then close its menus (Ctrl+C in its original terminal for
+a very old foreground bridge). Extract this ZIP into a NEW folder, without
+copying it over the old one. Run setup.cmd from the newly extracted folder.
+Setup uses the old remote command or console task to locate the installation.
+If it cannot find the old copy, specify its folder in PowerShell:
+  .\setup.cmd -InstallRoot "C:\RemoteDesktop"
+
+Setup replaces obsolete program files and rebuilds the app's private Python,
+tunnel and video components rather than mixing old and new files. It keeps the
+existing bridge/VNC passwords, preferences, pairing data and worker account.
+Do not delete config or logs. Recoverable copies of replaced program files and
+components stay under logs\runtime on the installing PC, outside the active
+program directories. If a rebuild fails, recoverable components are put back
+and the install stays pending; rerun setup to finish before starting access.
+After setup, open a new terminal and run remote, or open launch.cmd in the
+original installed folder. The menu opens without starting a tunnel.
 
 The bridge password is stored on THIS PC in config\private.txt with restricted
 Windows permissions. Pairing keys/certificates are generated on THIS PC under

@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -89,6 +90,7 @@ from pre_vnc.terminal import run_menu  # noqa: E402
 from pre_vnc.updater import DependencyUpdateStarted, require_dependencies_ready  # noqa: E402
 
 URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
+TUNNEL_START_TIMEOUT = 40
 SERVICE_NAME = "uvnc_service"
 ULTRAVNC_IMAGES = {"winvnc.exe", "uvnc_settings.exe", "setpasswd.exe"}
 SINGLE_CLICK_MIGRATOR = PROJECT_ROOT / "scripts" / "remove_single_click_mode.ps1"
@@ -343,15 +345,37 @@ def reclaim_port(port: int, *, timeout: float = 5) -> None:
 
 async def _stream_tunnel(process: asyncio.subprocess.Process) -> str:
     assert process.stdout is not None
+    url = None
+    registered = False
     while True:
         line = await process.stdout.readline()
         if not line:
-            raise RuntimeError("cloudflared exited before producing a Quick Tunnel URL")
+            code = await asyncio.wait_for(process.wait(), timeout=2)
+            status = "closed" if code == 0 else f"failed (exit {code})"
+            stage = "registering a connection" if url else "providing a URL"
+            raise ConfigurationError(f"Cloudflare {status} before {stage}. See logs/launch.log for details.")
         text = line.decode(errors="replace").strip()
         logging.getLogger("tunnel").info(text)
         match = URL_RE.search(text)
         if match:
-            return match.group(0)
+            url = match.group(0)
+        if "Registered tunnel connection" in text:
+            registered = True
+        if url and registered:
+            return url
+
+
+async def _stop_tunnel(process):
+    if process is None or process.returncode is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), timeout=5)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
 
 
 async def _discard_tunnel_output(process: asyncio.subprocess.Process) -> None:
@@ -379,6 +403,7 @@ async def run(settings: Settings, runtime=None, controller=None) -> None:
     runner = None
     process: asyncio.subprocess.Process | None = None
     discard_task: asyncio.Task[None] | None = None
+    tunnel_config = None
     try:
         if runtime is not None and controller is None:
             from pre_vnc.live_update import GatewayManager
@@ -398,14 +423,35 @@ async def run(settings: Settings, runtime=None, controller=None) -> None:
         if manager or controller.enabled:
             print("[ready] Fast desktop: automatic 1080p60 after Windows login. Host Hz is preserved.", flush=True)
         print("Getting URL...", flush=True)
-        process = await asyncio.create_subprocess_exec(
-            cloudflared, "tunnel", "--url", f"http://{settings.host}:{port}", "--no-autoupdate",
-            # Avoid observed Windows QUIC/UDP send-buffer exhaustion. This is
-            # the connector transport, not the browser's direct WebRTC media.
-            "--protocol", "http2",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        )
-        url = await asyncio.wait_for(_stream_tunnel(process), timeout=90)
+        # Do not load a named tunnel's config/token from the Windows profile.
+        # Quick Tunnel startup is intentionally separate from other installs.
+        tunnel_config = tempfile.TemporaryDirectory(prefix="remote-quick-tunnel-")
+        config_path = Path(tunnel_config.name) / "config.yml"
+        config_path.write_text("{}\n", encoding="ascii")
+        tunnel_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("TUNNEL_")}
+        for attempt in range(2):
+            process = await asyncio.create_subprocess_exec(
+                cloudflared, "tunnel", "--config", str(config_path),
+                "--url", f"http://{settings.host}:{port}", "--no-autoupdate",
+                "--metrics", "127.0.0.1:0", "--protocol", "http2", env=tunnel_env,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            try:
+                url = await asyncio.wait_for(_stream_tunnel(process), timeout=TUNNEL_START_TIMEOUT)
+                if process.returncode is not None:
+                    raise ConfigurationError("Cloudflare disconnected before the bridge became ready. See logs/launch.log.")
+                break
+            except (asyncio.TimeoutError, ConfigurationError) as exc:
+                await _stop_tunnel(process)
+                if attempt:
+                    if isinstance(exc, asyncio.TimeoutError):
+                        raise ConfigurationError(
+                            "Cloudflare did not register a connection after two attempts. "
+                            "Check Internet access and logs/launch.log; the bridge was stopped."
+                        ) from exc
+                    raise ConfigurationError(f"{exc} Retried once; the bridge was stopped.") from exc
+                logging.getLogger("tunnel").warning("Quick Tunnel attempt did not become ready; retrying once")
+                await asyncio.sleep(1)
         discard_task = asyncio.create_task(_discard_tunnel_output(process))
         if runtime:
             runtime.ready(url)
@@ -413,20 +459,15 @@ async def run(settings: Settings, runtime=None, controller=None) -> None:
         print(f"Url: {url}", flush=True)
         print("Use launch.py --stop to stop." if runtime else "Press Ctrl+C to stop.", flush=True)
         code = await process.wait()
-        raise ConfigurationError(f"Tunnel stopped (exit {code}). Run launch.py again for a new URL.")
+        status = "closed unexpectedly" if code == 0 else f"failed (exit {code})"
+        raise ConfigurationError(f"Cloudflare {status} after startup. Select Start for a new URL; see logs/launch.log.")
     finally:
         try:
-            if process is not None and process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    process.terminate()
-                try:
-                    await asyncio.wait_for(process.wait(), timeout=5)
-                except asyncio.TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-                    await process.wait()
+            await _stop_tunnel(process)
         finally:
             try:
+                if tunnel_config is not None:
+                    tunnel_config.cleanup()
                 if discard_task is not None:
                     discard_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

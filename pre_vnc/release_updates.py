@@ -324,35 +324,53 @@ def update_lock(root):
         stream.close()
 
 
-def apply_files(root, files, before_write=None, *, initial_access=False):
-    """File transaction with a retained, local rollback copy; no config merging."""
-    runtime = runtime_directory(root)
+def installed_program_files(root, *, clean=False):
+    """Inventory app-owned source, including leftovers from a mixed ZIP overlay."""
     previous = set()
-    old_manifest = root / "package-manifest.json"
-    if old_manifest.is_file():
+    manifest = root / "package-manifest.json"
+    if manifest.is_file() and not clean:
         try:
-            previous = {
+            return {
                 entry["path"]
-                for entry in json.loads(old_manifest.read_text())["files"]
+                for entry in json.loads(manifest.read_text())["files"]
                 if managed(entry["path"])
             }
         except (ValueError, KeyError, TypeError):
-            raise RuntimeError(
-                "Previous package inventory is damaged; no files replaced."
-            ) from None
-    else:
-        # Pre-release/pre-Git installs have no inventory. Only recognizable
-        # program trees are managed, never config, logs, .venv or runtime data.
-        for family in ("pre_vnc", "web", "scripts", "native"):
-            directory = root / family
-            if directory.is_symlink() or (
-                hasattr(directory, "is_junction") and directory.is_junction()
-            ):
-                raise RuntimeError("Linked legacy program directory refused.")
-            for candidate in directory.rglob("*"):
-                name = candidate.relative_to(root).as_posix()
-                if candidate.is_file() and managed(name):
-                    previous.add(name)
+            raise RuntimeError("Previous package inventory is damaged; no files replaced.") from None
+
+    for family in ("pre_vnc", "web", "scripts", "native", "vendor/noVNC"):
+        directory = root / family
+        if family == "vendor/noVNC":
+            safe_target(root, "vendor/noVNC/package.json")
+        else:
+            safe_target(root, family + ("/probe.js" if family == "web" else
+                        "/probe.cs" if family == "native" else "/probe.py"))
+        for parent, dirs, names in os.walk(directory, followlinks=False):
+            for name in dirs[:]:
+                child = Path(parent) / name
+                if child.is_symlink() or (hasattr(child, "is_junction") and child.is_junction()):
+                    raise RuntimeError("Linked legacy program directory refused.")
+                if name == "__pycache__":
+                    dirs.remove(name)
+            for name in names:
+                path = (Path(parent) / name).relative_to(root).as_posix()
+                if managed(path):
+                    previous.add(path)
+    if manifest.is_file():
+        # When replacing a mixed install, also retire old managed files that
+        # are outside the scanned trees, if its previous inventory is readable.
+        try:
+            previous.update(entry["path"] for entry in json.loads(manifest.read_text())["files"]
+                            if managed(entry["path"]))
+        except (ValueError, KeyError, TypeError):
+            pass
+    return previous
+
+
+def apply_files(root, files, before_write=None, *, initial_access=False, clean_program=False):
+    """File transaction with a retained, local rollback copy; no config merging."""
+    runtime = runtime_directory(root)
+    previous = installed_program_files(root, clean=clean_program)
     targets = set(files) | previous
     for name in targets:
         safe_target(root, name, initial_access)

@@ -12,7 +12,7 @@ function Find-LegacyInstall([string]$ShimPath='') {
     $candidates=@()
     if(Test-Path -LiteralPath $ShimPath){
         $content=[IO.File]::ReadAllText($ShimPath)
-        if($content -match '"([^"\r\n]+)\\launch\.py"'){$candidates+= [IO.Path]::GetFullPath($Matches[1])}
+        if($content -match '"([^"\r\n]+)\\launch\.(?:py|cmd)"'){$candidates+= [IO.Path]::GetFullPath($Matches[1].Replace('%%','%'))}
     }
     if(!$explicitShim){
         $task=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue
@@ -52,6 +52,7 @@ function Assert-SetupPlatform {
 }
 
 function Assert-PackageIntegrity {
+    Assert-PlainSetupPath $SetupRoot
     $manifestPath = Join-Path $SetupRoot 'package-manifest.json'
     if (!(Test-Path -LiteralPath $manifestPath)) {
         # Git clones and GitHub source ZIPs have no generated release manifest.
@@ -69,6 +70,7 @@ function Assert-PackageIntegrity {
         if (!$path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'Invalid path in package manifest.'
         }
+        Assert-PlainSetupPath $path
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Package file missing: $($entry.path)" }
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.sha256) {
             throw "Package file changed or damaged: $($entry.path). Extract a fresh copy of the zip."
@@ -81,16 +83,21 @@ function Get-VerifiedDownload($Spec) {
     $directory = Join-Path $SetupRoot 'vendor\installers'
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $path = Join-Path $directory $Spec.file
-    if (!(Test-Path -LiteralPath $path)) {
-        if (!$Spec.url) { throw "Bundled installer missing: $($Spec.file). Extract the complete zip." }
+    $verified = (Test-Path -LiteralPath $path -PathType Leaf) -and
+        ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $Spec.sha256)
+    if (!$verified) {
+        if (!$Spec.url) { throw "Bundled installer missing or damaged: $($Spec.file). Extract the complete zip." }
         Write-Host "Downloading $($Spec.file)..."
-        $partial = "$path.partial"
-        Invoke-WebRequest -UseBasicParsing -Uri $Spec.url -OutFile $partial
-        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Spec.sha256) {
-            Remove-Item -LiteralPath $partial -Force
-            throw "Download checksum failed: $($Spec.file). Nothing from this download was executed."
+        $partial = "$path.$([guid]::NewGuid().ToString('N')).partial"
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $Spec.url -OutFile $partial
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Spec.sha256) {
+                throw "Download checksum failed: $($Spec.file). Nothing from this download was executed."
+            }
+            if ([IO.File]::Exists($path)) { [IO.File]::Replace($partial,$path,[NullString]::Value) }
+            else { [IO.File]::Move($partial,$path) }
         }
-        Move-Item -LiteralPath $partial -Destination $path -Force
+        finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
     }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Spec.sha256) {
         throw "Installer checksum failed: $($Spec.file). Remove this cached installer and rerun setup."
@@ -205,16 +212,30 @@ function New-BridgePassword {
 function Prepare-DependencyUpdate {
     $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
     if ($UpdateOnly -and !(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt'))) { throw 'Initial setup is required before automatic dependency updates.' }
-    if (Test-Path -LiteralPath $venv) {
-        Invoke-SetupCommand $venv @('-c', 'import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path(sys.argv[2]))', $SetupImportRoot,$SetupRoot)
-    }
-    elseif ($UpdateOnly) { throw 'Project Python is missing. Run initial setup first.' }
     $prefix = [IO.Path]::GetFullPath($SetupRoot).TrimEnd('\') + '\'
-    $processes = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
-    })
-    if ($processes | Where-Object { $_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','DisplayGuardV3.exe') -or ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -match 'launch\.py.*--(worker|foreground)') }) {
+    $launcher = [regex]::Escape((Join-Path $SetupRoot 'launch.py'))
+    $processes = @(Get-CimInstance Win32_Process)
+    if ($processes | Where-Object {
+        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
+            ($_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe') -or
+             $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)')) -or
+        ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -match ($launcher + '(?=["\s]|$)'))
+    }) {
         throw 'Stop the bridge before installing dependency updates.'
+    }
+    # Retired scheduler hooks can restart an old foreground launcher before
+    # its replacement menu opens. Disable only hooks tied to this directory.
+    foreach ($name in @('PreVNC-Start','PreVNC-Cleanup','PreVNC-Reclaim-6080')) {
+        $legacy = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+        if (!$legacy -or $legacy.State -eq 'Disabled' -or @($legacy.Actions).Count -ne 1) { continue }
+        $action = $legacy.Actions[0]
+        $owned = ($action.WorkingDirectory -and $action.WorkingDirectory.TrimEnd('\') -eq $prefix.TrimEnd('\')) -or
+            ($action.Arguments -match ($launcher + '(?=["\s]|$)'))
+        if (!$owned) { continue }
+        if ($legacy.State -in @('Running','Queued')) {
+            throw 'An old Remote Desktop scheduled action is still running. Stop the old bridge and retry.'
+        }
+        Disable-ScheduledTask -InputObject $legacy | Out-Null
     }
     # The logon worker imports native Python libraries even when idle. Stop
     # only this installation's task before pip can replace those DLLs.
@@ -223,9 +244,9 @@ function Prepare-DependencyUpdate {
         if (@($task.Actions | Where-Object { $_.WorkingDirectory -and [IO.Path]::GetFullPath($_.WorkingDirectory).TrimEnd('\') -eq $prefix.TrimEnd('\') }).Count -eq 0) {
             throw 'A different installation owns the console worker. It was not stopped.'
         }
-        Stop-ScheduledTask -TaskName 'PreVNC-ConsoleAgent'
+        if ($task.State -in @('Running','Queued')) { Stop-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' }
         $deadline = (Get-Date).AddSeconds(15)
-        while ((Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent').State -ne 'Ready') {
+        while ((Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent').State -in @('Running','Queued')) {
             if ((Get-Date) -gt $deadline) { throw 'The console worker has not stopped. Retry Update after it exits.' }
             Start-Sleep -Milliseconds 100
         }
@@ -235,12 +256,68 @@ function Prepare-DependencyUpdate {
     }
 }
 
+function Assert-PlainSetupPath([string]$Path) {
+    # Reject junctions/symlinks, including an innocent-looking child inside
+    # one. Do not let an elevated migration write outside the install folder.
+    $current = [IO.Path]::GetFullPath($Path)
+    while ($current) {
+        $entry = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if ($entry -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Linked installation paths are not supported. Extract to a normal local folder.'
+        }
+        $current = [IO.Path]::GetDirectoryName($current)
+    }
+}
+
+function Restore-CleanComponents($Transaction) {
+    # Keep both copies instead of deleting potentially useful prior program
+    # data. A restore is complete only after every recorded rename succeeds.
+    foreach ($name in $Transaction.Touched) {
+        $target = Join-Path $SetupRoot $name
+        $previous = Join-Path $Transaction.Backup $name
+        $failed = Join-Path $Transaction.Failed $name
+        if ([IO.Directory]::Exists($target)) {
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($failed)) | Out-Null
+            [IO.Directory]::Move($target,$failed)
+        }
+        if ([IO.Directory]::Exists($previous)) { [IO.Directory]::Move($previous,$target) }
+    }
+}
+
+function Move-OldComponents {
+    $names = @('.venv','vendor\tools','vendor\sunshine','vendor\moonlight-web','vendor\display-helper')
+    foreach ($name in $names) {
+        $path = Join-Path $SetupRoot $name
+        Assert-PlainSetupPath $path
+        if ([IO.File]::Exists($path)) { throw "Expected a program directory, found a file: $name" }
+    }
+    $bundle = Join-Path $SetupRoot ('logs\runtime\component-backup-' + [guid]::NewGuid().ToString('N'))
+    Assert-PlainSetupPath $bundle
+    $transaction = @{Backup=(Join-Path $bundle 'previous'); Failed=(Join-Path $bundle 'failed'); Touched=[Collections.Generic.List[string]]::new()}
+    try {
+        foreach ($name in $names) {
+            $path = Join-Path $SetupRoot $name
+            if ([IO.Directory]::Exists($path)) {
+                $previous = Join-Path $transaction.Backup $name
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($previous)) | Out-Null
+                [IO.Directory]::Move($path,$previous)
+            }
+            $transaction.Touched.Add($name)
+        }
+    }
+    catch {
+        Restore-CleanComponents $transaction
+        throw
+    }
+    return $transaction
+}
+
 function Invoke-RemoteDesktopSetupCore {
     Assert-SetupPlatform
     Assert-PackageIntegrity
     if ($CheckOnly) { Write-Host 'Package check passed. No installation or configuration changes made.'; return }
     if (!(Test-Administrator)) { throw 'Run setup.cmd and accept the Windows administrator prompt.' }
-    if ($PreserveExisting) {
+    if ($PreserveExisting -and !$MigrationPrepared) {
         Write-Host 'Existing installation detected. Upgrading components and keeping local preferences.'
         Prepare-DependencyUpdate
     }
@@ -259,6 +336,32 @@ function Invoke-RemoteDesktopSetupCore {
         $python = Find-SetupPython
         if (!$python) { throw 'Python 3.12 x64 was not found after installation. Restart Windows, then rerun setup.cmd.' }
     }
+    if ($PreserveExisting) {
+        # Never run the old project's possibly broken Python to rebuild it.
+        Invoke-SetupCommand $python @('-I','-c','import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path(sys.argv[2]))',$SetupImportRoot,$SetupRoot)
+        if (!$MigrationPrepared -and (Test-Path -LiteralPath (Join-Path $SetupRoot 'package-manifest.json'))) {
+            Invoke-SetupCommand $python @('-I',(Join-Path $SetupRoot 'scripts\migrate_install.py'),'--source',$SetupRoot,'--target',$SetupRoot)
+        }
+        Invoke-SetupCommand $python @('-I','-c','import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from pre_vnc.updater import save_install_state,install_state; p=Path(sys.argv[1]); save_install_state(p,dict(install_state(p),pending=True))',$SetupRoot)
+    }
+    $transaction = if ($PreserveExisting) { Move-OldComponents }
+    try { Install-RemoteDesktopComponents $python $lock }
+    catch {
+        if ($transaction) {
+            try {
+                # A late error (for example writing the receipt) can follow
+                # worker registration. Quiesce only this install before moving.
+                Prepare-DependencyUpdate
+                Restore-CleanComponents $transaction
+            }
+            catch { throw "Setup failed and could not completely restore the old components. Backups are in $($transaction.Backup). Rerun setup from a fresh ZIP." }
+            Write-Warning 'Previous components were restored. No tunnel was started. Rerun setup to finish the pending update.'
+        }
+        throw
+    }
+}
+
+function Install-RemoteDesktopComponents([string]$python, $lock) {
     $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
     if (!(Test-Path -LiteralPath $venv)) {
         Invoke-SetupCommand $python @('-m', 'venv', (Join-Path $SetupRoot '.venv'))
@@ -293,7 +396,7 @@ function Invoke-RemoteDesktopSetupCore {
             Write-Host 'PreVNC-only mode selected.'
         }
         else {
-            Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1') @() $updateOptions
+            Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1') @() ($updateOptions + @{DeferAgent=$true})
         }
     }
     finally {
@@ -304,6 +407,7 @@ function Invoke-RemoteDesktopSetupCore {
     Invoke-SetupCommand $venv @((Join-Path $SetupRoot 'launch.py'), '--check')
     Invoke-SetupCommand (Join-Path $tools 'cloudflared.exe') @('--version')
     if (!$PreserveExisting -or !$UpdateOnly) { Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') }
+    if (!$PreVncOnly) { Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_console_agent.ps1') @() $updateOptions }
     Invoke-SetupCommand $venv @('-m', 'pre_vnc.updater', '--record-install')
     Write-Host ''
     Write-Host 'Setup complete. In a NEW terminal or SSH connection, run remote from anywhere.'
@@ -323,14 +427,44 @@ function Test-ExistingInstallation {
 
 function Invoke-RemoteDesktopSetup {
     $PreserveExisting = $UpdateOnly -or (Test-ExistingInstallation)
-    if (!$PreserveExisting -or $CheckOnly) { Invoke-RemoteDesktopSetupCore; return }
+    if (!$PreserveExisting -or $CheckOnly) {
+        Push-Location -LiteralPath $SetupRoot
+        try { Invoke-RemoteDesktopSetupCore }
+        finally { Pop-Location }
+        return
+    }
     $runtime = Join-Path $SetupRoot 'logs\runtime'
+    Assert-PlainSetupPath $runtime
     New-Item -ItemType Directory -Path $runtime -Force | Out-Null
     try {
         $updateLock = [IO.File]::Open((Join-Path $runtime 'dependency-update.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     }
     catch [IO.IOException] { throw 'Another dependency update is already in progress. Wait for that installer to finish.' }
-    try { Invoke-RemoteDesktopSetupCore }
+    try {
+        $MigrationPrepared = $false
+        if ($MigrationSource) {
+            Assert-SetupPlatform
+            Prepare-DependencyUpdate
+            $python = Find-SetupPython
+            if (!$python) {
+                [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                $migrationLock = Get-Content -LiteralPath (Join-Path $MigrationSource 'config\setup.lock.json') -Raw | ConvertFrom-Json
+                # Download to the new installer folder, not the old program tree.
+                $installer = & { $SetupRoot = $MigrationSource; Get-VerifiedDownload $migrationLock.python }
+                Invoke-DependencyInstaller $installer '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1 Include_pip=1 Include_test=0 Include_doc=0 Shortcuts=0'
+                $python = Find-SetupPython
+                if (!$python) { throw 'Python 3.12 verification failed. Restart Windows if requested, then rerun setup.' }
+            }
+            Invoke-SetupCommand $python @('-I',(Join-Path $MigrationSource 'scripts\migrate_install.py'),'--source',$MigrationSource,'--target',$SetupRoot)
+            $MigrationPrepared = $true
+            Write-Host 'Previous installation found. Replacing obsolete program files and keeping its local settings.'
+        }
+        # Python -m resolves relative to cwd. Do not write the installation
+        # receipt or load the launcher modules from the newly extracted ZIP.
+        Push-Location -LiteralPath $SetupRoot
+        try { Invoke-RemoteDesktopSetupCore }
+        finally { Pop-Location }
+    }
     finally { $updateLock.Dispose() }
 }
 
@@ -350,28 +484,22 @@ if ($MyInvocation.InvocationName -ne '.') {
             $process = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
             exit $process.ExitCode
         }
-        if(!$CheckOnly -and !$UpdateOnly -and !(Test-ExistingInstallation)) {
+        $MigrationSource = $null
+        if (!$CheckOnly -and !$UpdateOnly) {
             $destination=if($InstallRoot){[IO.Path]::GetFullPath($InstallRoot)}else{Find-LegacyInstall}
             if($destination -and $destination.TrimEnd('\') -ne $SetupRoot.TrimEnd('\')) {
-                $source=$SetupRoot
+                if (!$InstallRoot -and (Test-ExistingInstallation)) {
+                    throw 'Two installation folders contain local settings. Use setup.cmd -InstallRoot with the folder you want to upgrade.'
+                }
                 Assert-PackageIntegrity
+                Assert-PlainSetupPath $destination
+                if ((Test-Path -LiteralPath (Join-Path $destination '.git')) -or
+                    !(Test-Path -LiteralPath (Join-Path $destination 'launch.py') -PathType Leaf) -or
+                    !(Test-Path -LiteralPath (Join-Path $destination 'config\private.txt') -PathType Leaf)) {
+                    throw 'The selected folder is not a previous non-Git Remote Desktop installation. Nothing replaced.'
+                }
+                $MigrationSource = $SetupRoot
                 $SetupRoot=$destination
-                try {
-                    Assert-SetupPlatform
-                    Prepare-DependencyUpdate
-                    $python=Find-SetupPython
-                    if(!$python){
-                        [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-                        $migrationLock=Get-Content -LiteralPath (Join-Path $source 'config\setup.lock.json') -Raw|ConvertFrom-Json
-                        $pythonInstaller=Get-VerifiedDownload $migrationLock.python
-                        Invoke-DependencyInstaller $pythonInstaller '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1 Include_pip=1 Include_test=0 Include_doc=0 Shortcuts=0'
-                        $python=Find-SetupPython
-                        if(!$python){throw 'Python 3.12 verification failed. Restart Windows if requested, then rerun setup.'}
-                    }
-                    Invoke-SetupCommand $python @((Join-Path $source 'scripts\migrate_install.py'),'--source',$source,'--target',$destination)
-                    $UpdateOnly=$true
-                    Write-Host 'Previous installation found. Replacing program files there and keeping its passwords and preferences.'
-                }catch{$SetupRoot=$source;throw}
             }
         }
         Invoke-RemoteDesktopSetup

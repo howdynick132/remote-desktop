@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Offline, [switch]$ProvisionOnly, [switch]$PreserveLocalState)
+param([switch]$Offline, [switch]$ProvisionOnly, [switch]$PreserveLocalState, [switch]$DeferAgent)
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path $PSScriptRoot -Parent
 $python=Join-Path $projectRoot '.venv\Scripts\python.exe'
@@ -13,7 +13,7 @@ if(!$ProvisionOnly) {
     if(!$? -or $LASTEXITCODE -ne 0){throw 'Controller driver setup did not complete.'}
 }
 $existingAgent=$null
-if(!$ProvisionOnly) {$existingAgent=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue}
+if(!$ProvisionOnly -and !$DeferAgent) {$existingAgent=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue}
 if($existingAgent) {
     Stop-ScheduledTask -TaskName 'PreVNC-ConsoleAgent'
     $agentDeadline=(Get-Date).AddSeconds(15)
@@ -47,12 +47,14 @@ if(!$PreserveLocalState -or !$hadRuntime) {
     & icacls.exe $runtime /inheritance:r /grant:r "${account}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
     if($LASTEXITCODE -ne 0) {throw 'Could not protect private runtime credentials.'}
 }
-& $python "$PSScriptRoot\prepare_streaming.py"
+$prepareArguments = @()
+if ($PreserveLocalState) { $prepareArguments += '--preserve-local-state' }
+& $python "$PSScriptRoot\prepare_streaming.py" @prepareArguments
 if($LASTEXITCODE -ne 0) {throw 'Runtime provisioning failed.'}
-if(!$ProvisionOnly) {
+if(!$ProvisionOnly -and !$DeferAgent) {
     if($PreserveLocalState -and $existingAgent) {Start-ScheduledTask -TaskName 'PreVNC-ConsoleAgent'}
     else {& "$PSScriptRoot\install_console_agent.ps1"}
 }
-else {Write-Output 'Provision-only mode: no console task was registered, stopped or started.'}
+else {Write-Output 'No console task was registered, stopped or started during streaming provisioning.'}
 Write-Output 'Gaming engine installed. The bridge launcher prepares the unlocked desktop and keeps it ready until stopped or the daily cutoff.'
 Write-Output 'Direct WebRTC may require the optional narrow UDP firewall rule. WSS video fallback is available without it.'

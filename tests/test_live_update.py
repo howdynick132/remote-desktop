@@ -157,7 +157,8 @@ async def test_real_supervisor_keeps_same_tunnel_process_across_push(tmp_path, m
     settings = fixture_root(tmp_path)
     source = tmp_path / 'FakeTunnel.cs'
     source.write_text('using System; using System.Threading; class FakeTunnel { static void Main() { '
-                      'Console.WriteLine("https://fixture.trycloudflare.com"); Console.Out.Flush(); '
+                      'Console.WriteLine("https://fixture.trycloudflare.com"); '
+                      'Console.WriteLine("Registered tunnel connection"); Console.Out.Flush(); '
                       'Thread.Sleep(Timeout.Infinite); } }')
     tunnel = tmp_path / 'FakeTunnel.exe'
     compiler = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'

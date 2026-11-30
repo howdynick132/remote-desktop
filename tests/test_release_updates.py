@@ -289,9 +289,34 @@ def test_legacy_migration_copies_initial_update_access_and_keeps_local_state(rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.read(item))
     old = (root / "config/private.txt").read_bytes()
+    stale = root / "pre_vnc/left_from_old_zip.py"
+    stale.write_bytes(b"stale launcher module")
+    (root / "package-manifest.json").write_text("{damaged previous inventory")
+    local_access = b'{"schema":1,"key":"' + base64.b64encode(b"d" * 32) + b'"}'
+    (root / releases.ACCESS).write_bytes(local_access)
+    preference_paths = ["config/private.txt", "config/streaming.json", "logs/runtime/pairing.bin"]
+    preferences = {name: (root / name).read_bytes() for name in preference_paths}
     assert migrate(source, root)["migrated"]
     assert (root / "config/private.txt").read_bytes() == old
+    assert (root / releases.ACCESS).read_bytes() == local_access
+    assert all((root / name).read_bytes() == content for name, content in preferences.items())
+    assert not stale.exists()
+    assert list((root / "logs/runtime").glob("package-backup-*/pre_vnc/left_from_old_zip.py"))
+    inventory = json.loads((root / "package-manifest.json").read_text())["files"]
+    assert all((root / item["path"]).stat().st_size == item["bytes"] for item in inventory)
+    assert releases.ACCESS not in {item["path"] for item in inventory}
     assert install_state(root)["pending"]
+
+    # Someone dragged the latest ZIP into the old folder: the current manifest
+    # is valid but is not an inventory of every obsolete file still present.
+    stale.write_bytes(b"stale module from a second mixed extraction")
+    assert migrate(root, root)["migrated"]
+    assert not stale.exists()
+    assert not migrate(root, root)["migrated"]
+    assert (root / releases.ACCESS).read_bytes() == local_access
+    (root / "project.json").write_text('{"version":"99.0.0"}')
+    with pytest.raises(RuntimeError, match="older"):
+        migrate(source, root)
 
 
 def test_downgrade_and_untrusted_feed_urls_are_refused(release):

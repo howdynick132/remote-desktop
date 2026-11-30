@@ -273,7 +273,8 @@ def spawn_detached(command: list[str], root: Path) -> subprocess.Popen:
 
 
 def wait_ready(root: Path, process, previous_instance=None, timeout=150) -> dict:
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     while time.monotonic() < deadline:
         status = control(root)
         if status and status["phase"] == "running":
@@ -281,7 +282,10 @@ def wait_ready(root: Path, process, previous_instance=None, timeout=150) -> dict
         saved = read_state(root)
         if saved.get("instance") != previous_instance and saved.get("phase") in {"failed", "stopped"}:
             raise RuntimeError(saved.get("error") or saved.get("reason") or "Bridge stopped during startup")
-        if not status and process is not None and process.poll() not in {None, 0}:
-            raise RuntimeError("Background startup failed; see logs/background.log and logs/launch.log")
+        if not status and process is not None and process.poll() is not None:
+            # Another launcher can hold the lock just before publishing its
+            # control address. Briefly allow that worker to announce itself.
+            if process.poll() != 0 or time.monotonic() >= started + 2:
+                raise RuntimeError("Bridge worker exited before it was ready. See logs/background.log and logs/launch.log.")
         time.sleep(0.2)
     raise RuntimeError("Still starting in background; run launch.py --status or check logs/background.log")

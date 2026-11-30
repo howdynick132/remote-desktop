@@ -77,6 +77,13 @@ Assert ((Get-VerifiedDownload $spec) -eq $testFile) 'verified cached downloads a
 $rejected = $false
 try { Get-VerifiedDownload $spec | Out-Null } catch { $rejected = $true }
 Assert $rejected 'tampered downloads are rejected'
+function Invoke-WebRequest { param([switch]$UseBasicParsing,[string]$Uri,[string]$OutFile)
+    [IO.File]::WriteAllText($OutFile, 'known-test-data')
+}
+$spec | Add-Member -NotePropertyName url -NotePropertyValue 'https://example.invalid/owned-fixture'
+Assert ((Get-VerifiedDownload $spec) -eq $testFile) 'repair replaces a corrupted cache with a checked download'
+Assert ((Get-FileHash -LiteralPath $testFile).Hash -eq $spec.sha256) 'repaired cache has the exact pinned digest'
+Remove-Item Function:\Invoke-WebRequest
 $python = Find-SetupPython
 Assert ([bool]$python) 'Python detection works under Windows PowerShell'
 Invoke-SetupCommand $python @('-c', 'import struct; assert struct.calcsize(''P'') == 8')
@@ -131,6 +138,9 @@ function Invoke-DependencyInstaller([string]$Path, [string]$Arguments) {
 function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @(), [hashtable]$NamedArguments = @{}) {
     $names = @($NamedArguments.Keys | ForEach-Object { '-' + $_ })
     $script:events.Add('command:' + [IO.Path]::GetFileName($File) + ':' + ((@($CommandArguments) + $names) -join ' '))
+    if ($CommandArguments -contains 'pre_vnc.updater') {
+        Assert ((Get-Location).Path -eq $SetupRoot) 'receipt command uses the installed target as working directory'
+    }
     if ([IO.Path]::GetFileName($File) -eq 'install_streaming.ps1' -and $script:simulateStreamingFailure) {
         [IO.File]::WriteAllText((Join-Path $SetupRoot 'config\streaming.json'), '{"enabled":true,"fps":1}')
         throw 'simulated streaming installer failure'
@@ -168,7 +178,7 @@ Invoke-RemoteDesktopSetup
 $eventsText = $script:events -join "`n"
 Assert ($script:events[0] -eq 'update-preflight') 'update preflights before pip or installers'
 Assert ($eventsText.Contains('-m pip install')) 'Update refreshes Python requirements'
-Assert ($eventsText.Contains('install_streaming.ps1:-PreserveLocalState')) 'Update preserves console task and runtime ownership'
+Assert ($eventsText.Contains('install_console_agent.ps1:-PreserveLocalState')) 'Update preserves console task and runtime ownership'
 Assert ($eventsText.Contains('-PreserveLocalState')) 'Update preserves private ACLs'
 Assert (!$eventsText.Contains('install_command.ps1')) 'Update does not rewrite another elevated account command alias'
 Assert ($script:events[$script:events.Count-1].Contains('--record-install')) 'verified receipt is the last operation'
@@ -213,7 +223,7 @@ $script:events.Clear()
 Invoke-RemoteDesktopSetup
 $eventsText = $script:events -join "`n"
 Assert ($script:events[0] -eq 'update-preflight') 'normal legacy setup checks quiescence before replacing components'
-Assert ($eventsText.Contains('install_streaming.ps1:-PreserveLocalState')) 'normal legacy setup preserves worker ownership'
+Assert ($eventsText.Contains('install_console_agent.ps1:-PreserveLocalState')) 'normal legacy setup preserves worker ownership'
 Assert ($eventsText.Contains('--begin-install')) 'normal legacy setup guards interrupted upgrades'
 Assert ($eventsText.Contains('install_command.ps1')) 'normal legacy setup adds the new remote command'
 Assert ([Convert]::ToBase64String($customStreaming) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($streamingPath))) 'normal legacy setup retains ALL custom preferences exactly'
@@ -240,11 +250,13 @@ $script:fakeTaskRoot = $sandbox
 $script:stoppedTasks = 0
 function Get-CimInstance { param($ClassName) return $script:fakeProcesses }
 function Get-ScheduledTask {
-    param($TaskName)
+    param($TaskName,$TaskPath)
+    if ($TaskName -ne 'PreVNC-ConsoleAgent') { return $null }
     if ($null -eq $script:fakeTaskRoot) { return $null }
-    return [pscustomobject]@{State='Ready'; Actions=@([pscustomobject]@{WorkingDirectory=$script:fakeTaskRoot})}
+    return [pscustomobject]@{State=$script:fakeTaskState; Actions=@([pscustomobject]@{WorkingDirectory=$script:fakeTaskRoot})}
 }
-function Stop-ScheduledTask { param($TaskName) $script:stoppedTasks++ }
+function Stop-ScheduledTask { param($TaskName) $script:stoppedTasks++; $script:fakeTaskState='Ready' }
+$script:fakeTaskState='Running'
 & $prepareDependencyUpdate
 Assert ($script:stoppedTasks -eq 1) 'preflight stops only the owned idle console task'
 $script:fakeTaskRoot = Join-Path $sandbox 'different-installation'
@@ -265,7 +277,31 @@ $script:fakeProcesses = @([pscustomobject]@{Name='DisplayGuardV3.exe'; Executabl
 $rejected = $false
 try { & $prepareDependencyUpdate } catch { $rejected = $true }
 Assert $rejected 'preflight refuses active native display recovery'
+$script:fakeProcesses = @([pscustomobject]@{Name='python.exe'; ExecutablePath='C:\Python312\python.exe'; CommandLine=('python.exe "{0}"' -f (Join-Path $sandbox 'launch.py'))})
+$rejected = $false
+try { & $prepareDependencyUpdate } catch { $rejected = $true }
+Assert $rejected 'preflight detects a legacy foreground launcher using system Python'
+$script:fakeProcesses = @()
+$script:fakeTaskRoot = $sandbox
+$script:fakeTaskState = 'Disabled'
+& $prepareDependencyUpdate
+Assert ($script:stoppedTasks -eq 1) 'disabled task remains disabled and does not cause an infinite wait'
 Write-Host 'PASS: owned-worker quiescence and live-process/foreign-task refusal (Windows inventories mocked).'
+
+# Exercise real directory moves inside the disposable fixture, including a
+# failed rebuild. Nothing outside the fixture should move.
+$oldMarker=Join-Path $sandbox '.venv\stale-runtime.txt'
+[IO.File]::WriteAllText($oldMarker,'legacy-only')
+$transaction=Move-OldComponents
+Assert (!(Test-Path -LiteralPath $oldMarker)) 'stale runtime is out of the live install before rebuilding'
+Assert ((Get-Content -LiteralPath (Join-Path $transaction.Backup '.venv\stale-runtime.txt') -Raw) -eq 'legacy-only') 'old runtime is recoverable'
+New-Item -ItemType Directory -Path (Join-Path $sandbox '.venv') | Out-Null
+[IO.File]::WriteAllText((Join-Path $sandbox '.venv\failed-output.txt'),'new incomplete output')
+Restore-CleanComponents $transaction
+Assert ((Get-Content -LiteralPath $oldMarker -Raw) -eq 'legacy-only') 'rollback restores old runtime'
+Assert (Test-Path -LiteralPath (Join-Path $transaction.Failed '.venv\failed-output.txt')) 'failed output is out of the restored runtime'
+Assert ((Get-Acl -LiteralPath $secretPath).Sddl -eq $privateAcl) 'component rollback does not touch private configuration'
+Write-Host 'PASS: actual clean component replacement and rollback directory moves.'
 Write-Host 'All setup tests passed; no host services or scheduled tasks were changed.'
 # The failure-propagation test intentionally invokes native exit 7. Do not let
 # that stale native exit status make a successful PowerShell CI step fail.

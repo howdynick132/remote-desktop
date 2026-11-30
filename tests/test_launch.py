@@ -1,5 +1,6 @@
 from pathlib import Path
 import asyncio
+import sys
 
 import pytest
 
@@ -443,3 +444,82 @@ async def test_tunnel_forced_kill_and_gateway_cleanup_on_cancel(monkeypatch, tmp
     with pytest.raises(asyncio.CancelledError):
         await run(_settings(tmp_path))
     assert calls == ["terminate", "kill", "cleanup"]
+
+
+@pytest.mark.parametrize("advertised", [False, True])
+async def test_real_zero_exit_before_tunnel_registration_is_not_success(advertised):
+    import launch
+    command = 'print("https://fixture.trycloudflare.com")' if advertised else 'print("Usage: cloudflared")'
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", command, stdout=asyncio.subprocess.PIPE,
+    )
+    with pytest.raises(launch.ConfigurationError, match=(
+        "before registering a connection" if advertised else "before providing a URL"
+    )):
+        await launch._stream_tunnel(process)
+    assert process.returncode == 0
+
+
+async def test_tunnel_start_requires_registration_and_url():
+    import launch
+    stdout = asyncio.StreamReader()
+    process = SimpleNamespace(stdout=stdout)
+    activity = asyncio.create_task(launch._stream_tunnel(process))
+    stdout.feed_data(b" | https://fixture.trycloudflare.com |\n")
+    await asyncio.sleep(0)
+    assert not activity.done()
+    stdout.feed_data(b"INFO Registered tunnel connection connIndex=0\n")
+    assert await asyncio.wait_for(activity, 1) == "https://fixture.trycloudflare.com"
+
+
+async def test_start_recovers_from_one_early_zero_exit(monkeypatch, tmp_path, capsys):
+    import launch
+    from aiohttp import web
+
+    app = web.Application()
+    app[STREAMING_KEY] = SimpleNamespace(enabled=False)
+    spawn = asyncio.create_subprocess_exec
+    processes = []
+    configs = []
+    ready = asyncio.Event()
+
+    class Runtime:
+        update_task = None
+
+        def ready(self, url):
+            assert url == "https://fixture.trycloudflare.com"
+            ready.set()
+
+        def publish(self, **kwargs):
+            assert kwargs["tunnel_pid"] == processes[-1].pid
+
+    async def fake_tunnel(*args, **kwargs):
+        assert args[1] == "tunnel"
+        configs.append(Path(args[args.index("--config") + 1]))
+        assert configs[-1].read_text().strip() == "{}"
+        assert "TUNNEL_TOKEN" not in kwargs["env"]
+        code = ("print('Usage: fake-tunnel')" if not processes else
+                "import time; print('https://fixture.trycloudflare.com'); "
+                "print('Registered tunnel connection'); time.sleep(60)")
+        process = await spawn(sys.executable, "-u", "-c", code,
+                             stdout=kwargs["stdout"], stderr=kwargs["stderr"])
+        processes.append(process)
+        return process
+
+    monkeypatch.setenv("TUNNEL_TOKEN", "disposable-not-a-real-token")
+    monkeypatch.setattr(launch, "find_cloudflared", lambda _: "owned-tunnel")
+    monkeypatch.setattr(launch, "create_app", lambda *args: app)
+    monkeypatch.setattr(launch.asyncio, "create_subprocess_exec", fake_tunnel)
+    settings = Settings(tmp_path, "owned-fixture", "ownedvnc", port=0)
+    # A custom controller selects the isolated gateway fixture, not the native
+    # supervisor. Runtime still proves readiness was published only once.
+    task = asyncio.create_task(run(settings, runtime=Runtime(), controller=object()))
+    try:
+        await asyncio.wait_for(ready.wait(), 8)
+        assert len(processes) == 2 and processes[0].returncode == 0
+        assert capsys.readouterr().out.count("https://fixture.trycloudflare.com") == 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert all(process.returncode is not None for process in processes)
+    assert len(set(configs)) == 1 and not configs[0].exists()
