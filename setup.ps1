@@ -466,6 +466,13 @@ function Stop-UserUpdateAgentIfNeeded {
 }
 
 function Invoke-RemoteDesktopUserUpdate {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        # PowerShell 7 or a remote-shell wrapper can pass its module search path
+        # to Windows PowerShell. Use built-in 5.1 modules, not those inherited
+        # from a different edition. Load the file-hash command before use.
+        $env:PSModulePath = Join-Path $PSHOME 'Modules'
+        Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -Force
+    }
     Assert-SetupPlatform
     Assert-PackageIntegrity
     $runtime = Join-Path $SetupRoot 'logs\runtime'
