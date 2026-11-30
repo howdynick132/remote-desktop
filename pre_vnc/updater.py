@@ -144,7 +144,7 @@ def check_updates(root):
         if Path(top).resolve() != root.resolve():
             raise RuntimeError('This folder is not the repository root.')
     except RuntimeError as exc:
-        raise RuntimeError('Automatic updates require a Git clone. Clone the private repository shown in README.md, then run setup.cmd in that folder.') from exc
+        raise RuntimeError('Automatic source updates require a Git clone. Clone the repository shown in README.md, then run setup.cmd in that folder.') from exc
     remote = git(root, 'remote', 'get-url', 'origin')
     expected = config['repository']
     ssh = 'git@github.com:' + expected.removeprefix('https://github.com/')

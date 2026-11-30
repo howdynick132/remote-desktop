@@ -1,6 +1,6 @@
 # Remote Desktop
 
-Private Windows 11 x64 remote desktop software: password-protected browser
+Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
@@ -176,7 +176,8 @@ required or installed. The separate Mac host implementation is unchanged.
 
 ## Privacy
 
-The source repository remains private and owner-only. The separate public
+The Windows source repository is public and can be cloned over HTTPS without
+GitHub sign-in, including from a Windows SSH session. The separate public
 `remote-desktop-updates` repository contains only encrypted update payloads and
 signed metadata, never a plaintext installer, source tree, update-access key,
 publisher signing secret or GitHub token. Possession of the original ZIP/key is
@@ -201,9 +202,9 @@ and out of Git. It contains the signing secret and distribution access key.
 `scripts/prepare_release.py` builds the original installer, encrypted update and
 signed metadata under `dist/release`. Commit and push verified source; after CI
 passes, use `scripts/publish_release.py` (first run: `--create-feed`). It uploads
-the original ZIP only to the private source release and only `.enc`/signed
-metadata to the public feed. Never upload the plaintext `RemoteDesktop-update.zip`
-to the public feed. Publishing a stable release, not each experimental commit,
+only the `.enc` package and signed metadata to the public feed. The original
+keyed ZIP is kept locally for private distribution; never publish it or the
+plaintext `RemoteDesktop-update.zip`. Publishing a stable release, not each experimental commit,
 makes an update available to friends.
 
 ```powershell

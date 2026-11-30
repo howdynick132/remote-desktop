@@ -1,4 +1,4 @@
-"""Owner publisher: private original installer, public encrypted updates only."""
+"""Publish signed, encrypted updates only. Original installers stay offline."""
 
 from __future__ import annotations
 import argparse
@@ -105,8 +105,7 @@ def publish(directory, *, create_feed=False):
     if api("/user")["login"] != "howdynick132":
         raise RuntimeError("Unexpected publishing account.")
     source = "howdynick132/remote-desktop"
-    if not api("/repos/" + source)["private"]:
-        raise RuntimeError("Source repository must remain private.")
+    source_private = api("/repos/" + source)["private"]
     try:
         feed = api("/repos/" + FEED)
     except urllib.error.HTTPError as error:
@@ -145,72 +144,56 @@ def publish(directory, *, create_feed=False):
         "Use the prepared installer, not GitHub Source code ZIP. Keep the original installer private. "
         "Possession of its update key grants future update access; this is not identity-based licensing."
     )
-    urls = {}
-    for repo, assets in (
-        (FEED, ["RemoteDesktop-Windows11.enc", "update.json"]),
-        (
-            source,
-            [
-                "RemoteDesktop-Windows11.zip",
-                "RemoteDesktop-Windows11.audit.json",
-                "release-report.json",
-            ],
-        ),
-    ):
-        try:
-            release = api(f"/repos/{repo}/releases/tags/{tag}")
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            release = api(
-                f"/repos/{repo}/releases",
-                {
-                    "tag_name": tag,
-                    "target_commitish": commit if repo == source else feed["default_branch"],
-                    "name": "Remote Desktop " + version,
-                    "body": notes,
-                    "draft": True,
-                    "prerelease": False,
-                },
-            )
-        # Never attach an installer, key, source ZIP or publisher data publicly.
-        if repo == FEED and set(assets) != {"RemoteDesktop-Windows11.enc", "update.json"}:
-            raise RuntimeError("Invalid public asset allowlist.")
-        existing = {
-            item["name"]: item for item in api(f"/repos/{repo}/releases/{release['id']}/assets")
-        }
-        if repo == FEED and not set(existing) <= set(assets):
-            raise RuntimeError("Unexpected public-feed asset; refusing publication.")
-        for name in assets:
-            if name in existing:
-                uploaded = existing[name]
-            else:
-                if not release["draft"]:
-                    raise RuntimeError("Stable release is incomplete; not modifying it.")
-                url = release["upload_url"].split("{", 1)[0] + "?name=" + urllib.parse.quote(name)
-                uploaded = api(url, binary=(directory / name).read_bytes())
-            if uploaded["size"] != (directory / name).stat().st_size:
-                raise RuntimeError("Upload size mismatch.")
-            expected = hashlib.sha256((directory / name).read_bytes()).hexdigest()
-            if uploaded.get("digest") and uploaded["digest"] != "sha256:" + expected:
-                raise RuntimeError("GitHub asset digest mismatch.")
-            if hashlib.sha256(api(uploaded["url"], download=True)).hexdigest() != expected:
-                raise RuntimeError("Uploaded asset download verification failed.")
-        stable = (
-            api(
-                f"/repos/{repo}/releases/{release['id']}",
-                {"draft": False, "make_latest": "true"},
-                method="PATCH",
-            )
-            if release["draft"]
-            else release
+    # The original ZIP contains the shared update-access key. Publishing must
+    # never write an installer to GitHub, regardless of repository visibility.
+    base = f"/repos/{FEED}/releases"
+    assets = ("RemoteDesktop-Windows11.enc", "update.json")
+    try:
+        release = api(f"{base}/tags/{tag}")
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        release = api(
+            base,
+            {
+                "tag_name": tag,
+                "target_commitish": feed["default_branch"],
+                "name": "Remote Desktop " + version,
+                "body": notes,
+                "draft": True,
+                "prerelease": False,
+            },
         )
-        urls["updates" if repo == FEED else "private_installer"] = stable["html_url"]
+    existing = {item["name"]: item for item in api(f"{base}/{release['id']}/assets")}
+    if not set(existing) <= set(assets):
+        raise RuntimeError("Unexpected public-feed asset; refusing publication.")
+    for name in assets:
+        data = (directory / name).read_bytes()
+        if name in existing:
+            uploaded = existing[name]
+        else:
+            if not release["draft"]:
+                raise RuntimeError("Stable release is incomplete; not modifying it.")
+            url = release["upload_url"].split("{", 1)[0] + "?name=" + urllib.parse.quote(name)
+            uploaded = api(url, binary=data)
+        if uploaded["size"] != len(data):
+            raise RuntimeError("Upload size mismatch.")
+        expected = hashlib.sha256(data).hexdigest()
+        if uploaded.get("digest") and uploaded["digest"] != "sha256:" + expected:
+            raise RuntimeError("GitHub asset digest mismatch.")
+        if hashlib.sha256(api(uploaded["url"], download=True)).hexdigest() != expected:
+            raise RuntimeError("Uploaded asset download verification failed.")
+    stable = (
+        api(f"{base}/{release['id']}", {"draft": False, "make_latest": "true"}, method="PATCH")
+        if release["draft"]
+        else release
+    )
     return {
         "published": version,
-        "source_private": True,
+        "source_private": source_private,
+        "source_commit": commit,
         "public_assets_encrypted_only": True,
-        "urls": urls,
+        "urls": {"updates": stable["html_url"]},
     }
 
 

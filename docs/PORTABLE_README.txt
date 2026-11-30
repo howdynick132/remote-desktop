@@ -85,7 +85,7 @@ existing URL. Program-file replacement has local rollback copies; an interrupted
 replacement is recovered before application imports on the next launch. Very old
 installs need the new original ZIP/setup once to gain this Update feature.
 
-The source repo stays private. A separate public feed hosts encrypted updates
+The Windows source repo is public. A separate public feed hosts encrypted updates
 and signed metadata only, not readable source or access keys. Anyone who copies
 the original ZIP/key can decrypt future updates; this is possession-based access,
 not identity-based licensing. Keep the ZIP and config\update-access.json private.
