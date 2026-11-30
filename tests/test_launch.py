@@ -319,7 +319,7 @@ def test_runtime_forwarding_waits_for_child_cleanup(monkeypatch, capsys) -> None
             return result
 
     monkeypatch.setattr("launch.sys.argv", ["launch.py", "--check"])
-    monkeypatch.setattr("launch.subprocess.Popen", lambda command: commands.append(command) or Child())
+    monkeypatch.setattr("launch.subprocess.Popen", lambda command, **kwargs: commands.append(command) or Child())
     assert forward_to_project_python() == 0
     assert commands[0][-1] == "--check"
     assert "Starting with project Python" in capsys.readouterr().out

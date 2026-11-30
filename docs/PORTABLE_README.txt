@@ -77,8 +77,9 @@ for holders of that key and authenticated with a separate pinned signing key.
 Unknown signatures, damaged downloads, unsafe paths and downgrades are rejected.
 Passwords and preferences are preserved. Updates that change native
 dependencies require stopping the bridge; Update installs/verifies those
-automatically without a manual setup rerun. The menu closes to release Windows
-library locks; accept UAC if prompted and reopen remote after installation.
+automatically in the same terminal, including SSH. There is no new window,
+administrator prompt or manual setup rerun. Initial Windows service/driver
+installation is separate; routine updates use the existing installation.
 Interrupted installs retry when remote opens again. Local streaming preferences,
 passwords and pairing data are preserved. Live code-only updates can retain the
 existing URL. Program-file replacement has local rollback copies; an interrupted

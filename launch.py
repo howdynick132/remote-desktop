@@ -19,6 +19,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
+LAUNCH_CHILD = "PREVNC_LAUNCH_CHILD"
 
 
 def forward_to_project_python() -> int:
@@ -29,18 +30,39 @@ def forward_to_project_python() -> int:
     Both CLI processes share the console; the actual worker is independently
     detached and breaks away from this terminal's process job.
     """
-    print("[boot] Starting with project Python...", flush=True)
-    child = subprocess.Popen([str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), *sys.argv[1:]])
-    while True:
-        try:
-            return child.wait()
-        except KeyboardInterrupt:
-            # Let the child finish a status/stop request or startup handoff.
-            continue
+    if Path(sys.executable).resolve() != VENV_PYTHON.resolve():
+        print("[boot] Starting with project Python...", flush=True)
+
+    def run_cli():
+        child = subprocess.Popen(
+            [str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), *sys.argv[1:]],
+            env={**os.environ, LAUNCH_CHILD: "1"},
+        )
+        while True:
+            try:
+                return child.wait()
+            except KeyboardInterrupt:
+                # Let the child finish cleanup or its update handoff.
+                continue
+
+    result = run_cli()
+    # The child may have replaced updater.py with the newly verified release.
+    from pre_vnc.updater import DEPENDENCY_HANDOFF_EXIT, finish_pending_dependency_install
+    if result != DEPENDENCY_HANDOFF_EXIT:
+        return result
+    try:
+        print("Finishing the update in this terminal. No administrator prompt is needed.", flush=True)
+        finish_pending_dependency_install(PROJECT_ROOT)
+    except (RuntimeError, OSError) as exc:
+        print(f"Update failed: {exc}", file=sys.stderr, flush=True)
+        return 1
+    return run_cli() if not sys.argv[1:] else 0
 
 
 if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
-        and Path(sys.executable).resolve() != VENV_PYTHON.resolve()):
+        and os.environ.get(LAUNCH_CHILD) != "1"
+        and (sys.argv[1:] in ([], ["--upgrade"])
+             or Path(sys.executable).resolve() != VENV_PYTHON.resolve())):
     raise SystemExit(forward_to_project_python())
 
 if __name__ == '__main__':
@@ -58,16 +80,15 @@ def resume_pending_dependency_install(root):
     from pre_vnc.updater import DependencyUpdateStarted, install_dependencies, install_state
     if not install_state(root).get('pending'):
         return False
-    try:
+    with contextlib.suppress(DependencyUpdateStarted):
         install_dependencies(root)
-    except DependencyUpdateStarted:
-        print('Finishing the pending dependency update. Approve Windows administrator access if prompted, then reopen remote when installation finishes.', flush=True)
     return True
 
 
 if __name__ == '__main__' and sys.argv[1:] in ([], ['--upgrade']):
     if resume_pending_dependency_install(PROJECT_ROOT):
-        raise SystemExit(0)
+        from pre_vnc.updater import DEPENDENCY_HANDOFF_EXIT
+        raise SystemExit(DEPENDENCY_HANDOFF_EXIT)
 
 # A bad candidate gateway must not prevent contacting the already-running
 # supervisor. Keep the push CLI independent of reloadable application imports.
@@ -87,7 +108,9 @@ from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
 from pre_vnc.terminal import run_menu  # noqa: E402
-from pre_vnc.updater import DependencyUpdateStarted, require_dependencies_ready  # noqa: E402
+from pre_vnc.updater import (  # noqa: E402
+    DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
+)
 
 URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
 TUNNEL_START_TIMEOUT = 40
@@ -689,7 +712,7 @@ def main() -> None:
                      lambda: start_background(root, args.skip_ultravnc_preflight),
                      lambda: stop_background(root), update=lambda: repository_update(root))
     except DependencyUpdateStarted:
-        print('Dependency updater started. This menu is closing to release installed libraries. Approve Windows administrator access if prompted. Reopen remote after it finishes; no manual setup command is needed.', flush=True)
+        raise SystemExit(DEPENDENCY_HANDOFF_EXIT) from None
     except KeyboardInterrupt:
         print("\nTerminal interrupted. Use launch.py --status to check the background bridge, or --stop to stop it.", flush=True)
     except (ConfigurationError, RuntimeError, OSError) as exc:

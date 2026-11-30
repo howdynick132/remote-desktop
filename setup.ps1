@@ -284,9 +284,11 @@ function Restore-CleanComponents($Transaction) {
     }
 }
 
-function Move-OldComponents {
-    $names = @('.venv','vendor\tools','vendor\sunshine','vendor\moonlight-web','vendor\display-helper')
+function Move-OldComponents([string[]]$Names = @('.venv','vendor\tools','vendor\sunshine','vendor\moonlight-web','vendor\display-helper')) {
     foreach ($name in $names) {
+        if ($name -notin @('.venv','vendor\tools','vendor\sunshine','vendor\moonlight-web','vendor\display-helper')) {
+            throw 'Unrecognized program directory; no components were moved.'
+        }
         $path = Join-Path $SetupRoot $name
         Assert-PlainSetupPath $path
         if ([IO.File]::Exists($path)) { throw "Expected a program directory, found a file: $name" }
@@ -425,6 +427,122 @@ function Test-ExistingInstallation {
     return $false
 }
 
+function Test-UserPythonPins([string]$Python) {
+    $listing = & $Python -m pip list --format=json --disable-pip-version-check
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $packages = @{}
+    foreach ($item in ($listing -join "`n" | ConvertFrom-Json)) {
+        $packages[($item.name -replace '[-_.]+','-')] = $item.version
+    }
+    foreach ($line in (Get-Content -LiteralPath (Join-Path $SetupRoot 'requirements.txt'))) {
+        if ($line -match '^\s*(?:#|$)') { continue }
+        if ($line -notmatch '^\s*([A-Za-z0-9_.-]+)==([^;\s]+)\s*$') { return $false }
+        if ($packages[($Matches[1] -replace '[-_.]+','-')] -ne $Matches[2]) { return $false }
+    }
+    & $Python -m pip check --disable-pip-version-check | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
+function Stop-UserUpdateAgentIfNeeded {
+    # Only the previously installed same-user worker can be stopped. Never
+    # register/reconfigure a task, change its permissions, or elevate.
+    $task = Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue
+    if (!$task -or $task.State -notin @('Running','Queued')) { return }
+    $actions = @($task.Actions)
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $expected = Join-Path $SetupRoot '.venv\Scripts\pythonw.exe'
+    if ($actions.Count -ne 1 -or !$actions[0].Execute -or $actions[0].Execute.Trim('"') -ne $expected -or
+        $actions[0].Arguments -ne '-m pre_vnc.console_agent' -or
+        $task.Principal.UserId -notin @($identity.Name, $identity.User.Value, ($identity.Name -split '\\')[-1])) {
+        return  # A different installation does not use this private venv.
+    }
+    Stop-ScheduledTask -InputObject $task
+    $deadline = (Get-Date).AddSeconds(12)
+    while ((Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\').State -in @('Running','Queued')) {
+        if ((Get-Date) -ge $deadline) { throw 'The idle console worker did not exit. Retry after it closes.' }
+        Start-Sleep -Milliseconds 150
+    }
+    # The existing launcher starts the existing task on the next Start.
+}
+
+function Invoke-RemoteDesktopUserUpdate {
+    Assert-SetupPlatform
+    Assert-PackageIntegrity
+    $runtime = Join-Path $SetupRoot 'logs\runtime'
+    foreach ($name in @('config', 'config\private.txt', 'config\update-state.json','config\streaming.json','config\turn.private.json',
+                         'logs\runtime', 'logs\runtime\dependency-update.lock', '.venv', '.venv\Scripts\python.exe',
+                         'vendor\installers','vendor\downloads','vendor\noVNC','vendor\tools\cloudflared.exe',
+                         'vendor\sunshine','vendor\moonlight-web','vendor\display-helper')) {
+        Assert-PlainSetupPath (Join-Path $SetupRoot $name)
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf)) {
+        throw 'Initial setup has not been run. Routine updates cannot install Windows services or drivers.'
+    }
+    [IO.Directory]::CreateDirectory($runtime) | Out-Null
+    try {
+        $lockFile = [IO.File]::Open((Join-Path $runtime 'dependency-update.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    }
+    catch [IO.IOException] { throw 'Another dependency update is running. Wait for it to finish.' }
+    Push-Location -LiteralPath $SetupRoot
+    try {
+        $python = Join-Path $SetupRoot '.venv\Scripts\python.exe'
+        if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+            $basePython = Find-SetupPython
+            if (!$basePython) { throw 'Python 3.12 x64 is missing. Routine updates do not install system software.' }
+            Invoke-SetupCommand $basePython @('-m','venv',(Join-Path $SetupRoot '.venv'))
+        }
+        Invoke-SetupCommand $python @('-c','from pathlib import Path; from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path.cwd())')
+        $prefix = $SetupRoot.TrimEnd('\') + '\'
+        $ownedProcess = @(Get-CimInstance Win32_Process | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
+            ($_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe') -or
+             $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)')
+        })
+        if ($ownedProcess) { throw 'Stop the bridge and wait for display restoration before updating.' }
+
+        Write-Host 'Checking application dependencies (no administrator access required)...'
+        Invoke-SetupCommand $python @('-m','pre_vnc.updater','--begin-install')
+        if (!(Test-UserPythonPins $python)) {
+            Stop-UserUpdateAgentIfNeeded
+            Invoke-SetupCommand $python @('-m','pip','install','--no-input','--disable-pip-version-check','-r',(Join-Path $SetupRoot 'requirements.txt'))
+        }
+        Invoke-SetupCommand $python @('-m','pip','check','--disable-pip-version-check')
+        Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_novnc.ps1')
+        $pins = (Get-Content -LiteralPath (Join-Path $SetupRoot 'config\setup.lock.json') -Raw | ConvertFrom-Json)
+        $tunnel = Join-Path $SetupRoot 'vendor\tools\cloudflared.exe'
+        if (!(Test-Path -LiteralPath $tunnel -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $tunnel -Algorithm SHA256).Hash -ne $pins.cloudflared.sha256) {
+            $verified = Get-VerifiedDownload $pins.cloudflared
+            New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($tunnel)) -Force | Out-Null
+            Copy-Item -LiteralPath $verified -Destination $tunnel -Force
+        }
+        Invoke-SetupCommand $tunnel @('--version')
+        $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
+        if ((Test-Path -LiteralPath $streamingPath -PathType Leaf) -and
+            (Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled) {
+            & $python -c 'import sys; from pathlib import Path; from pre_vnc import updater; digest=getattr(updater, ''streaming_dependency_digest'', lambda root: False); p=Path.cwd(); sys.exit(0 if updater.install_state(p).get(''streaming_digest'') == digest(p) else 1)'
+            $current = $LASTEXITCODE -eq 0
+            $required = @('vendor\sunshine\Sunshine\sunshine.exe','vendor\moonlight-web\package\web-server.exe',
+                          'vendor\moonlight-web\package\streamer.exe','vendor\display-helper\DisplayGuardV4.exe')
+            if (!$current -or ($required | Where-Object { !(Test-Path -LiteralPath (Join-Path $SetupRoot $_) -PathType Leaf) })) {
+                $savedStreaming = [IO.File]::ReadAllBytes($streamingPath)
+                $transaction = Move-OldComponents @('vendor\sunshine','vendor\moonlight-web','vendor\display-helper')
+                try {
+                    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1') @() @{ProvisionOnly=$true;PreserveLocalState=$true}
+                }
+                catch { Restore-CleanComponents $transaction; throw }
+                finally { [IO.File]::WriteAllBytes($streamingPath,$savedStreaming) }
+            }
+        }
+        Invoke-SetupCommand $python @('-c','import aiohttp; from Crypto.Cipher import DES')
+        Invoke-SetupCommand $python @('-m','pre_vnc.updater','--record-install')
+    }
+    finally {
+        Pop-Location
+        $lockFile.Dispose()
+    }
+}
+
 function Invoke-RemoteDesktopSetup {
     $PreserveExisting = $UpdateOnly -or (Test-ExistingInstallation)
     if (!$PreserveExisting -or $CheckOnly) {
@@ -474,6 +592,13 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($WaitForPid -gt 0) {
             $parent = Get-Process -Id $WaitForPid -ErrorAction SilentlyContinue
             if ($parent -and !$parent.WaitForExit(30000)) { throw 'The menu has not exited. Close it, then retry Update.' }
+        }
+        # Also accept the legacy handoff from v0.5.5 and earlier. Those callers
+        # used a separate console, but this branch never invokes RunAs or UAC.
+        if ($UpdateOnly -and !$CheckOnly) {
+            Invoke-RemoteDesktopUserUpdate
+            Write-Host 'Update complete. Preferences were kept.'
+            exit 0
         }
         if (!$CheckOnly -and !(Test-Administrator)) {
             $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -ElevatedChild' -f $PSCommandPath

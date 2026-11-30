@@ -27,9 +27,19 @@ foreach($entry in @(
     @{Spec=$manifest.moonlight_web; Archive=('moonlight-web-' + $manifest.moonlight_web.sha256 + '.zip'); Destination='vendor\moonlight-web'}
 )) {
     $archive=Join-Path $downloads $entry.Archive
-    if(!(Test-Path -LiteralPath $archive)) {
-        if($Offline) {throw "Offline archive missing: $archive"}
-        Invoke-WebRequest -Uri $entry.Spec.url -OutFile $archive
+    if (!(Test-Path -LiteralPath $archive -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $entry.Spec.sha256) {
+        if ($Offline) { throw 'The pinned offline archive is missing or damaged.' }
+        $partial = "$archive.$([guid]::NewGuid().ToString('N')).partial"
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $entry.Spec.url -OutFile $partial
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $entry.Spec.sha256) {
+                throw 'Streaming archive checksum failed. Nothing from this download was executed.'
+            }
+            if ([IO.File]::Exists($archive)) { [IO.File]::Replace($partial,$archive,[NullString]::Value) }
+            else { [IO.File]::Move($partial,$archive) }
+        }
+        finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
     }
     if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $entry.Spec.sha256) {
         throw "Release digest mismatch: $archive. Nothing from this archive will be run."

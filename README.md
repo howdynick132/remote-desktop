@@ -97,17 +97,18 @@ update access and logs are not overwritten. Interrupted file replacement is
 recovered before application imports on the next launch. Corrupt, unsigned,
 wrong-key, downgrade and unsafe-path packages are rejected.
 
-Developer Git checkouts still fast-forward `main` through their own Git
-authentication and refuse dirty worktrees, unexpected remotes and local commits.
+Developer Git checkouts fast-forward `main` over public HTTPS and refuse dirty
+worktrees, unexpected remotes and local commits.
 
 Code-only updates can apply to a running bridge at its unchanged URL. Updates
 changing dependencies/native components ask you to stop first. Update then
-automatically installs and verifies the required packages and pinned components;
-there is no need to rerun setup manually. The menu closes first to release
-Windows library locks, and an installer opens (accept UAC if prompted). Reopen
-`remote` when it finishes. Passwords, streaming preferences, pairing data and
-existing worker permissions are preserved. If installation is interrupted or
-approval is cancelled, opening `remote` again retries the pending installation
+automatically verifies and refreshes the app's private packages and pinned
+components in the same terminal, including SSH. There is no extra window,
+UAC prompt, or manual setup step. The menu releases its libraries and reopens
+after the update completes. Initial setup is separate and may need admin
+access for Windows services or drivers; routine updates never install them.
+Passwords, streaming preferences, pairing data and existing worker permissions
+are preserved. If interrupted, opening `remote` again retries the pending installation
 instead of starting a partially updated bridge. The first Update on an older
 installation also refreshes dependencies once to establish its verified state.
 

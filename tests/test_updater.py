@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -142,16 +141,31 @@ def test_installer_cannot_claim_success_without_verified_receipt(repository):
     assert install_state(client)['pending']
 
 
-def test_dependency_handoff_closes_cli_before_install(monkeypatch, tmp_path):
-    calls = []
-    monkeypatch.setattr('pre_vnc.updater.subprocess.Popen', lambda *args, **kwargs:calls.append((args, kwargs)))
+def test_dependency_handoff_child_never_opens_an_installer(monkeypatch, tmp_path):
+    def forbidden(*args, **kwargs):
+        pytest.fail('The CLI child tried to open a process for the updater')
+    monkeypatch.setattr('pre_vnc.updater.subprocess.Popen', forbidden)
+    monkeypatch.setattr('pre_vnc.updater.subprocess.run', forbidden)
     with pytest.raises(DependencyUpdateStarted):
         install_dependencies(tmp_path)
-    args, options = calls[0]
-    assert args[0][-5:] == ['-File', str(tmp_path/'setup.ps1'), '-UpdateOnly', '-WaitForPid', str(os.getpid())]
-    assert options['cwd'] == tmp_path
-    assert options['close_fds']
-    assert options['creationflags'] == getattr(subprocess, 'CREATE_NEW_CONSOLE', 0)
+
+
+def test_stdlib_parent_runs_noninteractive_setup_in_same_terminal(tmp_path, monkeypatch):
+    from pre_vnc.updater import finish_pending_dependency_install
+    save_install_state(tmp_path, {'pending':True})
+    calls = []
+    def setup(command, **options):
+        assert '-NonInteractive' in command
+        assert command[-3:] == ['-File', str(tmp_path/'setup.ps1'), '-UpdateOnly']
+        assert '-Verb' not in command and '-WaitForPid' not in command
+        assert 'creationflags' not in options
+        assert options == {'cwd': tmp_path, 'stdin': subprocess.DEVNULL, 'check': False}
+        calls.append(command)
+        record_dependency_install(tmp_path)
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr('pre_vnc.updater.subprocess.run', setup)
+    finish_pending_dependency_install(tmp_path)
+    assert len(calls) == 1 and not install_state(tmp_path)['pending']
 
 
 def test_handoff_pending_marker_survives_menu_exit(repository):
@@ -209,21 +223,18 @@ def test_real_launcher_repairs_pending_install_without_site_packages(tmp_path):
     ]:
         destination.write_bytes(source.read_bytes())
     save_install_state(tmp_path, {'pending':True})
-    # Intercept process creation in the child so this test cannot open an
-    # installer/UAC window. -S proves no aiohttp/Crypto installation is needed.
+    # -S proves no aiohttp/Crypto installation is needed in the child to
+    # signal a retry. Prohibit all subprocess creation in this owned fixture.
     harness = '''import asyncio, runpy, subprocess, sys
-def capture(command, **options):
-    assert '-UpdateOnly' in command and '-WaitForPid' in command
-    print('installer-handoff-verified')
+def capture(*args, **options):
+    raise AssertionError('the child must not open another console')
 subprocess.Popen = capture
 sys.argv = ['launch.py', '--upgrade']
 runpy.run_path('launch.py', run_name='__main__')
 '''
     result = subprocess.run([sys.executable, '-S', '-c', harness], cwd=tmp_path,
         text=True, capture_output=True, timeout=20)
-    assert result.returncode == 0, result.stderr
-    assert 'installer-handoff-verified' in result.stdout
-    assert 'Finishing the pending dependency update' in result.stdout
+    assert result.returncode == 75, result.stderr
 
 
 def test_menu_restores_terminal_before_dependency_handoff_exits():

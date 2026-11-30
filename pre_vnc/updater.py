@@ -13,7 +13,10 @@ import urllib.request
 
 
 class DependencyUpdateStarted(Exception):
-    """Unwind the CLI so loaded Python DLLs are released before pip runs."""
+    """Ask the lightweight launcher to finish setup after this CLI exits."""
+
+
+DEPENDENCY_HANDOFF_EXIT = 75
 
 
 DEPENDENCY_FILES = (
@@ -27,17 +30,31 @@ DEPENDENCY_FILES = (
 )
 
 
-def dependency_digest(root):
+def _file_digest(root, names):
     digest = hashlib.sha256()
-    names = sorted(set(DEPENDENCY_FILES) | {
-        file.relative_to(root).as_posix() for file in (root/'native').glob('*.cs')})
-    for name in names:
+    for name in sorted(set(names)):
         file = root/name
         digest.update(name.encode()+b'\0')
         # Git clones may use CRLF or LF; line endings are not dependency changes.
         digest.update(file.read_bytes().replace(b'\r\n', b'\n') if file.is_file() else b'<missing>')
         digest.update(b'\0')
     return digest.hexdigest()
+
+
+def _native_sources(root):
+    return {file.relative_to(root).as_posix() for file in (root / 'native').glob('*.cs')}
+
+
+def dependency_digest(root):
+    return _file_digest(root, set(DEPENDENCY_FILES) | _native_sources(root))
+
+
+def streaming_dependency_digest(root):
+    return _file_digest(root, _native_sources(root) | {
+        'vendor/streaming.lock.json', 'scripts/install_streaming.ps1',
+        'scripts/patch_moonlight.py', 'scripts/build_display_helper.ps1',
+        'scripts/prepare_streaming.py',
+    })
 
 
 def install_state(root):
@@ -64,7 +81,10 @@ def save_install_state(root, state):
 
 
 def record_dependency_install(root):
-    save_install_state(root, {'schema':1, 'pending':False, 'digest':dependency_digest(root)})
+    save_install_state(root, {
+        'schema': 1, 'pending': False, 'digest': dependency_digest(root),
+        'streaming_digest': streaming_dependency_digest(root),
+    })
 
 
 def require_dependencies_ready(root):
@@ -104,13 +124,26 @@ def assert_bridge_stopped(root):
 
 
 def install_dependencies(root):
-    powershell = Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
-    subprocess.Popen([str(powershell), '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-        '-File', str(root/'setup.ps1'), '-UpdateOnly', '-WaitForPid', str(os.getpid())],
-        cwd=root, creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0), close_fds=True)
-    # Setup waits for this process before loading pip; a return to the still-open
-    # menu would keep aiohttp/Crypto native DLLs locked on Windows.
+    # Keep this callable compatible with the Git and signed ZIP transactions.
+    # The menu must unwind (including its alternate screen) without retaining
+    # imported native DLLs while pip replaces the app's private environment.
     raise DependencyUpdateStarted()
+
+
+def finish_pending_dependency_install(root):
+    powershell = Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    if not install_state(root).get('pending'):
+        raise RuntimeError('Dependency handoff did not have a pending update.')
+    # Inherit this terminal's streams, including on SSH. Do not create a
+    # Windows UI session, request elevation, or report success before setup ends.
+    command = [str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
+               '-ExecutionPolicy', 'Bypass', '-File', str(root/'setup.ps1'), '-UpdateOnly']
+    result = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, check=False)
+    if result.returncode:
+        raise RuntimeError('Dependency update failed. See the error above and retry Update.')
+    state = install_state(root)
+    if state.get('pending') or state.get('digest') != dependency_digest(root):
+        raise RuntimeError('Dependency verification is incomplete. Retry Update.')
 
 
 def git_binary():
