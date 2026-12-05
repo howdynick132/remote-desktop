@@ -481,7 +481,7 @@ async def test_tunnel_forced_kill_and_gateway_cleanup_on_cancel(monkeypatch, tmp
     monkeypatch.setattr("launch.asyncio.create_subprocess_exec", spawn)
     monkeypatch.setattr("launch._stream_tunnel", stream)
     with pytest.raises(asyncio.CancelledError):
-        await run(_settings(tmp_path))
+        await run(_settings(tmp_path), tunnel="cloudflare")
     assert calls == ["terminate", "kill", "cleanup"]
 
 
@@ -552,7 +552,7 @@ async def test_start_recovers_from_one_early_zero_exit(monkeypatch, tmp_path, ca
     settings = Settings(tmp_path, "owned-fixture", "ownedvnc", port=0)
     # A custom controller selects the isolated gateway fixture, not the native
     # supervisor. Runtime still proves readiness was published only once.
-    task = asyncio.create_task(run(settings, runtime=Runtime(), controller=object()))
+    task = asyncio.create_task(run(settings, runtime=Runtime(), controller=object(), tunnel="cloudflare"))
     try:
         await asyncio.wait_for(ready.wait(), 8)
         assert len(processes) == 2 and processes[0].returncode == 0

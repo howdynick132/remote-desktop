@@ -1,6 +1,6 @@
 """Stable HTTP/WS origin with replaceable, preflighted gateway builds.
 
-Cloudflared belongs to launch.py, not these children. Updates never restart it.
+The launcher owns the public tunnel across gateway updates.
 Failed candidate startup leaves the old gateway and its live sockets untouched.
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 import tempfile
 
 from aiohttp import ClientSession, ClientTimeout, ClientError, WSMsgType, web
+from multidict import CIMultiDict
 
 HOP = {'connection', 'upgrade', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
        'te', 'trailer', 'transfer-encoding', 'content-length'}
@@ -122,6 +123,7 @@ class GatewayManager:
         self.runner = None
         self.client = None
         self.port = None
+        self.public_authority = None
         self.sockets = set()
         self.closed = False
 
@@ -160,7 +162,11 @@ class GatewayManager:
                     text='<title>Remote Desktop updating</title><meta http-equiv="refresh" content="1"><p>Bridge updating. Reconnecting at this same address...</p>')
             raise web.HTTPServiceUnavailable(text='Bridge updating; retry shortly', headers={'Retry-After': '1'})
         revision = self.revision
-        headers = {key: value for key, value in request.headers.items() if key.lower() not in HOP}
+        headers = CIMultiDict((key, value) for key, value in request.headers.items() if key.lower() not in HOP)
+        # Some proxies omit the HTTPS port from Host. Give the child the exact
+        # published authority for that hostname, never a forwarded client value.
+        if self.public_authority and request.host == self.public_authority.split(":", 1)[0]:
+            headers["Host"] = self.public_authority
         url = f'http://127.0.0.1:{child.port}{request.rel_url}'
         if request.headers.get('Upgrade', '').lower() == 'websocket':
             headers = {key: value for key, value in headers.items() if not key.lower().startswith('sec-websocket-')}

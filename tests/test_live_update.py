@@ -141,6 +141,38 @@ async def test_real_gateway_push_keeps_origin_cookie_and_old_build_on_bad_update
     assert manager.active.process.returncode is not None
 
 
+async def test_tunnelrunner_public_origin_keeps_port_at_gateway(tmp_path):
+    from pre_vnc.gateway import COOKIE_NAME
+
+    manager = GatewayManager(fixture_root(tmp_path))
+    await manager.start()
+    local = f"http://127.0.0.1:{manager.port}"
+    host = "fixture.personal.serverregister.link"
+    manager.public_authority = f"{host}:8444"
+    try:
+        async with ClientSession() as client:
+            async with client.post(local + "/login", data={"password": "fixture8"},
+                                   headers={"Host": host}, allow_redirects=False) as login:
+                assert login.status == 302
+                cookie = login.cookies[COOKIE_NAME]
+                assert cookie["secure"]
+            for origin, authenticated, expected in [
+                (f"https://{host}:8444", True, 200),
+                (f"https://{host}:8444", False, 302),
+                (f"https://{host}", True, 403),
+                (f"https://{host}:8445", True, 403),
+                ("https://unrelated.example:8444", True, 403),
+            ]:
+                headers = {"Host": host, "Origin": origin}
+                if authenticated:
+                    headers["Cookie"] = f"{COOKIE_NAME}={cookie.value}"
+                async with client.post(local + "/api/diagnostic", json={}, headers=headers,
+                                       allow_redirects=False) as response:
+                    assert response.status == expected
+    finally:
+        await manager.close()
+
+
 def test_old_running_bridge_is_not_restarted_by_update_request(tmp_path, monkeypatch):
     import launch
     monkeypatch.setattr(launch, 'control', lambda *_: {'phase': 'running'})
@@ -176,7 +208,7 @@ async def test_real_supervisor_keeps_same_tunnel_process_across_push(tmp_path, m
     monkeypatch.setattr(launch.asyncio, 'create_subprocess_exec', spawn)
     runtime = BridgeRuntime(tmp_path)
     assert await runtime.open()
-    operation = asyncio.create_task(launch.run(settings, runtime))
+    operation = asyncio.create_task(launch.run(settings, runtime, tunnel="cloudflare"))
     try:
         async with asyncio.timeout(15):
             while runtime.state['phase'] != 'running':

@@ -272,14 +272,18 @@ def spawn_detached(command: list[str], root: Path) -> subprocess.Popen:
             ) from exc
 
 
-def wait_ready(root: Path, process, previous_instance=None, timeout=150) -> dict:
+def wait_ready(root: Path, process, previous_instance=None, timeout=270, *, on_fallback=None) -> dict:
     started = time.monotonic()
     deadline = started + timeout
     while time.monotonic() < deadline:
         status = control(root)
+        saved = read_state(root)
+        notice = (status or saved).get("fallback_notice")
+        if on_fallback and notice and (status is not None or saved.get("instance") != previous_instance):
+            on_fallback(notice)
+            on_fallback = None
         if status and status["phase"] == "running":
             return status
-        saved = read_state(root)
         if saved.get("instance") != previous_instance and saved.get("phase") in {"failed", "stopped"}:
             raise RuntimeError(saved.get("error") or saved.get("reason") or "Bridge stopped during startup")
         if not status and process is not None and process.poll() is not None:

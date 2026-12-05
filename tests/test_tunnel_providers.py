@@ -1,0 +1,242 @@
+import asyncio
+import json
+import sys
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
+from aiohttp import ClientSession, web
+
+import launch
+from pre_vnc import background, tunnelrunner
+from pre_vnc.config import ConfigurationError, Settings
+
+
+def fake_gateway(root):
+    app = web.Application()
+    app[launch.STREAMING_KEY] = SimpleNamespace(enabled=False)
+    async def login(request):
+        return web.Response(text="Fixture login", content_type="text/html")
+
+    app.router.add_get("/login", login)
+    return Settings(root, "fixture", "fixture", port=0), app
+
+
+@pytest.mark.parametrize("failure", ["missing", "cli", "verification"])
+async def test_default_falls_back_to_serveo(monkeypatch, tmp_path, capsys, failure):
+    settings, app = fake_gateway(tmp_path / "Remotedesktop")
+    monkeypatch.setattr(launch, "create_app", lambda settings: app)
+    commands = []
+
+    async def command(script, operation, *args):
+        commands.append(operation)
+        if operation == "up":
+            if failure == "cli":
+                raise tunnelrunner.TunnelRunnerUnavailable("synthetic CLI error")
+            port, _, name = args
+            return {"port": int(port), "name": name, "url": f"https://{name}.personal.serverregister.link:8444"}
+        return {}
+
+    async def verify(url, port):
+        raise tunnelrunner.TunnelRunnerUnavailable("synthetic HTTPS error")
+
+    async def serveo(port, ready):
+        assert port > 0
+        ready("https://fixture.serveousercontent.com", 123)
+
+    if failure != "missing":
+        script = tmp_path / "TunnelRunner" / "tunnelrunner.py"
+        script.parent.mkdir()
+        script.touch()
+    monkeypatch.setattr(tunnelrunner, "_command", command)
+    monkeypatch.setattr(tunnelrunner, "_verify", verify)
+    monkeypatch.setattr(launch, "run_serveo", serveo)
+    monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
+    await launch.run(settings)
+    output = capsys.readouterr().out
+    assert output.count("Falling back to Serveo.") == 1
+    assert "Url: https://fixture.serveousercontent.com" in output
+    assert commands == ([] if failure == "missing" else ["up", "down"])
+
+
+async def test_tunnelrunner_keeps_port_and_removes_owned_route_on_stop(monkeypatch, tmp_path):
+    settings, app = fake_gateway(tmp_path / "Remotedesktop")
+    monkeypatch.setattr(launch, "create_app", lambda *args: app)
+    monkeypatch.setattr(launch, "run_serveo", lambda *args: pytest.fail("Serveo was selected"))
+    monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
+    script = tmp_path / "TunnelRunner" / "tunnelrunner.py"
+    script.parent.mkdir()
+    script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "with Path(__file__).with_suffix('.calls').open('a') as calls:\n"
+        "    calls.write(json.dumps(args) + '\\n')\n"
+        "if args[0] == 'up':\n"
+        "    name = args[3]\n"
+        "    print(json.dumps(dict(name=name, port=int(args[1]), "
+        "url=f'https://{name}.personal.serverregister.link:8444')))\n"
+        "else:\n"
+        "    print('{}')\n",
+        encoding="utf-8",
+    )
+    published = asyncio.Future()
+
+    async def verify(url, port):
+        assert urlsplit(url).port == 8444
+        assert port > 0
+
+    monkeypatch.setattr(tunnelrunner, "_verify", verify)
+    runtime = SimpleNamespace(ready=published.set_result, publish=lambda **fields: None, update_task=None)
+    task = asyncio.create_task(launch.run(settings, runtime=runtime, controller=object()))
+    try:
+        url = await asyncio.wait_for(published, 8)
+        assert url.endswith(".personal.serverregister.link:8444")
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    up, down = map(json.loads, script.with_suffix(".calls").read_text().splitlines())
+    assert up[2] == "--name" and up[-1] == "--json"
+    assert down == ["down", up[3], "--json"]
+
+
+@pytest.mark.parametrize("bad_url", [
+    "https://test.personal.serverregister.link:0",
+    "https://test.personal.serverregister.link:70000",
+    "https://test.personal.serverregister.link:8444/login",
+    "https://test.personal.serverregister.link:8444@other.example",
+    "http://test.personal.serverregister.link:8444",
+])
+def test_tunnelrunner_rejects_invalid_public_origin(bad_url):
+    with pytest.raises(tunnelrunner.TunnelRunnerUnavailable, match="invalid public URL"):
+        tunnelrunner._public_url({"name": "test", "port": 6080, "url": bad_url}, "test", 6080)
+
+
+async def test_tunnelrunner_verifies_login_page_through_public_url(monkeypatch, tmp_path):
+    _, app = fake_gateway(tmp_path)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    port = runner.addresses[0][1]
+    public = "https://test.personal.serverregister.link:8444"
+    requests = []
+
+    class LoopbackClient:
+        def __init__(self, **kwargs):
+            self.client = ClientSession(**kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *error):
+            await self.client.close()
+
+        def get(self, url, **kwargs):
+            requests.append((url, kwargs["allow_redirects"]))
+            return self.client.get(url.replace(public, f"http://127.0.0.1:{port}"), **kwargs)
+
+    monkeypatch.setattr(tunnelrunner, "ClientSession", LoopbackClient)
+    try:
+        await tunnelrunner._verify(public, port)
+        assert requests == [(f"http://127.0.0.1:{port}/login", False), (f"{public}/login", False)]
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize(("flag", "expected"), [
+    ([], "tunnelrunner"), (["--direct"], "tunnelrunner"),
+    (["--serveo"], "serveo"), (["--cloudflare"], "cloudflare"),
+])
+@pytest.mark.parametrize("mode", ["--start", "--restart"])
+def test_cli_passes_selected_provider_to_detached_worker(monkeypatch, tmp_path, flag, expected, mode):
+    worker = []
+    stopped = []
+    monkeypatch.setattr(sys, "argv", ["launch.py", mode, *flag])
+    monkeypatch.setattr(launch, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(launch, "stop_background", stopped.append)
+    monkeypatch.setattr(launch, "control", lambda root: None)
+    monkeypatch.setattr(launch, "legacy_status", lambda root: None)
+    monkeypatch.setattr(launch, "require_dependencies_ready", lambda root: None)
+    monkeypatch.setattr(launch, "spawn_detached", lambda command, root: worker.extend(command[3:]))
+    monkeypatch.setattr(launch, "wait_ready", lambda *args, **kwargs: {"phase": "running"})
+    launch.main()
+    assert worker == ([] if expected == "tunnelrunner" else [f"--{expected}"])
+    assert stopped == ([tmp_path] if mode == "--restart" else [])
+
+
+async def test_forced_serveo_skips_tunnelrunner_and_cloudflare(monkeypatch, tmp_path):
+    settings, app = fake_gateway(tmp_path)
+    monkeypatch.setattr(launch, "create_app", lambda settings: app)
+    monkeypatch.setattr(launch, "run_tunnelrunner", lambda *args: pytest.fail("TunnelRunner was selected"))
+    monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
+    calls = []
+
+    async def serveo(port, ready):
+        calls.append(port)
+        ready("https://fixture.serveousercontent.com")
+
+    monkeypatch.setattr(launch, "run_serveo", serveo)
+    await launch.run(settings, tunnel="serveo")
+    assert len(calls) == 1 and calls[0] > 0
+
+
+async def test_serveo_parses_url_and_stops_owned_ssh_on_cancel(monkeypatch):
+    output = asyncio.StreamReader()
+    output.feed_data(b"\x1b[32mForwarding HTTP traffic from https://test.serveousercontent.com\x1b[0m\n")
+    stopped = asyncio.Event()
+
+    class Process:
+        returncode = None
+        pid = 42
+        stdout = output
+
+        def terminate(self):
+            self.returncode = -1
+            stopped.set()
+
+        async def wait(self):
+            await stopped.wait()
+            return self.returncode
+
+    async def host_key(tool, ssh_port):
+        assert tool == "ssh-keyscan"
+        if ssh_port == 22:
+            raise ConfigurationError("fixture port 22 unavailable")
+        assert ssh_port == 443
+        return b"[serveo.net]:443 ssh-ed25519 fixture\n"
+
+    async def spawn(*args, **kwargs):
+        assert args[0] == "ssh"
+        assert args[args.index("-p") + 1] == "443"
+        assert args[-4:] == ("80:127.0.0.1:6080", "--", "serveo.net", "--https-only")
+        assert "-oStrictHostKeyChecking=yes" in args
+        return Process()
+
+    monkeypatch.setattr(launch.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(launch, "_serveo_host_key", host_key)
+    monkeypatch.setattr(launch.asyncio, "create_subprocess_exec", spawn)
+    ready = asyncio.Future()
+    task = asyncio.create_task(launch.run_serveo(6080, lambda *details: ready.set_result(details)))
+    try:
+        assert await asyncio.wait_for(ready, 2) == ("https://test.serveousercontent.com", 42)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert stopped.is_set()
+
+
+def test_wait_ready_prints_fallback_once_even_when_serveo_fails(monkeypatch, tmp_path):
+    notice = "TunnelRunner unavailable. Falling back to Serveo."
+    notices = []
+    published = iter([
+        {"instance": "new", "phase": "starting", "fallback_notice": notice},
+        {"instance": "new", "phase": "failed", "fallback_notice": notice, "error": "Serveo failed"},
+    ])
+    monkeypatch.setattr(background, "control", lambda root: None)
+    monkeypatch.setattr(background, "read_state", lambda root: next(published))
+    monkeypatch.setattr(background.time, "sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError, match="Serveo failed"):
+        background.wait_ready(tmp_path, None, "old", on_fallback=notices.append)
+    assert notices == [notice]

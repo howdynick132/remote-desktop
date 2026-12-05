@@ -551,6 +551,8 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     Write-Host ''
     Write-Host 'Setup complete. In a NEW terminal or SSH connection, run remote from anywhere.'
     Write-Host 'Select Start, open the printed URL, and enter the bridge password you chose.'
+    Write-Host 'Start uses TunnelRunner with Serveo fallback. Serveo requires Windows OpenSSH Client.'
+    Write-Host 'Use remote --start --cloudflare to select the optional Cloudflare Quick Tunnel.'
     Write-Host 'For lock/login access, sign in with THIS PC''s own Windows account.'
     Write-Host "Installed folder (keep in place): $SetupRoot"
 }

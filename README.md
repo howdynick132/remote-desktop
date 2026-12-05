@@ -51,7 +51,7 @@ cd remote-desktop
 
 Accept the administrator prompt and choose a new bridge password. Setup downloads
 and verifies pinned Python, Visual C++ runtime, UltraVNC Server,
-noVNC, cloudflared and streaming dependencies. It explicitly installs the server
+noVNC, cloudflared for the optional Quick Tunnel, and streaming dependencies. It explicitly installs the server
 component and verifies `winvnc.exe` and its service. No mirror/virtual-display
 driver is installed by this project. Keep the folder in a permanent location.
 Git is needed only for developer checkouts, not friends' ZIP installations.
@@ -130,8 +130,24 @@ remote --start
 remote --status
 remote --stop
 remote --restart
+remote --start --direct
+remote --restart --serveo
+remote --restart --cloudflare
 remote --check
 ```
+
+Start and Restart use TunnelRunner by default. `--direct` is an alias for that
+mode. If TunnelRunner cannot bring up and verify the public login page, the
+launcher prints one fallback notice and tries Serveo. `--serveo` selects Serveo
+directly. `--cloudflare` selects the optional Cloudflare Quick Tunnel.
+
+For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to the
+Remote Desktop folder. Keep the port in its printed HTTPS URL. With the Windows
+defaults, the URL ends in `.personal.serverregister.link:8444`. Forward WAN TCP
+8444 to TCP 8444 on this PC and allow it through the Windows firewall. The launcher
+checks the public URL from this PC, so it must be reachable from this network.
+Serveo needs Windows OpenSSH Client (`ssh` and `ssh-keyscan`). A first visit may
+show Serveo's Continue page before the bridge password prompt.
 
 Remote access automatically stops at **2:45 PM PC-local time**; Windows stays on
 and development/testing can continue. Normal restart/next launch creates a new

@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import csv
 import configparser
 import contextlib
+import hashlib
 import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -17,6 +20,7 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
@@ -131,11 +135,18 @@ from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
 from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
+from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
 )
 
 URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
+SERVEO_URL_RE = re.compile(
+    rb"Forwarding HTTP traffic from (https://[a-z0-9-]+\.(?:serveousercontent\.com|serveo\.net))"
+)
+# Published at https://serveo.net/docs/ (Windows PuTTY instructions).
+SERVEO_HOST_FINGERPRINT = "GnmVK+70U6GqbupoV+gg7LnHHUsW1IjrK0cLqvDJxIk"
+DEFAULT_TUNNEL = "tunnelrunner"
 TUNNEL_START_TIMEOUT = 40
 SERVICE_NAME = "uvnc_service"
 ULTRAVNC_IMAGES = {"winvnc.exe", "uvnc_settings.exe", "setpasswd.exe"}
@@ -430,6 +441,84 @@ async def _discard_tunnel_output(process: asyncio.subprocess.Process) -> None:
         logging.getLogger("tunnel").info(line.decode(errors="replace").strip())
 
 
+async def _serveo_host_key(keyscan, ssh_port):
+    host = b"serveo.net" if ssh_port == 22 else f"[serveo.net]:{ssh_port}".encode("ascii")
+    process = await asyncio.create_subprocess_exec(
+        keyscan, "-T", "5", "-p", str(ssh_port), "-t", "ed25519", "serveo.net",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=8)
+    except asyncio.TimeoutError:
+        raise ConfigurationError("Serveo SSH host key lookup timed out.") from None
+    finally:
+        await _stop_tunnel(process)
+
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[:2] != [host, b"ssh-ed25519"]:
+            continue
+        try:
+            key = base64.b64decode(fields[2], validate=True)
+        except ValueError:
+            continue
+        fingerprint = base64.b64encode(hashlib.sha256(key).digest()).decode("ascii").rstrip("=")
+        if fingerprint == SERVEO_HOST_FINGERPRINT:
+            return b" ".join(fields) + b"\n"
+    raise ConfigurationError("Serveo SSH host key could not be verified.")
+
+
+async def _stream_serveo(process):
+    async for line in process.stdout:
+        match = SERVEO_URL_RE.fullmatch(re.sub(rb"\x1b\[[0-9;]*m", b"", line).strip())
+        if match:
+            return match[1].decode("ascii")
+    raise ConfigurationError("Serveo closed before providing a URL. Check SSH access to serveo.net.")
+
+
+async def run_serveo(port, ready):
+    ssh = shutil.which("ssh")
+    keyscan = shutil.which("ssh-keyscan")
+    if not ssh or not keyscan:
+        raise ConfigurationError("Serveo requires Windows OpenSSH Client (ssh and ssh-keyscan).")
+    ssh_port = 22
+    try:
+        key = await _serveo_host_key(keyscan, ssh_port)
+    except ConfigurationError:
+        # Serveo also accepts SSH on 443 for networks that block port 22.
+        ssh_port = 443
+        key = await _serveo_host_key(keyscan, ssh_port)
+    with tempfile.TemporaryDirectory(prefix="remote-serveo-") as directory:
+        known_hosts = Path(directory) / "known_hosts"
+        known_hosts.write_bytes(key)
+        process = await asyncio.create_subprocess_exec(
+            ssh, "-F", "none", "-nT", "-p", str(ssh_port), "-oConnectTimeout=8", "-oExitOnForwardFailure=yes",
+            "-oServerAliveInterval=15", "-oServerAliveCountMax=3",
+            "-oStrictHostKeyChecking=yes", f'-oUserKnownHostsFile="{known_hosts.as_posix()}"',
+            "-oGlobalKnownHostsFile=none", "-oHostKeyAlgorithms=ssh-ed25519",
+            "-oPreferredAuthentications=keyboard-interactive", "-oNumberOfPasswordPrompts=1",
+            "-l", "remote-desktop-" + secrets.token_hex(6),
+            "-R", f"80:127.0.0.1:{port}", "--", "serveo.net", "--https-only",
+            env={**os.environ, "SSH_ASKPASS_REQUIRE": "never"},
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            try:
+                url = await asyncio.wait_for(_stream_serveo(process), timeout=TUNNEL_START_TIMEOUT)
+            except asyncio.TimeoutError:
+                raise ConfigurationError("Serveo did not provide a URL before the SSH deadline.") from None
+            if process.returncode is not None:
+                raise ConfigurationError("Serveo disconnected before the bridge became ready.")
+            ready(url, process.pid)
+            async for _ in process.stdout:
+                pass
+            raise ConfigurationError(f"Serveo disconnected (exit {await process.wait()}).")
+        finally:
+            await _stop_tunnel(process)
+
+
 def find_cloudflared(root: Path) -> str:
     candidates = [
         root / "vendor" / "tools" / "cloudflared.exe",
@@ -443,8 +532,7 @@ def find_cloudflared(root: Path) -> str:
     raise ConfigurationError("cloudflared was not found. Run setup.cmd to install dependencies.")
 
 
-async def run(settings: Settings, runtime=None, controller=None) -> None:
-    cloudflared = find_cloudflared(settings.project_root)
+async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_TUNNEL) -> None:
     manager = None
     runner = None
     process: asyncio.subprocess.Process | None = None
@@ -469,6 +557,33 @@ async def run(settings: Settings, runtime=None, controller=None) -> None:
         if manager or controller.enabled:
             print("[ready] Fast desktop: automatic 1080p60 after Windows login. Host Hz is preserved.", flush=True)
         print("Getting URL...", flush=True)
+
+        def ready(url, pid=None):
+            if manager:
+                manager.public_authority = urlsplit(url).netloc
+            if runtime:
+                runtime.publish(tunnel=tunnel, tunnel_pid=pid)
+                runtime.ready(url)
+            print(f"Url: {url}", flush=True)
+            print("Use launch.py --stop to stop." if runtime else "Press Ctrl+C to stop.", flush=True)
+
+        if tunnel == DEFAULT_TUNNEL:
+            try:
+                await run_tunnelrunner(settings, port, ready)
+                return
+            except TunnelRunnerUnavailable as exc:
+                notice = f"TunnelRunner unavailable ({exc}). Falling back to Serveo."
+                tunnel = "serveo"
+                if runtime:
+                    runtime.publish(tunnel=tunnel, fallback_notice=notice)
+                print(notice, flush=True)
+        if tunnel == "serveo":
+            await run_serveo(port, ready)
+            return
+
+        if tunnel != "cloudflare":
+            raise ConfigurationError("Unknown tunnel provider.")
+        cloudflared = find_cloudflared(settings.project_root)
         # Do not load a named tunnel's config/token from the Windows profile.
         # Quick Tunnel startup is intentionally separate from other installs.
         tunnel_config = tempfile.TemporaryDirectory(prefix="remote-quick-tunnel-")
@@ -499,11 +614,7 @@ async def run(settings: Settings, runtime=None, controller=None) -> None:
                 logging.getLogger("tunnel").warning("Quick Tunnel attempt did not become ready; retrying once")
                 await asyncio.sleep(1)
         discard_task = asyncio.create_task(_discard_tunnel_output(process))
-        if runtime:
-            runtime.ready(url)
-            runtime.publish(tunnel_pid=getattr(process, 'pid', None))
-        print(f"Url: {url}", flush=True)
-        print("Use launch.py --stop to stop." if runtime else "Press Ctrl+C to stop.", flush=True)
+        ready(url, getattr(process, "pid", None))
         code = await process.wait()
         status = "closed unexpectedly" if code == 0 else f"failed (exit {code})"
         raise ConfigurationError(f"Cloudflare {status} after startup. Select Start for a new URL; see logs/launch.log.")
@@ -535,7 +646,7 @@ def configure_logging(root):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[handler])
 
 
-async def worker_main(root: Path, skip_ultravnc=False) -> None:
+async def worker_main(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL) -> None:
     require_dependencies_ready(root)
     runtime = BridgeRuntime(root)
     if not await runtime.open():
@@ -569,7 +680,7 @@ async def worker_main(root: Path, skip_ultravnc=False) -> None:
             except asyncio.CancelledError:
                 await preparation
                 raise
-            await run(settings, runtime=runtime)
+            await run(settings, runtime=runtime, tunnel=tunnel)
 
         await runtime.supervise(operate())
     except asyncio.CancelledError:
@@ -633,7 +744,7 @@ def stop_background(root: Path):
         print("Bridge is not running.", flush=True)
         return
     print("Stopping the bridge and restoring displays...", flush=True)
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 190
     while time.monotonic() < deadline:
         latest = read_state(root)
         if latest.get("instance") == status["instance"] and latest.get("phase") in {"stopped", "failed"}:
@@ -645,12 +756,12 @@ def stop_background(root: Path):
     raise ConfigurationError("Cleanup is still pending. Check logs/background.log and logs/launch.log.")
 
 
-def start_background(root: Path, skip_ultravnc=False):
+def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
     status = control(root) or legacy_status(root)
     if status:
         if status['phase'] == 'starting':
             print('Getting URL...', flush=True)
-            status = wait_ready(root, None)
+            status = wait_ready(root, None, on_fallback=lambda notice: print(notice, flush=True))
         if status['phase'] == 'stopping':
             raise ConfigurationError('Bridge is still stopping. Wait for cleanup before starting.')
         show_status(status, already=True)
@@ -661,8 +772,10 @@ def start_background(root: Path, skip_ultravnc=False):
     command = [str(VENV_PYTHON), str(root / 'launch.py'), '--worker']
     if skip_ultravnc:
         command.append('--skip-ultravnc-preflight')
+    if tunnel != DEFAULT_TUNNEL:
+        command.append(f'--{tunnel}')
     child = spawn_detached(command, root)
-    show_status(wait_ready(root, child, previous))
+    show_status(wait_ready(root, child, previous, on_fallback=lambda notice: print(notice, flush=True)))
 
 
 def menu_status(root):
@@ -708,6 +821,14 @@ def main() -> None:
     modes.add_argument("--check-updates", action="store_true", help="check GitHub without changing application files")
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    providers = parser.add_mutually_exclusive_group()
+    providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
+                           help="use TunnelRunner with automatic Serveo fallback (default)")
+    providers.add_argument("--serveo", dest="tunnel", action="store_const", const="serveo",
+                           help="use Serveo over SSH")
+    providers.add_argument("--cloudflare", dest="tunnel", action="store_const", const="cloudflare",
+                           help="use a Cloudflare Quick Tunnel")
+    parser.set_defaults(tunnel=DEFAULT_TUNNEL)
     parser.add_argument("--skip-ultravnc-preflight", action="store_true", help="test-only: skip service lifecycle")
     args = parser.parse_args()
     root = PROJECT_ROOT
@@ -716,14 +837,14 @@ def main() -> None:
             check_ultravnc(load_settings(root))
             print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
         elif args.worker or args.foreground:
-            asyncio.run(worker_main(root, args.skip_ultravnc_preflight))
+            asyncio.run(worker_main(root, args.skip_ultravnc_preflight, args.tunnel))
         elif args.stop:
             stop_background(root)
         elif args.start:
-            start_background(root, args.skip_ultravnc_preflight)
+            start_background(root, args.skip_ultravnc_preflight, args.tunnel)
         elif args.restart:
             stop_background(root)
-            start_background(root, args.skip_ultravnc_preflight)
+            start_background(root, args.skip_ultravnc_preflight, args.tunnel)
         elif args.update:
             update_background(root)
         elif args.check_updates:
@@ -742,7 +863,7 @@ def main() -> None:
             if os.environ.pop(UPDATE_COMPLETED, None) == '1':
                 message = update_bar(4, 'Update complete. Dependencies verified; preferences kept.')
             run_menu('PC Remote Desktop', lambda: menu_status(root),
-                     lambda: start_background(root, args.skip_ultravnc_preflight),
+                     lambda: start_background(root, args.skip_ultravnc_preflight, args.tunnel),
                      lambda: stop_background(root), message=message,
                      update=lambda progress: repository_update(root, progress=progress))
     except DependencyUpdateStarted:
