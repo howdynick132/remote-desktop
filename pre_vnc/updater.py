@@ -26,7 +26,7 @@ DEPENDENCY_FILES = (
     'scripts/install_streaming.ps1', 'scripts/install_console_agent.ps1',
     'scripts/build_display_helper.ps1', 'scripts/patch_moonlight.py',
     'scripts/prepare_streaming.py', 'scripts/install_command.ps1',
-    'scripts/install_gamepad.ps1',
+    'scripts/install_gamepad.ps1', 'scripts/remote_paths.ps1',
 )
 
 
@@ -130,17 +130,29 @@ def install_dependencies(root):
     raise DependencyUpdateStarted()
 
 
-def finish_pending_dependency_install(root):
+def finish_pending_dependency_install(root, *, progress=None, output=None):
     powershell = Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
     if not install_state(root).get('pending'):
         raise RuntimeError('Dependency handoff did not have a pending update.')
-    # Inherit this terminal's streams, including on SSH. Do not create a
-    # Windows UI session, request elevation, or report success before setup ends.
+    # Stay in the foreground, including on SSH. Do not create a Windows UI
+    # session, request elevation, or report success before setup ends.
     command = [str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
                '-ExecutionPolicy', 'Bypass', '-File', str(root/'setup.ps1'), '-UpdateOnly']
-    result = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, check=False)
-    if result.returncode:
+    if progress:
+        progress(3, 'Installing dependencies (no administrator prompt)')
+    if output is None:
+        code = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, check=False).returncode
+    else:
+        with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors='replace') as setup:
+            for line in setup.stdout:
+                output(line)
+            code = setup.wait()
+    if code:
         raise RuntimeError('Dependency update failed. See the error above and retry Update.')
+    if progress:
+        progress(3, 'Verifying installed dependencies')
     state = install_state(root)
     if state.get('pending') or state.get('digest') != dependency_digest(root):
         raise RuntimeError('Dependency verification is incomplete. Retry Update.')
@@ -157,10 +169,13 @@ def git_binary():
 
 
 def git(root, *args):
-    result = subprocess.run([git_binary(), '-C', str(root), *args], text=True,
-        capture_output=True, timeout=90,
-        env={**os.environ, 'GIT_TERMINAL_PROMPT':'0', 'GCM_INTERACTIVE':'never'},
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    try:
+        result = subprocess.run([git_binary(), '-C', str(root), *args], text=True,
+            capture_output=True, timeout=90,
+            env={**os.environ, 'GIT_TERMINAL_PROMPT':'0', 'GCM_INTERACTIVE':'never'},
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError('Git update timed out. Check Internet access and retry.') from None
     if result.returncode:
         # Avoid echoing credential-helper diagnostics or a credential-bearing URL.
         raise RuntimeError('Git update failed. Check repository access/authentication and network connectivity; no local files were reset.')
@@ -191,16 +206,21 @@ def check_updates(root):
     return {'ahead':ahead, 'behind':behind, 'target':git(root, 'rev-parse', 'FETCH_HEAD')}
 
 
-def update(root, *, active=False, apply_live=None, install_components=None):
+def update(root, *, active=False, apply_live=None, install_components=None, progress=None):
     if not (root/'.git').exists():
         from .release_updates import update_package
-        return update_package(root,active=active,apply_live=apply_live,install_components=install_components)
+        return update_package(root,active=active,apply_live=apply_live,
+                              install_components=install_components,progress=progress)
+    if progress:
+        progress(0, 'Checking GitHub for updates')
     info = check_updates(root)
     if info['ahead']:
         raise RuntimeError('This checkout has local commits. Push/review them first; automatic update will not rewrite history.')
     pending = install_state(root).get('pending') or install_state(root).get('digest') != dependency_digest(root)
     if not info['behind'] and not pending:
         return 'Already up to date with GitHub.'
+    if progress:
+        progress(1, 'Checking local files and update requirements')
     if git(root, 'status', '--porcelain', '--untracked-files=normal'):
         raise RuntimeError('Local source changes/untracked files were found. Commit or preserve them first; nothing was overwritten.')
     changes = git(root, 'diff', '--name-only', 'HEAD', info['target']).splitlines() if info['behind'] else []
@@ -208,6 +228,8 @@ def update(root, *, active=False, apply_live=None, install_components=None):
                       or name in {'requirements.txt','setup.ps1','setup.cmd'} for name in changes)
     if active and needs_setup:
         raise RuntimeError('This update changes installed dependencies. Stop the bridge first, then choose Update. The current connection was left running.')
+    if progress:
+        progress(2, 'Installing source changes' if info['behind'] else 'Preparing dependency repair')
     if info['behind']:
         git(root, 'merge', '--ff-only', info['target'])
     if needs_setup:
@@ -215,6 +237,8 @@ def update(root, *, active=False, apply_live=None, install_components=None):
         # when the Git checkout is already at the newest commit.
         save_install_state(root, {**install_state(root), 'pending':True})
         try:
+            if progress:
+                progress(3, 'Preparing to install dependencies')
             (install_components or install_dependencies)(root)
         except DependencyUpdateStarted:
             raise
@@ -224,6 +248,8 @@ def update(root, *, active=False, apply_live=None, install_components=None):
             raise RuntimeError('Dependency verification is incomplete. Choose Update again to retry.')
         return 'Updated from GitHub. Dependencies were installed and verified automatically.'
     if active and apply_live:
+        if progress:
+            progress(3, 'Applying update to the running bridge')
         apply_live()
         return 'Updated from GitHub and applied. Your URL is unchanged.'
     return 'Updated from GitHub. Changes take effect on the next launch.'

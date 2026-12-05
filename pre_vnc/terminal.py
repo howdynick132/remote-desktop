@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+import textwrap
 import time
 import threading
+from collections import deque
 
 
 class StatusMonitor:
@@ -49,7 +52,21 @@ def clean(value):
     return ''.join(character for character in str(value) if character.isprintable())
 
 
-def render(title, status, selected, message='', with_update=False):
+def update_bar(completed, label, *, transfer=None):
+    """Four stage checkpoints; only package downloads have byte-level progress."""
+    width = 24
+    fraction = 0
+    detail = ''
+    if transfer is not None:
+        received, total = transfer
+        fraction = min(received / total, 1)
+        detail = f' ({int(fraction * 100)}% downloaded)'
+    filled = int((completed + fraction) * width / 4)
+    bar = '#' * filled + '-' * (width - filled)
+    return f'Update [{bar}] {clean(label)}{detail}'
+
+
+def render(title, status, selected, message='', with_update=False, *, updating=False):
     state = status or {}
     phase = state.get('phase', 'stopped')
     label = {'running': 'ACTIVE', 'legacy': 'ACTIVE', 'starting': 'STARTING',
@@ -65,8 +82,11 @@ def render(title, status, selected, message='', with_update=False):
     lines.append('')
     for index, action in enumerate(menu_actions(state, with_update)):
         lines.append(('  > ' if index == selected else '    ') + action.capitalize())
-    lines.extend(['', 'Up/Down + Enter to select. Esc / Q / Ctrl+C to close.',
-                  'Close leaves the background bridge running.'])
+    if updating:
+        lines.extend(['', 'Menu controls resume when the update finishes.'])
+    else:
+        lines.extend(['', 'Up/Down + Enter to select. Esc / Q / Ctrl+C to close.',
+                      'Close leaves the background bridge running.'])
     return '\n'.join(lines) + '\n'
 
 
@@ -85,6 +105,7 @@ class Terminal:
             self.kernel.GetStdHandle.restype = wintypes.HANDLE
             self.kernel.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
             self.kernel.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            self.kernel.FlushConsoleInputBuffer.argtypes = [wintypes.HANDLE]
             self.handle = self.kernel.GetStdHandle(-11)
             mode = wintypes.DWORD()
             if self.kernel.GetConsoleMode(self.handle, ctypes.byref(mode)):
@@ -118,9 +139,12 @@ class Terminal:
                 self.kernel.SetConsoleMode(self.input_handle, self.input_mode)
 
     def draw(self, content):
-        lines = content.splitlines()
+        # Keep the diff renderer's row numbers correct on narrow SSH terminals.
+        width = max(1, shutil.get_terminal_size().columns - 1)
+        lines = [row for line in content.splitlines()
+                 for row in (textwrap.wrap(line, width) if len(line) > width else [line])]
         if self.previous_lines is None:
-            output = '\033[H\033[2J' + content
+            output = '\033[H\033[2J' + '\n'.join(lines) + '\n'
         else:
             output = ''.join(f'\033[{i+1};1H\033[2K' + line
                 for i, line in enumerate(lines + [''] * max(0, len(self.previous_lines)-len(lines)))
@@ -128,6 +152,15 @@ class Terminal:
         self.previous_lines = lines
         sys.stdout.write(output)
         sys.stdout.flush()
+
+    def discard_input(self):
+        # Keystrokes typed while the update screen is busy must not start,
+        # stop, or close anything when the menu comes back.
+        if self.input_mode is not None:
+            self.kernel.FlushConsoleInputBuffer(self.input_handle)
+        elif self.saved is not None:
+            import termios
+            termios.tcflush(self.fd, termios.TCIFLUSH)
 
     def character(self, timeout):
         if os.name == 'nt':
@@ -171,17 +204,48 @@ class Terminal:
         return {'k': 'up', 'j': 'down'}.get(key, 'other')
 
 
-def run_menu(title, status, start, stop, *, update=None, terminal_factory=Terminal, interactive=None):
+def dependency_update_screen(title, install, *, terminal_factory=Terminal):
+    """Draw in the same SSH terminal without keeping application DLLs loaded."""
+    tail = deque(maxlen=5)
+    line = ''
+    try:
+        with terminal_factory() as terminal:
+            def draw():
+                terminal.draw('\n'.join([title, '', line, '', *tail]) + '\n')
+
+            def progress(completed, label):
+                nonlocal line
+                line = update_bar(completed, label)
+                draw()
+
+            def output(value):
+                value = clean(value).strip()
+                if value:
+                    tail.append(value[:240])
+                    draw()
+
+            try:
+                install(progress=progress, output=output)
+                progress(4, 'Dependencies verified. Reopening the menu...')
+            finally:
+                terminal.discard_input()
+    except (RuntimeError, OSError):
+        # The alternate screen is gone on failure; retain useful setup output.
+        for value in tail:
+            print(value, file=sys.stderr, flush=True)
+        raise
+
+
+def run_menu(title, status, start, stop, *, update=None, message='', terminal_factory=Terminal, interactive=None):
     """Read-only until Enter selects Start/Stop/Restart; exit never stops a worker."""
     if interactive is None:
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if not interactive:
-        print(render(title, status(), 0, with_update=update is not None), end='')
+        print(render(title, status(), 0, message, with_update=update is not None), end='')
         print('For the arrow-key menu use an interactive terminal (SSH: ssh -t).')
         print('Commands: --start, --stop, --restart, --status. Nothing was started.')
         return
     selected_action = None
-    message = ''
     last_frame = None
     monitor = StatusMonitor(status)
     try:
@@ -204,16 +268,35 @@ def run_menu(title, status, start, stop, *, update=None, terminal_factory=Termin
                     action = selected_action
                     if action == 'close':
                         return
-                    terminal.draw(render(title, current, selected, action.capitalize() + ' in progress...', update is not None))
+                    progress_frame = None
+
+                    def draw_progress(completed, label, *, transfer=None):
+                        nonlocal progress_frame
+                        frame = render(title, monitor.get(), selected,
+                                       update_bar(completed, label, transfer=transfer), True, updating=True)
+                        if frame != progress_frame:
+                            terminal.draw(frame)
+                            progress_frame = frame
+
+                    if action == 'update':
+                        draw_progress(0, 'Checking bridge and release')
+                    else:
+                        terminal.draw(render(title, current, selected, action.capitalize() + ' in progress...', update is not None))
                     last_frame = None
                     try:
                         if action in {'stop', 'restart'}:
                             stop()
                         if action in {'start', 'restart'}:
                             start()
-                        message = update() if action == 'update' else {'start': 'Started.', 'stop': 'Stopped.', 'restart': 'Restarted.'}[action]
+                        if action == 'update':
+                            message = update_bar(4, update(draw_progress))
+                        else:
+                            message = {'start': 'Started.', 'stop': 'Stopped.', 'restart': 'Restarted.'}[action]
                     except (RuntimeError, OSError) as exc:
                         message = 'Error: ' + str(exc)
+                    finally:
+                        if action == 'update':
+                            terminal.discard_input()
                     selected_action = None
                     monitor.refresh()
     except KeyboardInterrupt:

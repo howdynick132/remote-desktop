@@ -120,6 +120,19 @@ def test_stale_metadata_is_not_running(tmp_path):
     assert control(tmp_path) is None
 
 
+def test_legacy_login_page_cannot_authorize_a_historical_url(tmp_path, monkeypatch):
+    from io import BytesIO
+    import launch
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web/login.html").write_text("fixture{{ERROR}}")
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs/launch.log").write_text("https://expired-fixture.trycloudflare.com")
+    opener = MagicMock()
+    opener.open.return_value = BytesIO(b"fixture")
+    monkeypatch.setattr(launch.urllib.request, "build_opener", lambda *args: opener)
+    assert launch.legacy_status(tmp_path) == {"phase": "legacy", "url": None}
+
+
 def test_wait_ready_reports_new_startup_failure(tmp_path, monkeypatch):
     monkeypatch.setattr("pre_vnc.background.control", lambda root: None)
     monkeypatch.setattr("pre_vnc.background.read_state", lambda root: {

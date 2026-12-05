@@ -34,9 +34,10 @@ game mouse capture, Task View, and a protected-desktop login/recovery path.
 ## Install
 
 Friends install from the **original RemoteDesktop-Windows11.zip supplied by the
-owner**. Extract it to a permanent local NTFS folder, run `setup.cmd`, accept UAC
+owner**. Extract it into a new local folder (Downloads is fine), run `setup.cmd`, accept UAC
 and choose a bridge password. No GitHub account, Git installation, token or repo
-access is required for ZIP installs or their updates.
+access is required for ZIP installs or their updates. The installed app lives in
+`%USERPROFILE%\remotedesktop`, not in Downloads. Developer checkouts stay in place.
 
 Developer/source installations remain separate:
 
@@ -71,8 +72,13 @@ an installed folder or the publisher's private key.
 
 To upgrade an older installation, stop the bridge and close its menus, then run
 the new original ZIP's `setup.cmd`. Setup detects the old folder through the
-installed `remote` command or console task and replaces program files there.
-For an undetectable legacy copy, extract into the same installed folder or pass
+installed `remote` command or console task. If it was elsewhere, setup imports
+its preferences into the profile installation and leaves the old folder as a backup.
+Setup checks recognized batch launchers on PATH, repairs the per-user command,
+and checks which executable will win in a fresh shell. Open a new SSH session
+and use `remote --version` to verify which installation is running. The menu
+reads the URL from the live supervisor; it never reuses a URL from a previous log.
+For an undetectable legacy copy, extract into a new folder and pass
 `setup.ps1 -InstallRoot "C:\RemoteDesktop"`. It detects local state without an update
 receipt. It keeps the password, streaming preferences (including disabled
 streaming), pairing data and worker permissions while refreshing components.
@@ -103,9 +109,11 @@ worktrees, unexpected remotes and local commits.
 Code-only updates can apply to a running bridge at its unchanged URL. Updates
 changing dependencies/native components ask you to stop first. Update then
 automatically verifies and refreshes the app's private packages and pinned
-components in the same terminal, including SSH. There is no extra window,
-UAC prompt, or manual setup step. The menu releases its libraries and reopens
-after the update completes. Initial setup is separate and may need admin
+components in the same terminal, including SSH. The Update bar shows the current
+stage and byte progress for release downloads. Menu controls pause while it
+works and return automatically with the result. Dependency setup runs in the
+same terminal without an extra window, UAC prompt, or manual setup step.
+Initial setup is separate and may need admin
 access for Windows services or drivers; routine updates never install them.
 Passwords, streaming preferences, pairing data and existing worker permissions
 are preserved. If interrupted, opening `remote` again retries the pending installation

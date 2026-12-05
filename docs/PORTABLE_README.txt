@@ -1,7 +1,7 @@
 REMOTE DESKTOP - WINDOWS 11 SETUP
 
-1. Extract the entire zip to a permanent local NTFS folder, for example
-   C:\RemoteDesktop. Do not run it from inside the zip or a network share.
+1. Extract the entire zip into a new local folder under Downloads.
+   Do not extract on top of your old installation or run it from inside the zip.
 2. Sign in locally with the administrator Windows account you will use for
    remote access. Double-click setup.cmd and accept the administrator prompt.
 3. Choose and confirm a NEW bridge password when asked. Input is hidden.
@@ -33,14 +33,21 @@ Clients still need the bridge password. Locking Windows, stopping the bridge,
 or the daily 2:45 cutoff releases the prepared desktop. New browser media
 connections still require negotiation. Set keep_fast_desktop_ready to false in
 config\streaming.json for the old browser-owned preparation behavior.
-Keep the extracted folder in place after setup. Run setup again after moving
-it, using the same Windows account.
+Setup installs to %USERPROFILE%\remotedesktop. Keep that installed folder
+in place. The extracted copy in Downloads is not needed after successful setup.
+Developer Git checkouts are not relocated or replaced by this installer.
 
 UPGRADING OR REPAIRING AN OLDER VERSION
 Stop the old bridge, then close its menus (Ctrl+C in its original terminal for
 a very old foreground bridge). Extract this ZIP into a NEW folder, without
 copying it over the old one. Run setup.cmd from the newly extracted folder.
 Setup uses the old remote command or console task to locate the installation.
+It also recognizes older Remote Desktop batch launchers on PATH. Setup puts
+the repaired command first on your user PATH and backs up known superseded
+launchers in its command directory. It does not delete unrelated commands.
+In a new SSH session, run remote --version: this ZIP should report 0.5.9.
+Plain remote opens the interactive menu; Start shows this run's tunnel URL.
+There is no permanent URL in the remote command.
 If it cannot find the old copy, specify its folder in PowerShell:
   .\setup.cmd -InstallRoot "C:\RemoteDesktop"
 
@@ -52,14 +59,15 @@ components stay under logs\runtime on the installing PC, outside the active
 program directories. If a rebuild fails, recoverable components are put back
 and the install stays pending; rerun setup to finish before starting access.
 After setup, open a new terminal and run remote, or open launch.cmd in the
-original installed folder. The menu opens without starting a tunnel.
+new profile installation. If the old install was elsewhere, its folder remains
+as a recovery copy; do not launch from it. The menu opens without starting a tunnel.
 
 The bridge password is stored on THIS PC in config\private.txt with restricted
 Windows permissions. Pairing keys/certificates are generated on THIS PC under
 logs\runtime. Keep this installed folder private. To share with someone else,
 send the ORIGINAL zip, not a zip of your installed folder.
 
-Launcher commands (from this folder):
+Launcher commands (from %USERPROFILE%\remotedesktop):
   launch.cmd              Open the normal menu
   launch.cmd --start      Start the bridge and print its URL
   launch.cmd --status     Show status

@@ -32,7 +32,7 @@ FIXED_FILES = (
     "scripts/build_display_helper.ps1", "scripts/install_console_agent.ps1",
     "scripts/prepare_streaming.py", "scripts/patch_moonlight.py", "scripts/install_novnc.ps1", "scripts/install_command.ps1",
     "scripts/remove_single_click_mode.ps1", "web/desktop.html", "web/login.html",
-    "scripts/migrate_install.py", "scripts/install_gamepad.ps1",
+    "scripts/migrate_install.py", "scripts/install_gamepad.ps1", "scripts/remote_paths.ps1",
     "web/assets/app.css", "web/assets/desktop.js", "web/assets/gaming.js",
     "web/assets/microphone.js", "web/assets/microphone-worklet.js",
     "web/assets/input-control.js", "web/assets/input-pressure.js", "web/assets/top-edge.js", "web/assets/transport-memory.js", "web/assets/controller.js", "web/assets/performance.js",

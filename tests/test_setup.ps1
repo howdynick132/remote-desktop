@@ -95,12 +95,65 @@ Assert $rejected 'failed native commands stop setup'
 Write-Host 'PASS: download hash validation, native quoting and failure propagation.'
 
 $commandDirectory = Join-Path $sandbox 'command test bin'
-& (Join-Path $project 'scripts\install_command.ps1') -CommandDirectory $commandDirectory -NoPathChange
+$fixtureScripts = Join-Path $sandbox 'command project\scripts'
+New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
+foreach ($name in 'install_command.ps1','remote_paths.ps1') {
+    Copy-Item -LiteralPath (Join-Path $project "scripts\$name") -Destination $fixtureScripts
+}
+& (Join-Path $fixtureScripts 'install_command.ps1') -CommandDirectory $commandDirectory -NoPathChange
 $shim = [IO.File]::ReadAllText((Join-Path $commandDirectory 'remote.cmd'))
 Assert ($shim.Contains('.venv\Scripts\python.exe')) 'remote command uses project Python'
 Assert ($shim.Contains('launch.py" %*')) 'remote command forwards all arguments'
 Assert (!$shim.Contains('cd /d')) 'remote does not depend on caller working directory'
+$bat = Join-Path $commandDirectory 'remote.bat'
+[IO.File]::WriteAllText($bat, '@echo unrelated user command')
+$refused = $false
+try { & (Join-Path $fixtureScripts 'install_command.ps1') -CommandDirectory $commandDirectory -NoPathChange }
+catch { $refused = $true }
+Assert ($refused -and [IO.File]::ReadAllText($bat) -eq '@echo unrelated user command') 'unrecognized collision is preserved'
+Assert ((Get-RemotePathFirst "C:\Other;$commandDirectory\;C:\Later;$commandDirectory" $commandDirectory) -eq "$commandDirectory;C:\Other;C:\Later") 'canonical user PATH comes first, once'
+& {
+    function Get-ScheduledTask { param($TaskName,$ErrorAction) }
+    $saved = $env:Path
+    $savedAppData = $env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA = $sandbox
+        $env:Path = $commandDirectory
+        [IO.File]::WriteAllText($bat, ('call "{0}\launch.cmd" --start' -f $legacyRoot))
+        Assert ((Find-LegacyInstall) -eq $legacyRoot) 'discovers the active old launcher on PATH even outside the default directory'
+    } finally { $env:Path=$saved; $env:LOCALAPPDATA=$savedAppData }
+}
 Write-Host 'PASS: remote command quoting and argument forwarding without PATH modification.'
+
+& {
+    $fixtureProject=Split-Path $fixtureScripts -Parent
+    $pyw=Join-Path $fixtureProject '.venv\Scripts\pythonw.exe'
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($pyw)) | Out-Null
+    [IO.File]::WriteAllBytes($pyw,[byte[]]@())
+    Copy-Item -LiteralPath (Join-Path $project 'scripts\install_console_agent.ps1') -Destination $fixtureScripts
+    $me=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $oldAction=[pscustomobject]@{WorkingDirectory=$legacyRoot;Execute=(Join-Path $legacyRoot '.venv\Scripts\pythonw.exe');Arguments='-m pre_vnc.console_agent'}
+    $agent=[pscustomobject]@{TaskName='PreVNC-ConsoleAgent';TaskPath='\';State='Disabled';Actions=@($oldAction);
+        Principal=[pscustomobject]@{LogonType='Interactive';RunLevel='Limited';UserId=$me.User.Value}}
+    function Get-ScheduledTask { param($TaskName,$TaskPath,$ErrorAction) return $agent }
+    function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory)
+        Assert ($Execute -eq $pyw -and $Argument -eq '-m pre_vnc.console_agent' -and $WorkingDirectory -eq $fixtureProject) 'worker action points at new install'
+        return $oldAction
+    }
+    function Set-ScheduledTask { param($TaskName,$TaskPath,$Action)
+        Assert ($TaskName -eq $agent.TaskName -and $TaskPath -eq '\' -and $null -ne $Action) 'only exact task action rebound'
+        $agent | Add-Member -NotePropertyName Rebound -NotePropertyValue $true
+    }
+    function Start-ScheduledTask { throw 'Disabled worker must not be started.' }
+    & (Join-Path $fixtureScripts 'install_console_agent.ps1') -PreviousRoot $legacyRoot -PreserveLocalState
+    Assert $agent.Rebound 'disabled matching task was retargeted'
+    $agent.Principal.UserId='S-1-5-18'
+    $blocked=$false
+    try { & (Join-Path $fixtureScripts 'install_console_agent.ps1') -PreviousRoot $legacyRoot -PreserveLocalState }
+    catch { $blocked=$_.Exception.Message.Contains('different installation') }
+    Assert $blocked 'foreign worker is never migrated'
+}
+Write-Host 'PASS: scheduled task relocation and foreign-task rejection (scheduler mocked).'
 
 if ($PackageRoot) {
     $SetupRoot = $PackageRoot

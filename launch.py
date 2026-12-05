@@ -5,6 +5,7 @@ import asyncio
 import csv
 import configparser
 import contextlib
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -20,6 +21,11 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
 LAUNCH_CHILD = "PREVNC_LAUNCH_CHILD"
+UPDATE_COMPLETED = "PREVNC_MENU_UPDATE_COMPLETED"
+
+if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
+    print("Remote Desktop " + json.loads((PROJECT_ROOT / "project.json").read_text())["version"])
+    raise SystemExit(0)
 
 
 def forward_to_project_python() -> int:
@@ -33,10 +39,14 @@ def forward_to_project_python() -> int:
     if Path(sys.executable).resolve() != VENV_PYTHON.resolve():
         print("[boot] Starting with project Python...", flush=True)
 
-    def run_cli():
+    def run_cli(*, updated=False):
+        env = {**os.environ, LAUNCH_CHILD: "1"}
+        env.pop(UPDATE_COMPLETED, None)
+        if updated:
+            env[UPDATE_COMPLETED] = "1"
         child = subprocess.Popen(
             [str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), *sys.argv[1:]],
-            env={**os.environ, LAUNCH_CHILD: "1"},
+            env=env,
         )
         while True:
             try:
@@ -45,18 +55,31 @@ def forward_to_project_python() -> int:
                 # Let the child finish cleanup or its update handoff.
                 continue
 
-    result = run_cli()
-    # The child may have replaced updater.py with the newly verified release.
-    from pre_vnc.updater import DEPENDENCY_HANDOFF_EXIT, finish_pending_dependency_install
-    if result != DEPENDENCY_HANDOFF_EXIT:
-        return result
-    try:
-        print("Finishing the update in this terminal. No administrator prompt is needed.", flush=True)
-        finish_pending_dependency_install(PROJECT_ROOT)
-    except (RuntimeError, OSError) as exc:
-        print(f"Update failed: {exc}", file=sys.stderr, flush=True)
-        return 1
-    return run_cli() if not sys.argv[1:] else 0
+    updated = False
+    while True:
+        result = run_cli(updated=updated)
+        # The child may have replaced updater.py with the newly verified release.
+        from pre_vnc import updater
+        if result != updater.DEPENDENCY_HANDOFF_EXIT:
+            return result
+        if updated:
+            from importlib import reload
+            updater = reload(updater)
+        from pre_vnc.terminal import dependency_update_screen, update_bar
+        try:
+            if not sys.argv[1:] and sys.stdin.isatty() and sys.stdout.isatty():
+                dependency_update_screen('PC Remote Desktop',
+                    lambda **options: updater.finish_pending_dependency_install(PROJECT_ROOT, **options))
+            else:
+                updater.finish_pending_dependency_install(PROJECT_ROOT,
+                    progress=lambda step, label: print(update_bar(step, label), flush=True))
+        except (RuntimeError, OSError) as exc:
+            print(f"Update failed: {exc}", file=sys.stderr, flush=True)
+            return 1
+        if sys.argv[1:]:
+            print(update_bar(4, 'Update complete. Dependencies verified; preferences kept.'), flush=True)
+            return 0
+        updated = True
 
 
 if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
@@ -107,7 +130,7 @@ from pre_vnc.gateway import create_app, STREAMING_KEY  # noqa: E402
 from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
-from pre_vnc.terminal import run_menu  # noqa: E402
+from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
 )
@@ -579,8 +602,9 @@ def legacy_status(root: Path, port=6080):
             body = response.read(65536).decode("utf-8")
         if body != expected:
             return None
-        matches = URL_RE.findall((root / "logs" / "launch.log").read_text(encoding="utf-8"))
-        return {"phase": "legacy", "url": matches[-1] if matches else None}
+        # A matching login page proves only that a legacy gateway is present.
+        # Old logs may refer to an expired tunnel or a different installation.
+        return {"phase": "legacy", "url": None}
     except (OSError, ValueError):
         return None
 
@@ -655,7 +679,7 @@ def update_background(root: Path):
         raise ConfigurationError(str(exc)) from exc
 
 
-def repository_update(root: Path, check_only=False):
+def repository_update(root: Path, check_only=False, *, progress=None):
     from pre_vnc.updater import check_updates, update
     if check_only:
         result = check_updates(root)
@@ -668,7 +692,7 @@ def repository_update(root: Path, check_only=False):
     if current.get('phase') in {'running','starting','legacy'} and not current.get('live_updates'):
         raise ConfigurationError('Stop this older bridge before updating; it cannot safely apply live updates.')
     return update(root, active=current.get('phase') in {'running','starting'},
-                  apply_live=lambda: update_background(root))
+                  apply_live=lambda: update_background(root), progress=progress)
 
 
 def main() -> None:
@@ -702,15 +726,25 @@ def main() -> None:
             start_background(root, args.skip_ultravnc_preflight)
         elif args.update:
             update_background(root)
-        elif args.upgrade or args.check_updates:
-            print(repository_update(root, check_only=args.check_updates), flush=True)
+        elif args.check_updates:
+            print(repository_update(root, check_only=True), flush=True)
+        elif args.upgrade:
+            def progress(step, label, *, transfer=None):
+                # Avoid a line per download chunk in log-oriented command mode.
+                if transfer is None or transfer[0] == 0:
+                    print(update_bar(step, label), flush=True)
+            print(update_bar(4, repository_update(root, progress=progress)), flush=True)
         elif args.status:
             status = control(root) or legacy_status(root)
             show_status(status) if status else print('Bridge is not running.', flush=True)
         else:
+            message = ''
+            if os.environ.pop(UPDATE_COMPLETED, None) == '1':
+                message = update_bar(4, 'Update complete. Dependencies verified; preferences kept.')
             run_menu('PC Remote Desktop', lambda: menu_status(root),
                      lambda: start_background(root, args.skip_ultravnc_preflight),
-                     lambda: stop_background(root), update=lambda: repository_update(root))
+                     lambda: stop_background(root), message=message,
+                     update=lambda progress: repository_update(root, progress=progress))
     except DependencyUpdateStarted:
         raise SystemExit(DEPENDENCY_HANDOFF_EXIT) from None
     except KeyboardInterrupt:

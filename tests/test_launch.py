@@ -307,7 +307,7 @@ def test_stopped_service_force_removes_legacy_desktop_children(
     ]
 
 
-def test_runtime_forwarding_waits_for_child_cleanup(monkeypatch, capsys) -> None:
+def test_runtime_forwarding_waits_for_child_cleanup(monkeypatch, capsys, tmp_path) -> None:
     waits = iter([KeyboardInterrupt(), 0])
     commands = []
 
@@ -319,10 +319,49 @@ def test_runtime_forwarding_waits_for_child_cleanup(monkeypatch, capsys) -> None
             return result
 
     monkeypatch.setattr("launch.sys.argv", ["launch.py", "--check"])
+    monkeypatch.setattr("launch.sys.executable", str(tmp_path / "other-python.exe"))
     monkeypatch.setattr("launch.subprocess.Popen", lambda command, **kwargs: commands.append(command) or Child())
     assert forward_to_project_python() == 0
     assert commands[0][-1] == "--check"
     assert "Starting with project Python" in capsys.readouterr().out
+
+
+def test_interactive_dependency_handoff_returns_to_menu_in_same_terminal(monkeypatch):
+    import launch
+    from pre_vnc import terminal, updater
+
+    events = []
+    codes = iter([updater.DEPENDENCY_HANDOFF_EXIT, 0])
+
+    class Child:
+        def wait(self):
+            code = next(codes)
+            events.append(('child-exited', code))
+            return code
+
+    def spawn(command, **options):
+        assert set(options) == {'env'}  # Foreground, same input/output; no new console.
+        events.append(('child-started', options['env'].get(launch.UPDATE_COMPLETED)))
+        return Child()
+
+    def screen(title, install):
+        assert events[-1] == ('child-exited', updater.DEPENDENCY_HANDOFF_EXIT)
+        install(progress=lambda *args: None, output=lambda line: None)
+
+    def finish(root, *, progress, output):
+        assert callable(progress) and callable(output)
+        events.append(('installed-and-verified', root))
+
+    monkeypatch.setattr(launch.sys, 'argv', ['launch.py'])
+    monkeypatch.setattr(launch.sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr(launch.sys.stdout, 'isatty', lambda: True)
+    monkeypatch.setattr(launch.subprocess, 'Popen', spawn)
+    monkeypatch.setattr(terminal, 'dependency_update_screen', screen)
+    monkeypatch.setattr(updater, 'finish_pending_dependency_install', finish)
+    assert forward_to_project_python() == 0
+    assert events == [('child-started', None), ('child-exited', updater.DEPENDENCY_HANDOFF_EXIT),
+                      ('installed-and-verified', launch.PROJECT_ROOT), ('child-started', '1'),
+                      ('child-exited', 0)]
 
 
 def test_check_mode_has_no_service_or_port_mutations(monkeypatch, tmp_path, capsys) -> None:

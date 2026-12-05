@@ -128,14 +128,35 @@ def test_accountless_release_update_preserves_preferences_and_pairing(release):
             "logs/runtime/pairing.bin",
         )
     }
-    applied = []
+    applied, stages = [], []
     assert "same URL" in releases.update_package(
-        root, active=True, apply_live=lambda: applied.append(True), get=get
+        root, active=True, apply_live=lambda: applied.append(True), get=get,
+        progress=lambda step, label, **details: stages.append((step, details.get("transfer"))),
     )
     assert applied == [True]
+    size = len(get("fixture.enc", releases.MAX_ARCHIVE))
+    assert stages == [(0, None), (1, (0, size)), (1, (size, size)),
+                      (2, None), (2, None), (3, None)]
     assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
     assert all((root / n).read_bytes() == data for n, data in preserved.items())
     assert "Already" in releases.update_package(root, get=get)
+
+
+def test_release_download_reports_chunks_and_keeps_size_limit(monkeypatch):
+    from io import BytesIO
+
+    package = b"x" * (512 * 1024 + 7)
+    class Opener:
+        def open(self, request, timeout):
+            return BytesIO(package)
+    monkeypatch.setattr(releases.urllib.request, "build_opener", lambda *args: Opener())
+    received = []
+    url = "https://github.com/example/example/releases/download/test/package.enc"
+    assert releases.fetch(url, len(package), on_bytes=received.append) == package
+    assert received == [256 * 1024, 512 * 1024, len(package)]
+    with pytest.raises(RuntimeError, match="size limit"):
+        releases.fetch(url, 10, on_bytes=received.append)
+    assert received[-1] == 11  # Reads one byte past the limit, not the whole asset.
 
 
 def test_bad_signature_or_wrong_key_installs_nothing(release):

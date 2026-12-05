@@ -131,7 +131,7 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, limit):
+def fetch(url, limit, *, on_bytes=None):
     target = urllib.parse.urlsplit(url)
     if (
         target.scheme != "https"
@@ -145,7 +145,17 @@ def fetch(url, limit):
     )
     try:
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=30) as response:
-            data = response.read(limit + 1)
+            if on_bytes is None:
+                data = response.read(limit + 1)
+            else:
+                buffer = io.BytesIO()
+                while buffer.tell() <= limit:
+                    chunk = response.read(min(256 * 1024, limit + 1 - buffer.tell()))
+                    if not chunk:
+                        break
+                    buffer.write(chunk)
+                    on_bytes(buffer.tell())
+                data = buffer.getvalue()
         if len(data) > limit:
             raise RuntimeError("Update download exceeds its safe size limit.")
         return data
@@ -429,7 +439,7 @@ def apply_files(root, files, before_write=None, *, initial_access=False, clean_p
     return backup
 
 
-def update_package(root, *, active=False, apply_live=None, install_components=None, get=fetch):
+def update_package(root, *, active=False, apply_live=None, install_components=None, get=None, progress=None):
     with update_lock(root):
         return _update_package(
             root,
@@ -437,10 +447,11 @@ def update_package(root, *, active=False, apply_live=None, install_components=No
             apply_live=apply_live,
             install_components=install_components,
             get=get,
+            progress=progress,
         )
 
 
-def _update_package(root, *, active=False, apply_live=None, install_components=None, get=fetch):
+def _update_package(root, *, active=False, apply_live=None, install_components=None, get=None, progress=None):
     from .package_recovery import recover
 
     recover(root, already_locked=True)
@@ -453,12 +464,28 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         save_install_state,
     )
 
-    info = latest(root, get=get)
+    if progress:
+        progress(0, 'Checking signed release feed')
+    info = latest(root, get=get or fetch)
     state = install_state(root)
     pending = state.get("pending") or state.get("digest") != dependency_digest(root)
     if not info["behind"] and not pending:
         return "Already up to date."
-    encrypted = get(info["download"], MAX_ARCHIVE)
+    size = info["manifest"]["encrypted_bytes"]
+
+    def report_download(received):
+        progress(1, 'Downloading update', transfer=(received, size))
+
+    if progress:
+        report_download(0)
+    if get is None:
+        encrypted = fetch(info["download"], MAX_ARCHIVE, on_bytes=report_download if progress else None)
+    else:
+        encrypted = get(info["download"], MAX_ARCHIVE)
+        if progress:
+            report_download(len(encrypted))
+    if progress:
+        progress(2, 'Verifying downloaded package')
     files = inspect_archive(decrypt(root, encrypted, info["manifest"]))
     if json.loads(files["project.json"])["version"] != info["version"]:
         raise RuntimeError("Package version differs from its signed release.")
@@ -496,6 +523,8 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         raise RuntimeError(
             "Stop the bridge before this launcher/update-system change. Nothing was replaced."
         )
+    if progress:
+        progress(2, 'Installing verified program files')
     backup = apply_files(
         root,
         files,
@@ -506,6 +535,8 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
     if needs_setup:
         save_install_state(root, {**state, "pending": True, "package_backup": str(backup)})
         try:
+            if progress:
+                progress(3, 'Preparing to install dependencies')
             (install_components or install_dependencies)(root)
         except DependencyUpdateStarted:
             raise
@@ -519,6 +550,8 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
             raise RuntimeError("Dependency verification incomplete; retry Update.")
         return "Release updated. Dependencies verified automatically; preferences kept."
     if active and apply_live:
+        if progress:
+            progress(3, 'Applying update to the running bridge')
         apply_live()
         return "Release updated at the same URL; preferences kept."
     return "Release updated; preferences kept. Changes take effect on next launch."

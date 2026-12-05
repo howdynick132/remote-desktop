@@ -1,30 +1,156 @@
 # Requires Windows PowerShell 5.1, supplied with Windows 11.
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [int]$WaitForPid = 0,[string]$InstallRoot='')
+param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [int]$WaitForPid = 0,[string]$InstallRoot='', [string]$InvokingUserSid='')
 
 $ErrorActionPreference = 'Stop'
+# setup.cmd can inherit PowerShell 7's module path over SSH. Load the inbox
+# Windows PowerShell modules first in this process (no registry/profile edit).
+if ($PSVersionTable.PSVersion.Major -eq 5) {
+    $env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath
+}
 $SetupRoot = $PSScriptRoot
 $SetupImportRoot=$PSScriptRoot
+$PreviousInstall=$null
+. (Join-Path $SetupImportRoot 'scripts\remote_paths.ps1')
 
 function Find-LegacyInstall([string]$ShimPath='') {
     $explicitShim=[bool]$ShimPath
     if(!$ShimPath){$ShimPath=Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'}
     $candidates=@()
-    if(Test-Path -LiteralPath $ShimPath){
-        $content=[IO.File]::ReadAllText($ShimPath)
-        if($content -match '"([^"\r\n]+)\\launch\.(?:py|cmd)"'){$candidates+= [IO.Path]::GetFullPath($Matches[1].Replace('%%','%'))}
+    $wrappers = @($ShimPath)
+    if (!$explicitShim) {
+        $wrappers += [IO.Path]::ChangeExtension($ShimPath, 'bat')
+        $loginHome=[Environment]::GetFolderPath('UserProfile')
+        $wrappers += (Join-Path $loginHome 'remote.cmd'),(Join-Path $loginHome 'remote.bat')
+        foreach ($dir in ($env:Path -split ';')) {
+            $dir = [Environment]::ExpandEnvironmentVariables($dir.Trim().Trim('"'))
+            if ($dir -notmatch '^[a-z]:\\') { continue }
+            $wrappers += [IO.Path]::Combine($dir,'remote.cmd'), [IO.Path]::Combine($dir,'remote.bat')
+        }
+    }
+    foreach ($wrapper in ($wrappers | Select-Object -Unique)) {
+        $found = Get-RemoteWrapperRoot $wrapper
+        if ($found) { $candidates += $found }
     }
     if(!$explicitShim){
-        $task=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue
+        $task=Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue
         if($task){$candidates+= @($task.Actions|Where-Object {$_.WorkingDirectory}|ForEach-Object {[IO.Path]::GetFullPath($_.WorkingDirectory)})}
     }
     $valid=@($candidates|Select-Object -Unique|Where-Object {
         (Test-Path -LiteralPath (Join-Path $_ 'launch.py')) -and
         (Test-Path -LiteralPath (Join-Path $_ 'config\private.txt'))
     })
-    if($valid.Count -gt 1){throw 'Multiple previous installations found. Rerun setup.ps1 -InstallRoot with the folder to upgrade.'}
+    if($valid.Count -gt 1 -and !$explicitShim){
+        $homeRoot=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'remotedesktop'
+        $marker=Join-Path $homeRoot 'config\profile-install-origin.txt'
+        if ($valid -contains $homeRoot -and (Test-Path -LiteralPath $marker -PathType Leaf)) {
+            Assert-PlainSetupPath $marker
+            $origin=[IO.File]::ReadAllText($marker)
+            if ($valid.Count -eq 2 -and $valid -contains $origin) {
+                if ($task -and (Test-RelocationTask $task $origin)) { return $origin }
+                if ((Get-RemoteWrapperRoot $ShimPath) -eq $homeRoot -and (!$task -or (Test-RelocationTask $task $homeRoot))) { return $homeRoot }
+            }
+        }
+    }
+    if($valid.Count -gt 1){throw 'Multiple previous installations found. Rerun setup.cmd -InstallRoot with the folder to import.'}
     if($valid.Count -eq 1){return $valid[0]}
     return $null
+}
+
+function Get-ProfileInstallPlan([string]$ProfileDirectory = [Environment]::GetFolderPath('UserProfile')) {
+    $destination = Join-Path $ProfileDirectory 'remotedesktop'
+    $legacy = if ($InstallRoot) { [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\') } else { Find-LegacyInstall }
+    if (Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf) {
+        if ($legacy -and $legacy -ne $SetupRoot -and $SetupRoot -ne $destination) { throw 'Two installs contain settings. Use a clean extracted ZIP.' }
+        if (!$legacy) { $legacy=$SetupRoot }
+    }
+    $hasPrevious = Test-Path -LiteralPath (Join-Path $destination 'config\private.txt') -PathType Leaf
+    if (!$legacy -and $hasPrevious) { $legacy=$destination }
+    [pscustomobject]@{Destination=$destination; Legacy=$legacy; Previous=$(if ($legacy -and $legacy -ne $destination) {$legacy});
+        Overlay=($hasPrevious -and $SetupRoot -ne $destination)}
+}
+
+function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
+    Assert-SetupPlatform
+    Assert-PackageIntegrity
+    Assert-PlainSetupPath $Destination
+    $inventoryName = 'package-manifest.json'
+    $manifest = Get-Content -LiteralPath (Join-Path $SetupRoot $inventoryName) -Raw | ConvertFrom-Json
+    if ($Previous) {
+        Assert-PlainSetupPath $Previous
+        if ((Test-Path -LiteralPath (Join-Path $Previous '.git')) -or
+            !(Test-Path -LiteralPath (Join-Path $Previous 'launch.py') -PathType Leaf) -or
+            !(Test-Path -LiteralPath (Join-Path $Previous 'config\private.txt') -PathType Leaf)) {
+            throw 'The previous folder is not a packaged Remote Desktop installation. Developer checkouts are left in place.'
+        }
+        $oldMeta = Join-Path $Previous 'project.json'
+        if (Test-Path -LiteralPath $oldMeta) {
+            $old = Get-Content -LiteralPath $oldMeta -Raw | ConvertFrom-Json
+            $new = Get-Content -LiteralPath (Join-Path $SetupRoot 'project.json') -Raw | ConvertFrom-Json
+            if ([version]$old.version -gt [version]$new.version) { throw 'Refusing to install an older version.' }
+        }
+    }
+    if (!$Previous -and (Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue)) {
+        throw 'An existing console task could not be matched to a prior installation. Specify its old folder with -InstallRoot. Nothing replaced.'
+    }
+    if (Test-Path -LiteralPath $Destination) {
+        if (Test-Path -LiteralPath (Join-Path $Destination '.git')) { throw 'Refusing to overwrite a developer checkout.' }
+        if ($Previous -and $Previous -ne $Destination) {
+            $marker = Join-Path $Destination 'config\profile-install-origin.txt'
+            Assert-PlainSetupPath $marker
+            if (!(Test-Path -LiteralPath $marker -PathType Leaf) -or [IO.File]::ReadAllText($marker) -ne $Previous) {
+                throw 'The destination and a separate installation both exist. Nothing merged. Extract the ZIP outside the destination and resolve the folder conflict first.'
+            }
+        }
+        if ($Destination -eq $SetupRoot -or ((Test-Path -LiteralPath (Join-Path $Destination 'launch.py')) -and
+            (Test-Path -LiteralPath (Join-Path $Destination 'config\private.txt')))) { return }
+        $inventory = Join-Path $Destination $inventoryName
+        if ((Test-Path -LiteralPath $inventory -PathType Leaf) -and
+            (Get-FileHash -LiteralPath $inventory).Hash -eq (Get-FileHash -LiteralPath (Join-Path $SetupRoot $inventoryName)).Hash) {
+            & { $SetupRoot=$Destination; Assert-PackageIntegrity }
+            return
+        }
+        throw "The destination already exists and is not a recognized install: $Destination. Nothing overwritten."
+    }
+    if ($Previous) { & { $SetupRoot=$Previous; Prepare-DependencyUpdate } }
+    $stage = Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.remotedesktop-install-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+    try {
+        # Deny broad inherited access before copying any local credentials.
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        & "$env:SystemRoot\System32\icacls.exe" $stage /inheritance:r /grant:r ('*' + $sid + ':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+        if ($LASTEXITCODE) { throw 'Could not protect the staging directory.' }
+        foreach ($entry in $manifest.files) {
+            if ([IO.Path]::IsPathRooted($entry.path) -or $entry.path -match '(^|[\\/])\.\.([\\/]|$)|:') {
+                throw 'Refusing non-relative package path.'
+            }
+            $from = Join-Path $SetupRoot $entry.path
+            $to = Join-Path $stage $entry.path
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
+            [IO.File]::Copy($from, $to)
+        }
+        [IO.File]::Copy((Join-Path $SetupRoot $inventoryName), (Join-Path $stage $inventoryName))
+        if ($Previous) {
+            foreach ($rel in @('config\private.txt','config\streaming.json','config\turn.private.json','config\vnc-compat.private.json','config\update-access.json',
+                  'logs\runtime\engine-secrets.json','logs\runtime\moonlight-config.json','logs\runtime\moonlight-data.json','logs\runtime\sunshine-state.json',
+                  'logs\runtime\sunshine.conf','logs\runtime\sunshine-apps.json','logs\runtime\sunshine-key.pem','logs\runtime\sunshine-cert.pem','logs\runtime\pairing.bin')) {
+                $from = Join-Path $Previous $rel
+                Assert-PlainSetupPath $from
+                if (!(Test-Path -LiteralPath $from -PathType Leaf)) { continue }
+                $to = Join-Path $stage $rel
+                if ($rel -eq 'config\update-access.json' -and (Test-Path -LiteralPath $to) -and
+                    (Get-FileHash -LiteralPath $to).Hash -ne (Get-FileHash -LiteralPath $from).Hash) {
+                    $manifest.files = @($manifest.files | Where-Object path -ne 'config/update-access.json')
+                    [IO.File]::WriteAllText((Join-Path $stage $inventoryName), ($manifest | ConvertTo-Json -Depth 8))
+                }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
+                [IO.File]::Copy($from,$to,$true)
+            }
+            [IO.File]::WriteAllText((Join-Path $stage 'config\profile-install-origin.txt'), $Previous)
+        }
+        & { $SetupRoot=$stage; Assert-PackageIntegrity }
+        [IO.Directory]::Move($stage,$Destination)
+    } catch { throw "Profile installation did not finish. Original files were kept. Staging folder: $stage. $($_.Exception.Message)" }
 }
 
 function Test-Administrator {
@@ -241,7 +367,10 @@ function Prepare-DependencyUpdate {
     # only this installation's task before pip can replace those DLLs.
     $task = Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue
     if ($task) {
-        if (@($task.Actions | Where-Object { $_.WorkingDirectory -and [IO.Path]::GetFullPath($_.WorkingDirectory).TrimEnd('\') -eq $prefix.TrimEnd('\') }).Count -eq 0) {
+        if ($PreviousInstall -and @($task.Actions | Where-Object WorkingDirectory -eq $PreviousInstall).Count -gt 0 -and
+            !(Test-RelocationTask $task $PreviousInstall)) { throw 'Unrecognized old console task; nothing rebound.' }
+        if (@($task.Actions | Where-Object { $_.WorkingDirectory -and [IO.Path]::GetFullPath($_.WorkingDirectory).TrimEnd('\') -eq $prefix.TrimEnd('\') }).Count -eq 0 -and
+            !(Test-RelocationTask $task $PreviousInstall)) {
             throw 'A different installation owns the console worker. It was not stopped.'
         }
         if ($task.State -in @('Running','Queued')) { Stop-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' }
@@ -408,14 +537,22 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     Invoke-SetupCommand $venv @('-m', 'pip', 'check', '--disable-pip-version-check')
     Invoke-SetupCommand $venv @((Join-Path $SetupRoot 'launch.py'), '--check')
     Invoke-SetupCommand (Join-Path $tools 'cloudflared.exe') @('--version')
-    if (!$PreserveExisting -or !$UpdateOnly) { Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') }
+    $commandOptions = @{}
+    if ($PreviousInstall) {
+        $commandOptions.PreviousRoot=$PreviousInstall
+        $updateOptions.PreviousRoot=$PreviousInstall
+    }
     if (!$PreVncOnly) { Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_console_agent.ps1') @() $updateOptions }
+    elseif ($PreviousInstall -and (Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -ErrorAction SilentlyContinue)) {
+        Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_console_agent.ps1') @() ($updateOptions + @{LeaveStopped=$true})
+    }
+    if (!$PreserveExisting -or !$UpdateOnly) { Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') @() $commandOptions }
     Invoke-SetupCommand $venv @('-m', 'pre_vnc.updater', '--record-install')
     Write-Host ''
     Write-Host 'Setup complete. In a NEW terminal or SSH connection, run remote from anywhere.'
     Write-Host 'Select Start, open the printed URL, and enter the bridge password you chose.'
     Write-Host 'For lock/login access, sign in with THIS PC''s own Windows account.'
-    Write-Host 'Keep this folder in place. The console task points to it.'
+    Write-Host "Installed folder (keep in place): $SetupRoot"
 }
 
 function Test-ExistingInstallation {
@@ -596,6 +733,9 @@ function Invoke-RemoteDesktopSetup {
 # Functions can be loaded into an isolated setup test without executing installation.
 if ($MyInvocation.InvocationName -ne '.') {
     try {
+        if ($ElevatedChild -and $InvokingUserSid -and $InvokingUserSid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+            throw 'Setup was elevated as a different user. Nothing installed. Run setup under the Windows administrator account that will use remote over SSH.'
+        }
         if ($WaitForPid -gt 0) {
             $parent = Get-Process -Id $WaitForPid -ErrorAction SilentlyContinue
             if ($parent -and !$parent.WaitForExit(30000)) { throw 'The menu has not exited. Close it, then retry Update.' }
@@ -609,6 +749,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         if (!$CheckOnly -and !(Test-Administrator)) {
             $arguments = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" -ElevatedChild' -f $PSCommandPath
+            $arguments += ' -InvokingUserSid ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             if ($PreVncOnly) { $arguments += ' -PreVncOnly' }
             if ($UpdateOnly) { $arguments += ' -UpdateOnly' }
             if ($InstallRoot) { $arguments += (' -InstallRoot "{0}"' -f $InstallRoot.Replace('"','')) }
@@ -617,22 +758,13 @@ if ($MyInvocation.InvocationName -ne '.') {
             exit $process.ExitCode
         }
         $MigrationSource = $null
-        if (!$CheckOnly -and !$UpdateOnly) {
-            $destination=if($InstallRoot){[IO.Path]::GetFullPath($InstallRoot)}else{Find-LegacyInstall}
-            if($destination -and $destination.TrimEnd('\') -ne $SetupRoot.TrimEnd('\')) {
-                if (!$InstallRoot -and (Test-ExistingInstallation)) {
-                    throw 'Two installation folders contain local settings. Use setup.cmd -InstallRoot with the folder you want to upgrade.'
-                }
-                Assert-PackageIntegrity
-                Assert-PlainSetupPath $destination
-                if ((Test-Path -LiteralPath (Join-Path $destination '.git')) -or
-                    !(Test-Path -LiteralPath (Join-Path $destination 'launch.py') -PathType Leaf) -or
-                    !(Test-Path -LiteralPath (Join-Path $destination 'config\private.txt') -PathType Leaf)) {
-                    throw 'The selected folder is not a previous non-Git Remote Desktop installation. Nothing replaced.'
-                }
-                $MigrationSource = $SetupRoot
-                $SetupRoot=$destination
-            }
+        if (!$CheckOnly -and !$UpdateOnly -and (Test-Path -LiteralPath (Join-Path $SetupRoot 'package-manifest.json'))) {
+            $plan = Get-ProfileInstallPlan
+            $PreviousInstall = $plan.Previous
+            Initialize-ProfileHome $plan.Destination $plan.Legacy
+            if ($plan.Overlay) { $MigrationSource = $SetupRoot }
+            $SetupRoot=$plan.Destination
+            Write-Host "Installation folder: $SetupRoot"
         }
         Invoke-RemoteDesktopSetup
         if ($ElevatedChild -and !$UpdateOnly) { Read-Host 'Press Enter to close setup' | Out-Null }

@@ -1,6 +1,7 @@
-param([switch]$PreserveLocalState)
+param([switch]$PreserveLocalState, [string]$PreviousRoot='', [switch]$LeaveStopped)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'remote_paths.ps1')
 $python = Join-Path $projectRoot '.venv\Scripts\pythonw.exe'
 if (!(Test-Path -LiteralPath $python)) { throw 'Project pythonw runtime missing.' }
 $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -8,17 +9,19 @@ $existing = if ($PreserveLocalState) { Get-ScheduledTask -TaskName 'PreVNC-Conso
 if ($existing) {
     $owned = @($existing.Actions | Where-Object { $_.WorkingDirectory -and
         [IO.Path]::GetFullPath($_.WorkingDirectory).TrimEnd('\') -eq $projectRoot.TrimEnd('\') })
-    if ($owned.Count -ne 1 -or @($existing.Actions).Count -ne 1) {
+    $relocating = Test-RelocationTask $existing $PreviousRoot
+    if (!$relocating -and ($owned.Count -ne 1 -or @($existing.Actions).Count -ne 1)) {
         throw 'The existing console task belongs to a different installation or has multiple actions. It was not changed.'
     }
-    if ($owned[0].Execute.Trim('"') -ne $python -or $owned[0].Arguments -ne '-m pre_vnc.console_agent') {
+    if ($relocating -or $owned[0].Execute.Trim('"') -ne $python -or $owned[0].Arguments -ne '-m pre_vnc.console_agent') {
         $updatedAction = New-ScheduledTaskAction -Execute $python -Argument '-m pre_vnc.console_agent' -WorkingDirectory $projectRoot
-        Set-ScheduledTask -InputObject $existing -Action $updatedAction | Out-Null
+        Set-ScheduledTask -TaskName $existing.TaskName -TaskPath $existing.TaskPath -Action $updatedAction | Out-Null
     }
-    if ($existing.State -ne 'Disabled') { Start-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' }
+    if (!$LeaveStopped -and $existing.State -ne 'Disabled') { Start-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' }
     Write-Output 'Existing console agent verified; its account and settings were preserved.'
     return
 }
+if ($LeaveStopped) { return }
 $action = New-ScheduledTaskAction -Execute $python -Argument '-m pre_vnc.console_agent' -WorkingDirectory $projectRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
 $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited

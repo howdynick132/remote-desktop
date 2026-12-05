@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -99,7 +100,10 @@ def test_dependency_update_installs_and_verifies_without_manual_setup(repository
         assert install_state(root)['pending']
         assert (root/'requirements.txt').exists()
         record_dependency_install(root)
-    assert 'installed and verified automatically' in update(client, install_components=installer)
+    progress = []
+    assert 'installed and verified automatically' in update(
+        client, install_components=installer, progress=lambda step, label: progress.append(step))
+    assert progress == [0, 1, 2, 3]
     assert installed == [client]
     assert not install_state(client)['pending']
     assert 'Already' in update(client)
@@ -166,6 +170,55 @@ def test_stdlib_parent_runs_noninteractive_setup_in_same_terminal(tmp_path, monk
     monkeypatch.setattr('pre_vnc.updater.subprocess.run', setup)
     finish_pending_dependency_install(tmp_path)
     assert len(calls) == 1 and not install_state(tmp_path)['pending']
+
+
+def test_stdlib_parent_streams_setup_output_before_verification(tmp_path, monkeypatch):
+    from pre_vnc.updater import finish_pending_dependency_install
+    save_install_state(tmp_path, {'pending': True})
+    events = []
+    class Setup:
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        stdout = iter(['Checking pins\n', 'Checking packages\n'])
+        def wait(self):
+            assert events[-1] == 'Checking packages\n'
+            record_dependency_install(tmp_path)
+            return 0
+    def spawn(command, **options):
+        assert '-NonInteractive' in command
+        assert options['stdin'] == subprocess.DEVNULL
+        assert options['stdout'] == subprocess.PIPE
+        assert options['stderr'] == subprocess.STDOUT
+        assert 'creationflags' not in options
+        return Setup()
+    monkeypatch.setattr('pre_vnc.updater.subprocess.Popen', spawn)
+    finish_pending_dependency_install(tmp_path, progress=lambda step, label: events.append(label),
+                                      output=events.append)
+    assert events == ['Installing dependencies (no administrator prompt)', 'Checking pins\n',
+                      'Checking packages\n', 'Verifying installed dependencies']
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell dependency handoff')
+def test_interactive_dependency_progress_through_real_powershell(tmp_path):
+    from pre_vnc.updater import finish_pending_dependency_install
+
+    script = tmp_path / 'setup.ps1'
+    script.write_text(
+        "param([switch]$UpdateOnly)\nif (!$UpdateOnly) { exit 7 }\n"
+        "Write-Host 'Validating test dependencies'\n"
+        "[IO.File]::Copy((Join-Path $PSScriptRoot 'verified.json'), "
+        "(Join-Path $PSScriptRoot 'config\\update-state.json'), $true)\n",
+        encoding='ascii',
+    )
+    (tmp_path / 'verified.json').write_text(json.dumps({
+        'pending': False, 'digest': dependency_digest(tmp_path),
+    }), encoding='ascii')
+    save_install_state(tmp_path, {'pending': True})
+    events = []
+    finish_pending_dependency_install(tmp_path, output=lambda line: events.append(line.strip()),
+                                      progress=lambda _, label: events.append(label))
+    assert events == ['Installing dependencies (no administrator prompt)',
+                      'Validating test dependencies', 'Verifying installed dependencies']
 
 
 def test_handoff_pending_marker_survives_menu_exit(repository):
@@ -245,8 +298,9 @@ def test_menu_restores_terminal_before_dependency_handoff_exits():
         def __enter__(self): return self
         def __exit__(self, *args): restored.append(True)
         def draw(self, frame): pass
+        def discard_input(self): pass
         def read_key(self, timeout): return next(events)
-    def handoff():
+    def handoff(progress):
         raise DependencyUpdateStarted()
     with pytest.raises(DependencyUpdateStarted):
         run_menu('Remote', lambda:{'phase':'stopped'}, lambda:None, lambda:None,

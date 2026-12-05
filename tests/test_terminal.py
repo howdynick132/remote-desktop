@@ -4,7 +4,7 @@ import unittest
 import time
 from unittest.mock import patch
 
-from pre_vnc.terminal import Terminal, menu_actions, render, run_menu
+from pre_vnc.terminal import Terminal, dependency_update_screen, menu_actions, render, run_menu
 
 
 class MenuTests(unittest.TestCase):
@@ -125,11 +125,58 @@ class MenuTests(unittest.TestCase):
             def __exit__(self, *_): pass
             def read_key(self, timeout): return next(events)
             def draw(self, frame): frames.append(frame)
+            def discard_input(self): actions.append('discard-input')
+        def update(progress):
+            actions.append('update')
+            progress(1, 'Downloading update', transfer=(5, 10))
+            progress(2, 'Installing verified program files')
+            return 'Updated.'
         run_menu('Remote', lambda:{'phase':'stopped'}, lambda:None, lambda:None,
-                 update=lambda:actions.append('update') or 'Up to date.',
+                 update=update,
                  terminal_factory=Fake, interactive=True)
-        self.assertEqual(actions, ['update'])
-        self.assertTrue(any('Up to date.' in frame for frame in frames))
+        self.assertEqual(actions, ['update', 'discard-input'])
+        self.assertTrue(any('50% downloaded' in frame and 'controls resume' in frame for frame in frames))
+        self.assertTrue(any('Installing verified program files' in frame and '> Update' in frame for frame in frames))
+        self.assertIn('Update [########################] Updated.', frames[-1])
+        self.assertIn('Up/Down + Enter', frames[-1])
+
+    def test_update_error_returns_to_menu_without_showing_completion(self):
+        frames = []
+        events = iter(['down', 'down', 'enter', 'close'])
+        class Fake:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read_key(self, timeout): return next(events)
+            def draw(self, frame): frames.append(frame)
+            def discard_input(self): pass
+        def update(progress):
+            progress(2, 'Verifying package')
+            raise RuntimeError('Invalid package')
+        run_menu('Remote', lambda: {'phase': 'stopped'}, lambda: None, lambda: None,
+                 update=update, terminal_factory=Fake, interactive=True)
+        self.assertIn('Error: Invalid package', frames[-1])
+        self.assertIn('Up/Down + Enter', frames[-1])
+        self.assertFalse(any('########################' in frame for frame in frames))
+
+    def test_dependency_screen_shows_installer_progress_and_retains_failure_output(self):
+        frames, events = [], []
+        class Fake:
+            def __enter__(self): return self
+            def __exit__(self, *_): events.append('restored')
+            def draw(self, frame): frames.append(frame)
+            def discard_input(self): events.append('discard-input')
+        def install(*, progress, output):
+            progress(3, 'Installing dependencies')
+            output('\x1bsetup could not verify dependencies\n')
+            raise RuntimeError('Setup failed')
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaisesRegex(RuntimeError, 'Setup failed'):
+                dependency_update_screen('Remote', install, terminal_factory=Fake)
+        self.assertEqual(events, ['discard-input', 'restored'])
+        self.assertIn('Installing dependencies', frames[-1])
+        self.assertIn('setup could not verify dependencies', stderr.getvalue())
+        self.assertNotIn('\x1b', stderr.getvalue())
+        self.assertNotIn('########################', frames[-1])
 
 
 if __name__ == '__main__':
