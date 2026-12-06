@@ -68,7 +68,8 @@ A friend PC gets a direct URL like `https://<name>.<id>.personal.serverregister.
 On start it checks whether TCP 8444 is reachable from the internet (your own router
 forward). If not, it prints `Port 8444 isn't forwarded, trying UPnP...` and tries UPnP. If
 neither works it stops with the exact fix: forward TCP 8444 to your PC's LAN IP, reserve that
-IP, or turn on UPnP. It never switches to Serveo by itself; run `remote --start --serveo` if
+IP, or turn on UPnP. If Windows asks whether to allow the app to make changes when you click Start (or after Update), click Yes so the firewall can allow port 8444. You do not need to open an administrator Command Prompt. If you click No, run Start again and click Yes.
+It never switches to Serveo by itself; run `remote --start --serveo` if
 you want Serveo.
 
 **Updating later:** `remote --check-updates`, then `remote --upgrade`.

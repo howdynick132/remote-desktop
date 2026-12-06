@@ -193,3 +193,79 @@ async def test_error_names_port_lan_ip_and_never_uses_serveo_when_nothing_works(
     assert "No UPnP gateway was found." in message
     assert maps == [8444]
     assert "Port 8444 isn't forwarded, trying UPnP..." in capsys.readouterr().out
+
+
+
+class _Run:
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    def __call__(self, command, capture_output=True, text=True, timeout=0):
+        self.calls.append(list(command))
+        result = self.results.pop(0)
+        return result if not callable(result) else result(command)
+
+
+def _completed(code=0, stdout="", stderr=""):
+    return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
+
+
+def test_firewall_rule_name_is_stable_for_default_port():
+    assert direct.firewall_rule_name(8444) == "Remote Desktop inbound 8444"
+    assert direct.firewall_rule_name(8448) == "Remote Desktop inbound 8444 8448"
+
+
+def test_elevate_command_uses_runas_and_waits(monkeypatch):
+    command = direct.elevate_add_firewall_rule_command(8444)
+    assert command[:5] == ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden"]
+    script = command[-1]
+    assert "-Verb RunAs" in script and "-Wait" in script
+    assert "WindowStyle Hidden" in script
+    assert "localport=8444" in script
+    assert "Remote Desktop inbound 8444" in script
+
+
+def test_ensure_firewall_skips_when_rule_exists(monkeypatch):
+    monkeypatch.setattr(direct, "firewall_rule_exists", lambda port: True)
+    runner = _Run([])
+    assert direct.ensure_firewall(8444, runner=runner, admin=False) is None
+    assert runner.calls == []
+
+
+def test_ensure_firewall_adds_without_prompt_when_already_admin(monkeypatch):
+    monkeypatch.setattr(direct, "firewall_rule_exists", lambda port: False)
+    runner = _Run([_completed(0, stdout="Ok.\n")])
+    messages = []
+    assert direct.ensure_firewall(8444, runner=runner, admin=True, output=messages.append) is None
+    assert runner.calls[0][0] == "netsh" and "add" in runner.calls[0]
+    assert not any("-Verb" in " ".join(c) or "powershell" in c for c in runner.calls)
+    assert messages == []
+
+
+def test_ensure_firewall_elevates_when_rule_missing_and_not_admin(monkeypatch):
+    seen = {"exists": 0}
+
+    def exists(port):
+        seen["exists"] += 1
+        # show, failed add, after UAC
+        return seen["exists"] >= 2
+
+    monkeypatch.setattr(direct, "firewall_rule_exists", exists)
+    runner = _Run([_completed(1, stderr="Access is denied."), _completed(0)])
+    messages = []
+    assert direct.ensure_firewall(8444, runner=runner, admin=False, output=messages.append) is None
+    assert runner.calls[0][0] == "netsh"
+    assert runner.calls[1][0] == "powershell" and "-Verb RunAs" in runner.calls[1][-1]
+    assert "Click Yes" in messages[0]
+
+
+def test_ensure_firewall_explains_cancelled_uac(monkeypatch):
+    monkeypatch.setattr(direct, "firewall_rule_exists", lambda port: False)
+    runner = _Run([
+        _completed(1, stderr="Access is denied."),
+        _completed(1223, stderr="The operation was canceled by the user."),
+    ])
+    error = direct.ensure_firewall(8444, runner=runner, admin=False, output=lambda *_: None)
+    assert error == direct.CANCELLED_FIREWALL
+    assert "click Yes" in error
