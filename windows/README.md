@@ -4,6 +4,13 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.10
+
+- Friend PCs use a direct `*.<id>.personal.serverregister.link:8444` URL with their own Let's Encrypt wildcard certificate.
+- A name service (`rd-names`) sets only that holder's DNS-only A and ACME TXT records after a valid access key.
+- Serveo is used only if the direct path fails its public self-check, with a clear reason and port-forward instructions.
+- `--set-key` accepts the key on the same line, uses a visible prompt, and strips pasted control characters.
+
 ### 0.5.3
 
 - Bound decoded-video output to one in-flight and one newest pending frame;

@@ -1,0 +1,16 @@
+{
+  "name": "rd-names",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "account_id": "106e79d33e82816a4258428c0827aa72",
+  "workers_dev": true,
+  "kv_namespaces": [
+    {
+      "binding": "HOLDERS",
+      "id": "65126450fd0f4c1c9f7cafe59a26e639"
+    }
+  ],
+  "vars": {
+    "ZONE_ID": "7c0f6814ba0897a69f63e3350e55a1ea"
+  }
+}

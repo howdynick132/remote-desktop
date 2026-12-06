@@ -203,7 +203,15 @@ function Find-SetupPython {
 function Get-VerifiedDownload($Spec) {
     $script:events.Add('download:' + $Spec.file)
     $path = Join-Path $cache $Spec.file
-    [IO.File]::WriteAllText($path, 'fixture-only-never-executed')
+    if ($Spec.file -like 'caddy_*.zip') {
+        $stage = Join-Path $cache 'caddy-fixture'
+        New-Item -ItemType Directory -Path $stage -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $stage 'caddy.exe'), 'fixture-caddy-never-executed')
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        Compress-Archive -LiteralPath (Join-Path $stage 'caddy.exe') -DestinationPath $path
+    } else {
+        [IO.File]::WriteAllText($path, 'fixture-only-never-executed')
+    }
     return $path
 }
 function Invoke-DependencyInstaller([string]$Path, [string]$Arguments) {

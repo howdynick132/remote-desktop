@@ -64,6 +64,9 @@ Older installs derived the VNC password from the bridge password in
 `config\private.txt`. If you do not know your VNC password, run
 `remote --set-password` from an administrator Command Prompt after setup.
 Then run `remote --set-key` and `remote --start` as above.
+A friend PC gets a direct URL like `https://<name>.<id>.personal.serverregister.link:8444`.
+If the public check fails, the app falls back to Serveo and prints why, including how to
+forward TCP 8444 and reserve the PC's LAN address.
 
 **Updating later:** `remote --check-updates`, then `remote --upgrade`.
 

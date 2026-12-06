@@ -137,6 +137,7 @@ from pre_vnc.background import (  # noqa: E402
 )
 from pre_vnc import access  # noqa: E402
 from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
+from pre_vnc.direct import DirectUnavailable, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
@@ -612,11 +613,22 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
                 await run_tunnelrunner(settings, port, ready)
                 return
             except TunnelRunnerUnavailable as exc:
-                notice = f"TunnelRunner unavailable ({exc}). Falling back to Serveo."
-                tunnel = "serveo"
-                if runtime:
-                    runtime.publish(tunnel=tunnel, fallback_notice=notice)
-                print(notice, flush=True)
+                if "was not found" in str(exc):
+                    try:
+                        await run_direct(settings, port, ready)
+                        return
+                    except DirectUnavailable as direct_exc:
+                        notice = f"Direct access is not reachable ({direct_exc}). Falling back to Serveo."
+                        tunnel = "serveo"
+                        if runtime:
+                            runtime.publish(tunnel=tunnel, fallback_notice=notice)
+                        print(notice, flush=True)
+                else:
+                    notice = f"TunnelRunner unavailable ({exc}). Falling back to Serveo."
+                    tunnel = "serveo"
+                    if runtime:
+                        runtime.publish(tunnel=tunnel, fallback_notice=notice)
+                    print(notice, flush=True)
         if tunnel == "serveo":
             await run_serveo(port, ready)
             return

@@ -596,6 +596,21 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     $tools = Join-Path $SetupRoot 'vendor\tools'
     New-Item -ItemType Directory -Path $tools -Force | Out-Null
     Copy-Item -LiteralPath $tunnel -Destination (Join-Path $tools 'cloudflared.exe') -Force
+    $caddyZip = Get-VerifiedDownload $lock.caddy
+    $caddyStage = Join-Path $SetupRoot ('vendor\installers\caddy-extract-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $caddyStage -Force | Out-Null
+    try {
+        Expand-Archive -LiteralPath $caddyZip -DestinationPath $caddyStage -Force
+        $caddyExe = Get-ChildItem -LiteralPath $caddyStage -Filter 'caddy.exe' -Recurse | Select-Object -First 1
+        if (!$caddyExe) { throw 'The Caddy download did not contain caddy.exe.' }
+        Copy-Item -LiteralPath $caddyExe.FullName -Destination (Join-Path $tools 'caddy.exe') -Force
+    }
+    finally { Remove-Item -LiteralPath $caddyStage -Recurse -Force -ErrorAction SilentlyContinue }
+    netsh advfirewall firewall show rule name="Remote Desktop inbound 8444" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        netsh advfirewall firewall add rule name="Remote Desktop inbound 8444" dir=in action=allow protocol=TCP localport=8444 profile=any | Out-Host
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not add the Windows Firewall rule for TCP 8444. Add it later if direct access is blocked.' }
+    }
     $uvncInstaller = Get-VerifiedDownload $lock.ultravnc
     $updateOptions = @{}
     if ($PreserveExisting) { $updateOptions.PreserveLocalState = $true }
