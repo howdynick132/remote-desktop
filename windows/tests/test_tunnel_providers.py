@@ -24,7 +24,7 @@ def fake_gateway(root):
 
 
 @pytest.mark.parametrize("failure", ["missing", "cli", "verification"])
-async def test_default_falls_back_to_serveo(monkeypatch, tmp_path, capsys, failure):
+async def test_default_never_falls_back_to_serveo(monkeypatch, tmp_path, capsys, failure):
     settings, app = fake_gateway(tmp_path / "Remotedesktop")
     monkeypatch.setattr(launch, "create_app", lambda settings: app)
     commands = []
@@ -42,8 +42,7 @@ async def test_default_falls_back_to_serveo(monkeypatch, tmp_path, capsys, failu
         raise tunnelrunner.TunnelRunnerUnavailable("synthetic HTTPS error")
 
     async def serveo(port, ready):
-        assert port > 0
-        ready("https://fixture.serveousercontent.com", 123)
+        pytest.fail("Serveo was selected without --serveo")
 
     if failure != "missing":
         script = tmp_path / "TunnelRunner" / "tunnelrunner.py"
@@ -51,23 +50,23 @@ async def test_default_falls_back_to_serveo(monkeypatch, tmp_path, capsys, failu
         script.touch()
     monkeypatch.setattr(tunnelrunner, "_command", command)
     monkeypatch.setattr(tunnelrunner, "_verify", verify)
+
     async def direct(settings_obj, port, ready):
         raise DirectUnavailable("synthetic direct failure")
 
     monkeypatch.setattr(launch, "run_serveo", serveo)
     monkeypatch.setattr(launch, "run_direct", direct)
     monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
-    await launch.run(settings)
-    output = capsys.readouterr().out
+    with pytest.raises(ConfigurationError) as caught:
+        await launch.run(settings)
+    message = str(caught.value)
     if failure == "missing":
-        assert "Direct access is not reachable (synthetic direct failure)" in output
-        assert output.count("Falling back to Serveo.") == 1
+        assert "synthetic direct failure" in message
     else:
-        assert output.count("Falling back to Serveo.") == 1
-        assert "TunnelRunner unavailable" in output
-    assert "Url: https://fixture.serveousercontent.com" in output
+        assert "TunnelRunner is unavailable" in message
+        assert "--serveo" in message
+    assert "Falling back to Serveo" not in capsys.readouterr().out
     assert commands == ([] if failure == "missing" else ["up", "down"])
-
 
 
 async def test_default_uses_direct_when_tunnelrunner_is_not_installed(monkeypatch, tmp_path, capsys):

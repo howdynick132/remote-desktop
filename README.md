@@ -12,8 +12,8 @@ shared revocation list in `access/`). A Mac-only change never prompts or changes
 a Windows install, and the reverse.
 
 Both versions use **TunnelRunner** (a direct-to-home `https://<random>.personal.serverregister.link`
-URL, DNS-only, no Cloudflare proxy) by default and fall back to **Serveo** if
-TunnelRunner can't start. Viewers only need a browser.
+URL, DNS-only, no Cloudflare proxy) by default. Serveo is opt-in only
+(`--serveo`); it is never used automatically. Viewers only need a browser.
 
 ## Windows quick start (friends)
 
@@ -65,8 +65,11 @@ Older installs derived the VNC password from the bridge password in
 `remote --set-password` from an administrator Command Prompt after setup.
 Then run `remote --set-key` and `remote --start` as above.
 A friend PC gets a direct URL like `https://<name>.<id>.personal.serverregister.link:8444`.
-If the public check fails, the app falls back to Serveo and prints why, including how to
-forward TCP 8444 and reserve the PC's LAN address.
+On start it checks whether TCP 8444 is reachable from the internet (your own router
+forward). If not, it prints `Port 8444 isn't forwarded, trying UPnP...` and tries UPnP. If
+neither works it stops with the exact fix: forward TCP 8444 to your PC's LAN IP, reserve that
+IP, or turn on UPnP. It never switches to Serveo by itself; run `remote --start --serveo` if
+you want Serveo.
 
 **Updating later:** `remote --check-updates`, then `remote --upgrade`.
 

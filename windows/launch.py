@@ -618,17 +618,13 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
                         await run_direct(settings, port, ready)
                         return
                     except DirectUnavailable as direct_exc:
-                        notice = f"Direct access is not reachable ({direct_exc}). Falling back to Serveo."
-                        tunnel = "serveo"
-                        if runtime:
-                            runtime.publish(tunnel=tunnel, fallback_notice=notice)
-                        print(notice, flush=True)
-                else:
-                    notice = f"TunnelRunner unavailable ({exc}). Falling back to Serveo."
-                    tunnel = "serveo"
-                    if runtime:
-                        runtime.publish(tunnel=tunnel, fallback_notice=notice)
-                    print(notice, flush=True)
+                        # Serveo is opt-in only: never switch to it silently.
+                        raise ConfigurationError(
+                            f"Direct access could not start: {direct_exc}"
+                        ) from None
+                raise ConfigurationError(
+                    f"TunnelRunner is unavailable ({exc}). Fix that, or run: remote --start --serveo"
+                ) from None
         if tunnel == "serveo":
             await run_serveo(port, ready)
             return
@@ -914,9 +910,9 @@ def main() -> None:
                        help="change the VNC / remote desktop password (administrator CMD)")
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
-                           help="use TunnelRunner with automatic Serveo fallback (default)")
+                           help="use TunnelRunner, or a direct HTTPS URL on port 8444 (default; never falls back to Serveo)")
     providers.add_argument("--serveo", dest="tunnel", action="store_const", const="serveo",
-                           help="use Serveo over SSH")
+                           help="use Serveo over SSH (opt-in only; never used automatically)")
     providers.add_argument("--cloudflare", dest="tunnel", action="store_const", const="cloudflare",
                            help="use a Cloudflare Quick Tunnel")
     parser.set_defaults(tunnel=DEFAULT_TUNNEL)

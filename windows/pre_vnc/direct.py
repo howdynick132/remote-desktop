@@ -106,12 +106,23 @@ def ensure_firewall(port: int) -> str | None:
         return str(exc)
 
 
-def manual_forward_message(port: int) -> str:
-    lan = lan_ipv4() or "<this PC's LAN IP>"
+def manual_forward_message(port: int, lan: str | None = None) -> str:
+    lan = lan or lan_ipv4() or "<this PC's LAN IP>"
     return (
-        f"Forward TCP {port} to {lan}:{port} on the router, and reserve that LAN address "
-        "so the forward keeps working."
+        f"Forward TCP {port} to {lan}:{port} on your router and reserve {lan} for this PC "
+        "(DHCP reservation) so the forward keeps working, or turn on UPnP in the router. "
+        "Then run the start command again. To use Serveo instead, run: remote --start --serveo"
     )
+
+
+def not_reachable_message(port: int, detail: str, mapping: dict | None, firewall_error: str | None) -> str:
+    lan = (mapping or {}).get("lan") or lan_ipv4()
+    text = f"Port {port} is not reachable from the internet ({detail}). {manual_forward_message(port, lan)}"
+    if mapping is not None and not mapping.get("ok"):
+        text += f" (UPnP could not map it: {mapping.get('reason')})"
+    if firewall_error:
+        text += f" Windows Firewall rule problem: {firewall_error}"
+    return text
 
 
 def write_caddy_config(directory: Path, holder_id: str, port: int, gateway_port: int, cert: Path, key: Path) -> Path:
@@ -169,6 +180,20 @@ def _self_check(url: str, timeout=12) -> None:
         raise DirectUnavailable(f"The public URL did not respond ({exc}).") from None
 
 
+async def _reachable(url: str, attempts: int, delay: float, timeout: float = 6) -> tuple[bool, str]:
+    """True if the public URL answers over valid HTTPS (retried to let DNS and mappings land)."""
+    detail = "no answer"
+    for index in range(attempts):
+        try:
+            await asyncio.to_thread(_self_check, url, timeout)
+            return True, ""
+        except DirectUnavailable as exc:
+            detail = str(exc)
+        if index + 1 < attempts:
+            await asyncio.sleep(delay)
+    return False, detail
+
+
 def issue_or_reuse_cert(holder_id: str, client: NameClient, folder: Path) -> tuple[Path, Path]:
     cert = folder / "cert.pem"
     key = folder / "key.pem"
@@ -203,7 +228,6 @@ async def run_direct(settings, gateway_port, ready, *, listen=None):
         raise DirectUnavailable(str(exc)) from None
     cert, key_path = issue_or_reuse_cert(holder_id, client, folder)
     firewall_error = ensure_firewall(port)
-    mapping = upnp_map.add_mapping(port)
     label = secrets.token_hex(6)
     host = f"{label}.{holder_id}.{PARENT}"
     url = f"https://{host}:{port}"
@@ -226,27 +250,16 @@ async def run_direct(settings, gateway_port, ready, *, listen=None):
                 "The HTTPS listener failed to start"
                 + (f" ({output.decode('utf-8', 'replace').strip()})" if output else ".")
             )
-        try:
-            # Retry the public check briefly to allow DNS and the port mapping to land.
-            last = None
-            for _ in range(5):
-                try:
-                    await asyncio.to_thread(_self_check, url + "/login")
-                    last = None
-                    break
-                except DirectUnavailable as exc:
-                    last = exc
-                    await asyncio.sleep(2)
-            if last:
-                hint = manual_forward_message(port)
-                extra = ""
-                if not mapping.get("ok"):
-                    extra = f" UPnP did not map the port ({mapping.get('reason')})."
-                if firewall_error:
-                    extra += f" Windows Firewall: {firewall_error}"
-                raise DirectUnavailable(f"{last} {hint}{extra}") from None
-        except DirectUnavailable:
-            raise
+        mapping = None
+        reachable, detail = await _reachable(url + "/login", attempts=3, delay=2)
+        if not reachable:
+            print(f"Port {port} isn't forwarded, trying UPnP...", flush=True)
+            mapping = await asyncio.to_thread(upnp_map.add_mapping, port)
+            if mapping.get("ok"):
+                print("UPnP mapped the port. Checking again...", flush=True)
+            reachable, detail = await _reachable(url + "/login", attempts=5, delay=2)
+        if not reachable:
+            raise DirectUnavailable(not_reachable_message(port, detail, mapping, firewall_error))
         ready(url, process.pid)
         if process.stdout:
             async for _ in process.stdout:

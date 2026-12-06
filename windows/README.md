@@ -8,7 +8,7 @@ game mouse capture, Task View, and a protected-desktop login/recovery path.
 
 - Friend PCs use a direct `*.<id>.personal.serverregister.link:8444` URL with their own Let's Encrypt wildcard certificate.
 - A name service (`rd-names`) sets only that holder's DNS-only A and ACME TXT records after a valid access key.
-- Serveo is used only if the direct path fails its public self-check, with a clear reason and port-forward instructions.
+- If TCP 8444 is not reachable, the app tries UPnP, then stops with the port and LAN IP to forward. It never falls back to Serveo on its own; use `remote --start --serveo` to opt in.
 - `--set-key` accepts the key on the same line, uses a visible prompt, and strips pasted control characters.
 
 ### 0.5.3
@@ -167,8 +167,8 @@ remote --check
 
 Start and Restart use TunnelRunner by default. `--direct` is an alias for that
 mode. If TunnelRunner cannot bring up and verify the public login page, the
-launcher prints one fallback notice and tries Serveo. `--serveo` selects Serveo
-directly. `--cloudflare` selects the optional Cloudflare Quick Tunnel.
+launcher stops with the reason; it does not switch to Serveo by itself. `--serveo`
+selects Serveo explicitly. `--cloudflare` selects the optional Cloudflare Quick Tunnel.
 
 For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to the
 Remote Desktop folder. Keep the port in its printed HTTPS URL. With the Windows
