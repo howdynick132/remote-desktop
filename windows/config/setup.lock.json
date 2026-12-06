@@ -32,5 +32,10 @@
     "file": "Git-2.52.0-64-bit.exe",
     "url": "https://github.com/git-for-windows/git/releases/download/v2.52.0.windows.1/Git-2.52.0-64-bit.exe",
     "sha256": "D8DE7A3152266C8BB13577EAB850EA1DF6DCCF8C2AA48BE5B4A1C58B7190D62C"
+  },
+  "caddy": {
+    "file": "caddy_2.11.9_windows_amd64.zip",
+    "url": "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_windows_amd64.zip",
+    "sha256": "AD93112D335EE687100C4C9F11BCED16CA590377976B7FE7883882B9E797E472"
   }
 }

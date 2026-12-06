@@ -70,10 +70,37 @@ def test_invalid_and_foreign_keys(root):
 
 def test_set_key_command_saves_validated_key(root, monkeypatch):
     monkeypatch.setattr(launch, 'PROJECT_ROOT', root)
-    monkeypatch.setattr('getpass.getpass', lambda prompt='': key())
+    monkeypatch.setattr('builtins.input', lambda prompt='': key())
     monkeypatch.setattr('sys.argv', ['launch.py', '--set-key'])
     launch.main()
     assert (root / access.KEY_FILE).read_text().strip() == key()
+
+
+def test_set_key_accepts_the_key_on_the_same_line(root, monkeypatch):
+    monkeypatch.setattr(launch, 'PROJECT_ROOT', root)
+    prompted = []
+    monkeypatch.setattr('builtins.input', lambda prompt='': prompted.append(prompt) or key())
+    monkeypatch.setattr('sys.argv', ['launch.py', '--set-key', key()])
+    launch.main()
+    assert not prompted
+    assert (root / access.KEY_FILE).read_text().strip() == key()
+
+
+def test_set_key_strips_control_characters_and_whitespace(root, monkeypatch):
+    dirty = '\x16  \n' + key()[:20] + ' ' + key()[20:] + '\t\r\n'
+    monkeypatch.setattr(launch, 'PROJECT_ROOT', root)
+    monkeypatch.setattr('builtins.input', lambda prompt='': dirty)
+    monkeypatch.setattr('sys.argv', ['launch.py', '--set-key'])
+    launch.main()
+    assert (root / access.KEY_FILE).read_text().strip() == key()
+    assert access.normalize_key('\x16RDK1.abc.def\n') == 'RDK1.abc.def'
+
+
+def test_set_key_invalid_message_mentions_the_rdk1_line(root, monkeypatch):
+    monkeypatch.setattr(launch, 'PROJECT_ROOT', root)
+    monkeypatch.setattr('sys.argv', ['launch.py', '--set-key', 'not-a-key'])
+    with pytest.raises(SystemExit, match='RDK1'):
+        launch.main()
 
 
 def test_access_module_matches_shared_copy():

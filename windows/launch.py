@@ -137,6 +137,7 @@ from pre_vnc.background import (  # noqa: E402
 )
 from pre_vnc import access  # noqa: E402
 from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
+from pre_vnc.direct import DirectUnavailable, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
@@ -612,11 +613,18 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
                 await run_tunnelrunner(settings, port, ready)
                 return
             except TunnelRunnerUnavailable as exc:
-                notice = f"TunnelRunner unavailable ({exc}). Falling back to Serveo."
-                tunnel = "serveo"
-                if runtime:
-                    runtime.publish(tunnel=tunnel, fallback_notice=notice)
-                print(notice, flush=True)
+                if "was not found" in str(exc):
+                    try:
+                        await run_direct(settings, port, ready)
+                        return
+                    except DirectUnavailable as direct_exc:
+                        # Serveo is opt-in only: never switch to it silently.
+                        raise ConfigurationError(
+                            f"Direct access could not start: {direct_exc}"
+                        ) from None
+                raise ConfigurationError(
+                    f"TunnelRunner is unavailable ({exc}). Fix that, or run: remote --start --serveo"
+                ) from None
         if tunnel == "serveo":
             await run_serveo(port, ready)
             return
@@ -896,14 +904,15 @@ def main() -> None:
     modes.add_argument("--check-updates", action="store_true", help="check GitHub without changing application files")
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
-    modes.add_argument("--set-key", action="store_true", help="paste the access key Nick sent you")
+    modes.add_argument("--set-key", nargs="?", const="", default=None, metavar="KEY",
+                       help="paste or pass the access key Nick sent you")
     modes.add_argument("--set-password", action="store_true",
                        help="change the VNC / remote desktop password (administrator CMD)")
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
-                           help="use TunnelRunner with automatic Serveo fallback (default)")
+                           help="use TunnelRunner, or a direct HTTPS URL on port 8444 (default; never falls back to Serveo)")
     providers.add_argument("--serveo", dest="tunnel", action="store_const", const="serveo",
-                           help="use Serveo over SSH")
+                           help="use Serveo over SSH (opt-in only; never used automatically)")
     providers.add_argument("--cloudflare", dest="tunnel", action="store_const", const="cloudflare",
                            help="use a Cloudflare Quick Tunnel")
     parser.set_defaults(tunnel=DEFAULT_TUNNEL)
@@ -916,9 +925,9 @@ def main() -> None:
             print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
         elif args.set_password:
             print(set_password(root), flush=True)
-        elif args.set_key:
+        elif args.set_key is not None:
             try:
-                print(access.prompt_and_save_key(root), flush=True)
+                print(access.prompt_and_save_key(root, text=args.set_key or None), flush=True)
             except access.AccessError as exc:
                 raise ConfigurationError(str(exc)) from None
         elif args.worker or args.foreground:
