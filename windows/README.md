@@ -4,6 +4,10 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.11
+
+- Update (`remote --upgrade`) now installs Caddy, so existing installs can use the direct friend tunnel.
+
 ### 0.5.10
 
 - Friend PCs use a direct `*.<id>.personal.serverregister.link:8444` URL with their own Let's Encrypt wildcard certificate.

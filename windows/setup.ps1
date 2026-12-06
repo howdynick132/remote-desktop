@@ -578,6 +578,27 @@ function Invoke-RemoteDesktopSetupCore {
     }
 }
 
+function Install-CaddyTool($pin, [string]$tools) {
+    # Direct friend tunnels serve HTTPS through Caddy. Refresh it when the pinned archive changes.
+    $exe = Join-Path $tools 'caddy.exe'
+    $marker = Join-Path $tools 'caddy.sha256'
+    $expected = ([string]$pin.sha256).ToUpperInvariant()
+    if ((Test-Path -LiteralPath $exe -PathType Leaf) -and (Test-Path -LiteralPath $marker -PathType Leaf) -and
+        ((Get-Content -LiteralPath $marker -Raw).Trim().ToUpperInvariant() -eq $expected)) { return }
+    New-Item -ItemType Directory -Path $tools -Force | Out-Null
+    $caddyZip = Get-VerifiedDownload $pin
+    $caddyStage = Join-Path $SetupRoot ('vendor\installers\caddy-extract-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $caddyStage -Force | Out-Null
+    try {
+        Expand-Archive -LiteralPath $caddyZip -DestinationPath $caddyStage -Force
+        $caddyExe = Get-ChildItem -LiteralPath $caddyStage -Filter 'caddy.exe' -Recurse | Select-Object -First 1
+        if (!$caddyExe) { throw 'The Caddy download did not contain caddy.exe.' }
+        Copy-Item -LiteralPath $caddyExe.FullName -Destination $exe -Force
+        Set-Content -LiteralPath $marker -Value $expected -Encoding ASCII
+    }
+    finally { Remove-Item -LiteralPath $caddyStage -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Install-RemoteDesktopComponents([string]$python, $lock) {
     $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
     if (!(Test-Path -LiteralPath $venv)) {
@@ -596,16 +617,7 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     $tools = Join-Path $SetupRoot 'vendor\tools'
     New-Item -ItemType Directory -Path $tools -Force | Out-Null
     Copy-Item -LiteralPath $tunnel -Destination (Join-Path $tools 'cloudflared.exe') -Force
-    $caddyZip = Get-VerifiedDownload $lock.caddy
-    $caddyStage = Join-Path $SetupRoot ('vendor\installers\caddy-extract-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $caddyStage -Force | Out-Null
-    try {
-        Expand-Archive -LiteralPath $caddyZip -DestinationPath $caddyStage -Force
-        $caddyExe = Get-ChildItem -LiteralPath $caddyStage -Filter 'caddy.exe' -Recurse | Select-Object -First 1
-        if (!$caddyExe) { throw 'The Caddy download did not contain caddy.exe.' }
-        Copy-Item -LiteralPath $caddyExe.FullName -Destination (Join-Path $tools 'caddy.exe') -Force
-    }
-    finally { Remove-Item -LiteralPath $caddyStage -Recurse -Force -ErrorAction SilentlyContinue }
+    Install-CaddyTool $lock.caddy $tools
     netsh advfirewall firewall show rule name="Remote Desktop inbound 8444" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         netsh advfirewall firewall add rule name="Remote Desktop inbound 8444" dir=in action=allow protocol=TCP localport=8444 profile=any | Out-Host
@@ -773,6 +785,7 @@ function Invoke-RemoteDesktopUserUpdate {
             Copy-Item -LiteralPath $verified -Destination $tunnel -Force
         }
         Invoke-SetupCommand $tunnel @('--version')
+        Install-CaddyTool $pins.caddy (Join-Path $SetupRoot 'vendor\tools')
         $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
         if ((Test-Path -LiteralPath $streamingPath -PathType Leaf) -and
             (Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled) {
