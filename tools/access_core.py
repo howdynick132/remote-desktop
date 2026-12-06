@@ -35,7 +35,7 @@ import urllib.request
 
 # Nick's issuer public key (32 bytes, hex). Set by `python3 tools/rdkeys.py init`.
 # Public keys are safe to publish; the matching private key never enters Git.
-ISSUER_PUBLIC_KEY = None
+ISSUER_PUBLIC_KEY = '72e23662395d33d7f6a9818d6f1c026941d3570bf4bd4ff65aff377d4a6daa53'
 
 KEY_PREFIX = 'RDK1'
 KEY_ENV = 'REMOTE_DESKTOP_KEY'
