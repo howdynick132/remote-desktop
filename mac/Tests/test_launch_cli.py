@@ -1,0 +1,144 @@
+import asyncio
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import launch
+from mac_remote import background, direct
+
+SERVEO_URL = 'https://test.serveousercontent.com'
+
+
+class LaunchMenuTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(launch, 'ROOT', Path(directory)))
+        self.enterContext(patch.object(launch.os, 'umask'))
+        self.enterContext(patch.object(launch.logging, 'basicConfig'))
+
+    def test_default_only_opens_menu(self):
+        with patch('sys.argv', ['launch.py']), patch.object(launch, 'run_menu') as menu, \
+                patch.object(launch, 'spawn_detached') as spawn:
+            self.assertEqual(launch.main(), 0)
+            self.assertEqual(menu.call_args.args[0], 'Mac Remote Desktop')
+            spawn.assert_not_called()
+
+    def test_explicit_start(self):
+        with patch('sys.argv', ['launch.py', '--start']), patch.object(launch, 'start_background') as start:
+            self.assertEqual(launch.main(), 0)
+            start.assert_called_once_with('direct')
+
+    def test_explicit_serveo_start(self):
+        with patch('sys.argv', ['launch.py', '--start', '--serveo']), \
+                patch.object(launch, 'start_background') as start:
+            self.assertEqual(launch.main(), 0)
+            start.assert_called_once_with('serveo')
+
+    def test_explicit_cloudflare_start(self):
+        with patch('sys.argv', ['launch.py', '--start', '--cloudflare']), \
+                patch.object(launch, 'start_background') as start:
+            self.assertEqual(launch.main(), 0)
+            start.assert_called_once_with('cloudflare')
+
+    def test_explicit_direct_start(self):
+        with patch('sys.argv', ['launch.py', '--start', '--direct']), \
+                patch.object(launch, 'start_background') as start:
+            self.assertEqual(launch.main(), 0)
+            start.assert_called_once_with('direct')
+
+    def test_direct_alias_does_not_override_serveo(self):
+        with patch('sys.argv', ['launch.py', '--start', '--serveo', '--direct']), \
+                patch.object(launch, 'start_background') as start:
+            self.assertEqual(launch.main(), 0)
+            start.assert_called_once_with('serveo')
+
+    def test_restart_waits_for_stop(self):
+        calls = []
+        with patch('sys.argv', ['launch.py', '--restart']), \
+                patch.object(launch, 'stop_background', side_effect=lambda: calls.append('stop')), \
+                patch.object(launch, 'start_background', side_effect=lambda mode: calls.append(mode)):
+            self.assertEqual(launch.main(), 0)
+            self.assertEqual(calls, ['stop', 'direct'])
+
+    def test_failed_cleanup_prevents_restart(self):
+        with patch('sys.argv', ['launch.py', '--restart']), \
+                patch.object(launch, 'stop_background', side_effect=RuntimeError('cleanup pending')), \
+                patch.object(launch, 'start_background') as start:
+            with self.assertRaisesRegex(RuntimeError, 'cleanup pending'):
+                launch.main()
+            start.assert_not_called()
+
+
+class StartupFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(directory)
+        (root / 'web').symlink_to(launch.ROOT / 'web')
+        self.runtime = background.BridgeRuntime(root)
+        self.enterContext(patch.object(launch, 'ROOT', root))
+        self.enterContext(patch.object(launch, 'GATEWAY_PORT', 0))
+        self.enterContext(patch.object(launch, 'password', return_value='abcdefgh'))
+        self.enterContext(patch.object(launch, 'ensure_host', return_value={'ready': True}))
+        self.enterContext(patch.object(direct, 'ensure_host', return_value={'ready': True}))
+        self.executable = self.enterContext(patch.object(direct.shutil, 'which', return_value='tunnelrunner'))
+        self.cli = self.enterContext(patch.object(direct.asyncio, 'create_subprocess_exec'))
+        self.serveo = self.enterContext(patch.object(launch, 'run_tunnel', side_effect=self.simulate_serveo))
+
+    async def simulate_serveo(self, tunnel, port, ready):
+        self.assertEqual(tunnel, 'serveo')
+        ready(SERVEO_URL)
+
+    async def assert_fallback(self, reason):
+        output = StringIO()
+        with self.assertLogs(level='WARNING'), redirect_stdout(output):
+            await asyncio.wait_for(launch.operation(self.runtime, 'direct', verbose=True), 5)
+        notice, = output.getvalue().splitlines()
+        self.assertIn(reason, notice)
+        self.assertIn('Falling back to Serveo.', notice)
+        self.assertEqual(self.runtime.state['fallback_notice'], notice)
+        self.assertEqual(self.runtime.state['tunnel'], 'serveo')
+        self.assertEqual(self.runtime.state['url'], SERVEO_URL)
+
+    async def test_missing_tunnelrunner_falls_back(self):
+        self.executable.return_value = None
+        await self.assert_fallback('TunnelRunner is not installed')
+        self.cli.assert_not_awaited()
+
+    async def test_failed_up_reports_reason_and_falls_back(self):
+        for reason in (
+            'Public up requires a DNS token in mode-600 config.json',
+            'Public DNS does not resolve directly to the home IPv4',
+            'Failed\nto start the proxy',
+        ):
+            with self.subTest(reason=reason):
+                communicate = AsyncMock(return_value=(json.dumps({'error': reason}).encode(), None))
+                self.cli.return_value = SimpleNamespace(returncode=1, communicate=communicate)
+                await self.assert_fallback(' '.join(reason.split()))
+                self.assertEqual(self.cli.await_args.args[1], 'up')
+
+    async def test_forced_serveo_skips_tunnelrunner(self):
+        await asyncio.wait_for(launch.operation(self.runtime, 'serveo'), 5)
+        self.executable.assert_not_called()
+        self.assertEqual(self.runtime.state['url'], SERVEO_URL)
+
+
+class WaitReadyTests(unittest.TestCase):
+    def test_reports_fallback_once_before_returning_url(self):
+        notice = 'Direct mode unavailable (TunnelRunner is not installed.) Falling back to Serveo.'
+        starting = {'instance': 'test', 'phase': 'starting', 'fallback_notice': notice}
+        running = {**starting, 'phase': 'running', 'url': SERVEO_URL}
+        output = StringIO()
+        with patch.object(background, 'control', side_effect=[starting, starting, running]), \
+                patch.object(background.time, 'sleep'), redirect_stdout(output):
+            status = background.wait_ready(Path('/unused'), None, timeout=1)
+        self.assertEqual(status['url'], SERVEO_URL)
+        self.assertEqual(output.getvalue().splitlines(), [notice])
+
+
+if __name__ == '__main__':
+    unittest.main()

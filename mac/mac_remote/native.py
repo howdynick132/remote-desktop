@@ -1,0 +1,63 @@
+import asyncio
+import contextlib
+import json
+import os
+import secrets
+import subprocess
+from pathlib import Path
+
+PORT = 6191
+MAX_PACKET = 32 * 1024 * 1024
+
+def host_token(root: Path):
+    directory = root / 'config'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o700)
+    path = directory / 'host-token'
+    if not path.exists():
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(secrets.token_hex(32))
+    os.chmod(path, 0o600)
+    return path.read_text().strip()
+
+async def packet(reader):
+    length = int.from_bytes(await reader.readexactly(4), 'big')
+    if not 1 <= length <= MAX_PACKET:
+        raise ValueError('Invalid native packet length')
+    return await reader.readexactly(length)
+
+async def connect(root, operation='status'):
+    reader, writer = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', PORT, limit=32768), 2)
+    writer.write(json.dumps({'token': host_token(root), 'operation': operation}).encode() + b'\n')
+    await writer.drain()
+    return reader, writer
+
+async def status(root):
+    reader, writer = await connect(root)
+    try:
+        data = await asyncio.wait_for(packet(reader), 3)
+        return json.loads(data[1:])
+    finally:
+        writer.close()
+        with contextlib.suppress(OSError):
+            await writer.wait_closed()
+
+async def ensure_host(root):
+    host_token(root)
+    try:
+        return await status(root)
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        pass
+    app = root / 'dist' / 'Mac Remote Desktop Next.app'
+    if not app.exists():
+        raise RuntimeError('Build the native app first: ./script/build_and_run.sh --build-only')
+    # LaunchServices gives TCC a stable app identity; this does not request permissions.
+    subprocess.run(['/usr/bin/open', '-gj', str(app)], check=True)
+    for _ in range(50):
+        await asyncio.sleep(.1)
+        try:
+            return await status(root)
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            pass
+    raise RuntimeError('Native host did not start. Check logs and the signed app bundle.')

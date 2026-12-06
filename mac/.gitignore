@@ -1,0 +1,13 @@
+.build/
+.venv/
+dist/
+logs/
+config/private.txt
+config/host-token
+config/direct.json
+config/cloudflare-dns.json
+config/direct-caddy/
+__pycache__/
+.DS_Store
+config/access-key.txt
+config/access-revocations.json
