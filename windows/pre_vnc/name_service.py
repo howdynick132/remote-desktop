@@ -28,6 +28,8 @@ class NameClient:
                 "authorization": "Bearer " + self.access_key,
                 "content-type": "application/json",
                 "accept": "application/json",
+                # Cloudflare's edge rejects the default Python-urllib agent with a 403.
+                "user-agent": "remote-desktop-names/1",
             },
         )
         try:
