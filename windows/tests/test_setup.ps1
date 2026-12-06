@@ -255,9 +255,12 @@ $streamingPath = Join-Path $sandbox 'config\streaming.json'
 $customStreaming = [Text.UTF8Encoding]::new($false).GetBytes("{`"enabled`":true,`"fps`":120,`"bitrate_kbps`":40000,`"custom`":`"keep exact bytes`"}`r`n")
 [IO.File]::WriteAllBytes($streamingPath, $customStreaming)
 $privateAcl = (Get-Acl -LiteralPath $secretPath).Sddl
+Remove-Item -LiteralPath (Join-Path $sandbox 'vendor\tools\caddy.exe'), (Join-Path $sandbox 'vendor\tools\caddy.sha256') -Force -ErrorAction SilentlyContinue
 $script:events.Clear()
 Invoke-RemoteDesktopSetup
 $eventsText = $script:events -join "`n"
+Assert (Test-Path -LiteralPath (Join-Path $sandbox 'vendor\tools\caddy.exe')) 'update installs Caddy for direct friend tunnels'
+Assert ($eventsText.Contains('download:caddy_')) 'update downloads the pinned Caddy archive'
 Assert ($script:events[0] -eq 'update-preflight') 'update preflights before pip or installers'
 Assert ($eventsText.Contains('-m pip install')) 'Update refreshes Python requirements'
 Assert ($eventsText.Contains('install_console_agent.ps1:-PreserveLocalState')) 'Update preserves console task and runtime ownership'
