@@ -81,29 +81,104 @@ def find_caddy(project_root: Path) -> Path:
     raise DirectUnavailable("Caddy is not installed. Run setup again to download it.")
 
 
-def ensure_firewall(port: int) -> str | None:
-    """Add an inbound allow rule. Returns an error string if it could not be added."""
-    name = FIREWALL_RULE if port == LISTEN_PORT else f"{FIREWALL_RULE} {port}"
+def firewall_rule_name(port: int) -> str:
+    return FIREWALL_RULE if int(port) == LISTEN_PORT else f"{FIREWALL_RULE} {int(port)}"
+
+
+def firewall_rule_exists(port: int) -> bool:
+    name = firewall_rule_name(port)
     try:
         existing = subprocess.run(
             ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
             capture_output=True, text=True, timeout=15,
         )
-        if existing.returncode == 0 and "Rule Name" in (existing.stdout or ""):
-            return None
-        added = subprocess.run(
-            [
-                "netsh", "advfirewall", "firewall", "add", "rule",
-                f"name={name}", "dir=in", "action=allow", "protocol=TCP",
-                f"localport={port}", "profile=any",
-            ],
-            capture_output=True, text=True, timeout=15,
-        )
-        if added.returncode != 0:
-            return (added.stderr or added.stdout or "Windows Firewall rule was not added.").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return existing.returncode == 0 and "Rule Name" in (existing.stdout or "")
+
+
+def is_current_process_admin() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def add_firewall_rule_args(port: int) -> list[str]:
+    return [
+        "advfirewall", "firewall", "add", "rule",
+        f"name={firewall_rule_name(port)}", "dir=in", "action=allow",
+        "protocol=TCP", f"localport={int(port)}", "profile=any",
+    ]
+
+
+def _ps_single_quoted(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def elevate_add_firewall_rule_command(port: int) -> list[str]:
+    """PowerShell that shows one UAC prompt, adds the rule, then exits."""
+    args = ", ".join(_ps_single_quoted(part) for part in add_firewall_rule_args(port))
+    script = (
+        "try {"
+        f" Start-Process -FilePath netsh -ArgumentList @({args})"
+        " -Verb RunAs -Wait -WindowStyle Hidden;"
+        " exit 0 "
+        "} catch {"
+        " if ($_.Exception.Message -match 'cancel') { exit 1223 };"
+        " exit 1 "
+        "}"
+    )
+    return [
+        "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+        "-Command", script,
+    ]
+
+
+CANCELLED_FIREWALL = (
+    "The firewall rule was not added. The URL may not be reachable. "
+    "Run Start again and click Yes."
+)
+
+
+def ensure_firewall(port: int, *, elevate: bool = True, runner=subprocess.run, admin=None, output=print) -> str | None:
+    """Add an inbound allow rule. Returns an error string if it could not be added.
+
+    If the rule already exists, this is a no-op and never prompts. If this
+    process is already elevated, the rule is added with netsh and there is no
+    UAC prompt. Otherwise a single UAC prompt is shown; on Yes the helper
+    adds the rule and exits, and Start continues in this window.
+    """
+    if firewall_rule_exists(port):
         return None
+    command = ["netsh", *add_firewall_rule_args(port)]
+    try:
+        added = runner(command, capture_output=True, text=True, timeout=15)
+        if added.returncode == 0 or firewall_rule_exists(port):
+            return None
+        unelevated_error = (added.stderr or added.stdout or "Windows Firewall rule was not added.").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        unelevated_error = str(exc)
+    already_admin = is_current_process_admin() if admin is None else admin
+    if not elevate or already_admin:
+        return unelevated_error
+    output("Windows needs permission to allow connections on this PC. Click Yes if asked.")
+    try:
+        elevated = runner(
+            elevate_add_firewall_rule_command(port),
+            capture_output=True, text=True, timeout=180,
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return str(exc)
+    if firewall_rule_exists(port):
+        return None
+    if elevated.returncode == 1223 or "cancel" in (elevated.stderr or elevated.stdout or "").lower():
+        return CANCELLED_FIREWALL
+    detail = (elevated.stderr or elevated.stdout or unelevated_error or "Windows Firewall rule was not added.").strip()
+    return detail
 
 
 def manual_forward_message(port: int, lan: str | None = None) -> str:

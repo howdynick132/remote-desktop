@@ -4,6 +4,11 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.12
+
+- If the Windows Firewall rule for TCP 8444 is missing when you click Start, Windows asks once whether to allow the change. Click Yes; the helper adds the rule and closes. No admin Command Prompt is needed. If you click No, Start tells you to run it again and click Yes. There is no prompt when the rule already exists.
+- The same prompt is used after Update, instead of asking you to rerun as administrator.
+
 ### 0.5.11
 
 - Update (`remote --upgrade`) now installs Caddy, so existing installs can use the direct friend tunnel.

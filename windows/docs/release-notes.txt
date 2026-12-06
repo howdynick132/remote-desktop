@@ -1,0 +1,8 @@
+Windows Remote Desktop 0.5.12
+
+- After Update, click Start. You do not need to open an administrator Command Prompt.
+- If the Windows Firewall rule for TCP 8444 is missing, Start shows the usual Windows prompt: "Do you want to allow this app to make changes to your device?" Click Yes. A helper adds the rule and the window closes; Start continues in the original window.
+- If you click No, Start prints: "The firewall rule was not added. The URL may not be reachable. Run Start again and click Yes."
+- If the rule is already present, or Start is already running as administrator, there is no prompt.
+- Update uses the same prompt instead of telling you to rerun as administrator.
+- Friend PCs still use a direct https://<name>.<id>.personal.serverregister.link:8444 URL. Serveo is only used if you opt in with remote --start --serveo.

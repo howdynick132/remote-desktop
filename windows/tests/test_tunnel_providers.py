@@ -12,6 +12,12 @@ from pre_vnc import background, tunnelrunner
 from pre_vnc.direct import DirectUnavailable, write_caddy_config, manual_forward_message
 from pre_vnc.config import ConfigurationError, Settings
 
+@pytest.fixture(autouse=True)
+def _no_firewall_prompt(monkeypatch):
+    monkeypatch.setattr(launch, "ensure_firewall", lambda *args, **kwargs: None)
+
+
+
 
 def fake_gateway(root):
     app = web.Application()

@@ -15,6 +15,13 @@ from pre_vnc.live_update import GatewayManager, snapshot_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
+@pytest.fixture(autouse=True)
+def _no_firewall_prompt(monkeypatch):
+    import launch
+    monkeypatch.setattr(launch, "ensure_firewall", lambda *args, **kwargs: None)
+
+
+
 
 def fixture_root(tmp_path):
     shutil.copytree(ROOT / 'pre_vnc', tmp_path / 'pre_vnc', ignore=shutil.ignore_patterns('__pycache__'))

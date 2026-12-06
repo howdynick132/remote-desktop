@@ -137,7 +137,7 @@ from pre_vnc.background import (  # noqa: E402
 )
 from pre_vnc import access  # noqa: E402
 from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
-from pre_vnc.direct import DirectUnavailable, run_direct  # noqa: E402
+from pre_vnc.direct import DirectUnavailable, ensure_firewall, listen_port, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
@@ -598,6 +598,10 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
         if manager or controller.enabled:
             print("[ready] Fast desktop: automatic 1080p60 after Windows login. Host Hz is preserved.", flush=True)
         print("Getting URL...", flush=True)
+        firewall_error = ensure_firewall(listen_port())
+        if firewall_error:
+            print(firewall_error, flush=True)
+
 
         def ready(url, pid=None):
             if manager:
@@ -908,6 +912,7 @@ def main() -> None:
                        help="paste or pass the access key Nick sent you")
     modes.add_argument("--set-password", action="store_true",
                        help="change the VNC / remote desktop password (administrator CMD)")
+    modes.add_argument("--ensure-firewall", action="store_true", help=argparse.SUPPRESS)
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
                            help="use TunnelRunner, or a direct HTTPS URL on port 8444 (default; never falls back to Serveo)")
@@ -920,7 +925,12 @@ def main() -> None:
     args = parser.parse_args()
     root = PROJECT_ROOT
     try:
-        if args.check:
+        if args.ensure_firewall:
+            error = ensure_firewall(listen_port())
+            if error:
+                raise SystemExit(error)
+            print("Windows Firewall is ready.", flush=True)
+        elif args.check:
             check_ultravnc(load_settings(root))
             print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
         elif args.set_password:

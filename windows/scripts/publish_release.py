@@ -124,27 +124,11 @@ def publish(directory, *, create_feed=False):
         raise RuntimeError(
             "Feed must be public encrypted artifacts only; visibility was not changed."
         )
-    notes = (
-        f"Windows Remote Desktop {version}\n\n"
-        "- Routine updates run in the existing terminal, including Windows SSH, without a new window, UAC, or machine-wide installs.\n"
-        "- Clean install/repair of legacy or mixed-version folders. Retires stale app files, rebuilds private dependencies and keeps local settings and rollback copies.\n"
-        "- The CLI stays idle until Start. Quick Tunnel startup waits for registration, retries once on early failure, and explains a premature exit instead of showing exit 0 as success.\n"
-        "- Keyframe-safe WebSocket backlog recovery with bounded video/audio queues and end-to-end browser probes.\n"
-        "- Flush translated H264/HEVC decoders correctly, bound async setup/decode admission and rate-limit recovery requests.\n"
-        "- Preserve 1080p, 60 FPS target, configured bitrate and audio quality; no silent quality reduction.\n"
-        "- Bounded decoded-video output, retired-frame cleanup and validated timestamp diagnostics.\n"
-        "- Reliable click placement, precise relative movement and bounded pointer congestion recovery.\n"
-        "- Conservative game-cursor capture, stats lifecycle fixes and recent-window latency diagnostics.\n"
-        "- Fix oversized Fortnite/game startup windows being cropped on the 1080p desktop.\n"
-        "- Keep the host prepared across viewer reconnects; Xbox/PlayStation controller forwarding included.\n"
-        "- Performance, audio recovery and reliable local/host cursor controls included.\n"
-        "- Account-free signed/encrypted updates for original-ZIP installations.\n"
-        "- Automatic dependency maintenance, interrupted-update recovery and legacy preference preservation.\n"
-        "- 2:45 PM PC-local cutoff unchanged. No Mac code or temporary landscape rescue.\n\n"
-        "Windows 11 x64, admin approval, Internet and supported capture/GPU drivers required. "
-        "Use the prepared installer, not GitHub Source code ZIP. Keep the original installer private. "
-        "Possession of its update key grants future update access; this is not identity-based licensing."
-    )
+    notes_path = ROOT / "docs/release-notes.txt"
+    if notes_path.is_file():
+        notes = notes_path.read_text().strip() + "\n"
+    else:
+        notes = f"Windows Remote Desktop {version}\n"
     # The original ZIP contains the shared update-access key. Publishing must
     # never write an installer to GitHub, regardless of repository visibility.
     base = f"/repos/{FEED}/releases"
