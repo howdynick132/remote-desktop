@@ -6,6 +6,7 @@ import base64
 import csv
 import configparser
 import contextlib
+import getpass
 import hashlib
 import json
 import logging
@@ -442,6 +443,22 @@ async def _discard_tunnel_output(process: asyncio.subprocess.Process) -> None:
         logging.getLogger("tunnel").info(line.decode(errors="replace").strip())
 
 
+def _pinned_serveo_key(output, host):
+    """Return the known_hosts line for Serveo's ed25519 key, only if it matches the pinned fingerprint."""
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[:2] != [host, b"ssh-ed25519"]:
+            continue
+        try:
+            key = base64.b64decode(fields[2], validate=True)
+        except ValueError:
+            continue
+        fingerprint = base64.b64encode(hashlib.sha256(key).digest()).decode("ascii").rstrip("=")
+        if fingerprint == SERVEO_HOST_FINGERPRINT:
+            return b" ".join(fields) + b"\n"
+    return None
+
+
 async def _serveo_host_key(keyscan, ssh_port):
     host = b"serveo.net" if ssh_port == 22 else f"[serveo.net]:{ssh_port}".encode("ascii")
     process = await asyncio.create_subprocess_exec(
@@ -455,19 +472,41 @@ async def _serveo_host_key(keyscan, ssh_port):
         raise ConfigurationError("Serveo SSH host key lookup timed out.") from None
     finally:
         await _stop_tunnel(process)
+    key = _pinned_serveo_key(output, host)
+    if key is None:
+        # Serveo closes connections from ssh-keyscan. A real ssh handshake still reveals
+        # the host key. The probe sends no credentials; the key is trusted only if it
+        # matches the pinned fingerprint.
+        key = await _serveo_host_key_via_ssh(ssh_port, host)
+    if key is None:
+        raise ConfigurationError("Serveo SSH host key could not be verified.")
+    return key
 
-    for line in output.splitlines():
-        fields = line.split()
-        if len(fields) != 3 or fields[:2] != [host, b"ssh-ed25519"]:
-            continue
+
+async def _serveo_host_key_via_ssh(ssh_port, host):
+    ssh = shutil.which("ssh")
+    if not ssh:
+        return None
+    with tempfile.TemporaryDirectory(prefix="remote-serveo-probe-") as directory:
+        probe = Path(directory) / "known_hosts"
+        process = await asyncio.create_subprocess_exec(
+            ssh, "-F", "none", "-nT", "-p", str(ssh_port), "-oBatchMode=yes", "-oConnectTimeout=8",
+            "-oStrictHostKeyChecking=no", f'-oUserKnownHostsFile="{probe.as_posix()}"',
+            "-oGlobalKnownHostsFile=none", "-oHashKnownHosts=no", "-oHostKeyAlgorithms=ssh-ed25519",
+            "-oPreferredAuthentications=none", "-l", "remote-desktop-probe", "--", "serveo.net", "true",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
         try:
-            key = base64.b64decode(fields[2], validate=True)
-        except ValueError:
-            continue
-        fingerprint = base64.b64encode(hashlib.sha256(key).digest()).decode("ascii").rstrip("=")
-        if fingerprint == SERVEO_HOST_FINGERPRINT:
-            return b" ".join(fields) + b"\n"
-    raise ConfigurationError("Serveo SSH host key could not be verified.")
+            await asyncio.wait_for(process.wait(), timeout=12)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            await _stop_tunnel(process)
+        try:
+            return _pinned_serveo_key(probe.read_bytes(), host)
+        except OSError:
+            return None
 
 
 async def _stream_serveo(process):
@@ -765,6 +804,32 @@ def require_key(root: Path):
         raise ConfigurationError(str(exc)) from None
 
 
+def set_password(root: Path, reader=None) -> str:
+    """Set the VNC password, which is also the remote desktop login.
+
+    UltraVNC stores it outside this folder (C:\\ProgramData\\UltraVNC), so a
+    wiped and re-cloned folder keeps it. Needs an administrator CMD window."""
+    from pre_vnc.config import write_service_password
+    current = control(root) or legacy_status(root)
+    if current and current.get("phase") in {"running", "starting", "legacy"}:
+        raise ConfigurationError("Stop the bridge first (remote --stop). The new password applies at the next start.")
+    ask = reader or (lambda: (getpass.getpass("New remote desktop password (exactly 8 characters, hidden): "),
+                              getpass.getpass("Confirm the password: ")))
+    first, second = ask()
+    if first != second:
+        raise ConfigurationError("The passwords did not match. Nothing changed.")
+    if len(first) != 8 or not first.isascii() or not first.isprintable():
+        raise ConfigurationError("Use exactly 8 printable characters (VNC passwords are 8 characters). Nothing changed.")
+    try:
+        write_service_password(first)
+    except PermissionError:
+        raise ConfigurationError(
+            "Changing the VNC password needs an administrator CMD window: right-click Command Prompt, "
+            "choose Run as administrator, then run remote --set-password again. Nothing changed.") from None
+    note = " config\\private.txt is no longer used; you can delete it." if (root / "config/private.txt").exists() else ""
+    return "Saved. The VNC password and the remote desktop login are now the new password." + note
+
+
 def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
     status = control(root) or legacy_status(root)
     if status:
@@ -832,6 +897,8 @@ def main() -> None:
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     modes.add_argument("--set-key", action="store_true", help="paste the access key Nick sent you")
+    modes.add_argument("--set-password", action="store_true",
+                       help="change the VNC / remote desktop password (administrator CMD)")
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
                            help="use TunnelRunner with automatic Serveo fallback (default)")
@@ -847,6 +914,8 @@ def main() -> None:
         if args.check:
             check_ultravnc(load_settings(root))
             print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
+        elif args.set_password:
+            print(set_password(root), flush=True)
         elif args.set_key:
             try:
                 print(access.prompt_and_save_key(root), flush=True)

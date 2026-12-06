@@ -6,5 +6,6 @@ if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "SET
 "%SETUP_POWERSHELL%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup.ps1" %*
 set "SETUP_RESULT=%ERRORLEVEL%"
 if not "%SETUP_RESULT%"=="0" echo Setup did not finish. Read the message above, then run setup.cmd again.
-pause
+rem Only hold the window open after a double-click; from a Command Prompt just return.
+if not defined SETUP_NO_PAUSE echo %cmdcmdline% | find /i "setup.cmd" >nul && pause
 exit /b %SETUP_RESULT%

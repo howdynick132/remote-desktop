@@ -42,20 +42,41 @@ Assert ((Find-LegacyInstall -ShimPath $legacyShim) -eq $legacyRoot) 'old registe
 Assert (!(Find-LegacyInstall -ShimPath $legacyShim)) 'unrelated command is not treated as an installation'
 Write-Host 'PASS: previous installation detection, including paths with spaces.'
 
-# Real secret input/ACL logic, with queued disposable SecureStrings replacing UI.
+# The VNC password (kept by UltraVNC outside the folder) is the login. Never read the host's real settings.
+$realProgramData = $env:ProgramData
+$env:ProgramData = Join-Path $sandbox 'program-data'
+New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 'UltraVNC') -Force | Out-Null
+Assert (!(Test-VncPasswordSet)) 'no VNC password in an empty settings folder'
+# Real secret input logic, with queued disposable SecureStrings replacing UI.
 $script:answers = [Collections.Generic.Queue[string]]::new()
-foreach ($value in @('short', 'short', 'long-password-for-test', 'different-password-for-test', '  test-password-space', '  test-password-space', 'disposable-bridge-password-for-test', 'disposable-bridge-password-for-test')) {
+foreach ($value in @('short', 'short', 'ninechars', 'ninechars', 'abcdefgh', 'abcdefgX', 'has spce', 'has spce', 'good-pw8', 'good-pw8')) {
     $script:answers.Enqueue($value)
 }
 function Read-Host {
     param([string]$Prompt, [switch]$AsSecureString)
     return ConvertTo-SecureString $script:answers.Dequeue() -AsPlainText -Force
 }
+$PreserveExisting = $false
 New-BridgePassword
+Assert ($script:answers.Count -eq 0) 'wrong lengths, mismatches and spaces all retried'
+Assert ($script:NewVncPassword -and (ConvertFrom-PrivateInput $script:NewVncPassword) -ceq 'good-pw8') 'confirmed 8-character password is kept for the VNC server'
+Assert (!(Test-Path -LiteralPath (Join-Path $sandbox 'config\private.txt'))) 'no login password file is written into the folder'
+$script:NewVncPassword = $null
+# An existing VNC password is kept without a prompt.
+$iniPath = Join-Path $env:ProgramData 'UltraVNC\ultravnc.ini'
+[IO.File]::WriteAllText($iniPath, "[admin]`r`nLoopbackOnly=1`r`n[ultravnc]`r`npasswd=0123456789ABCDEF01`r`npasswd2=`r`n")
+Assert (Test-VncPasswordSet) 'existing VNC password is detected without reading it aloud'
+Assert (Test-ExistingInstallation) 'an existing VNC password counts as an existing installation'
+New-BridgePassword
+Assert (!$script:NewVncPassword) 'existing VNC password is never replaced by a prompt'
+[IO.File]::WriteAllText($iniPath, "[ultravnc]`r`npasswd=`r`n")
+Assert (!(Test-VncPasswordSet)) 'an empty passwd= is not a password'
+Remove-Item -LiteralPath $iniPath
+# Fallback: older file-based installs without any VNC password keep config\private.txt (restricted ACL).
 $secretPath = Join-Path $sandbox 'config\private.txt'
+[IO.File]::WriteAllText($secretPath, 'gateway_password=disposable-bridge-password-for-test')
+New-BridgePassword
 $before = [IO.File]::ReadAllBytes($secretPath)
-Assert (([IO.File]::ReadAllText($secretPath)) -ceq 'gateway_password=disposable-bridge-password-for-test') 'confirmed password is stored exactly'
-Assert ($script:answers.Count -eq 0) 'invalid lengths, mismatches and whitespace all retried'
 $acl = Get-Acl -LiteralPath $secretPath
 Assert $acl.AreAccessRulesProtected 'password file has protected ACL'
 $allowed = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-32-544', 'S-1-5-18')
@@ -65,7 +86,7 @@ foreach ($rule in $acl.Access) {
 }
 New-BridgePassword
 Assert ([Convert]::ToBase64String($before) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($secretPath))) 'rerun preserves password'
-Write-Host 'PASS: password confirmation, validation, restricted ACL and rerun preservation.'
+Write-Host 'PASS: VNC password login, password confirmation, file fallback, restricted ACL and rerun preservation.'
 
 $cache = Join-Path $sandbox 'vendor\installers'
 New-Item -ItemType Directory -Path $cache -Force | Out-Null

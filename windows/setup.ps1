@@ -79,6 +79,62 @@ function Test-DeveloperCheckout([string]$Path) {
             (Test-Path -LiteralPath (Join-Path $parent '.git')))
 }
 
+function Import-LegacyState([string]$Previous) {
+    # Copy what the previous install kept next to its code. Never overwrite a file
+    # that already exists here, and never touch the previous folder. The login
+    # password is only imported when the VNC server has no password of its own.
+    $names = @('config\streaming.json','config\turn.private.json',
+        'logs\runtime\engine-secrets.json','logs\runtime\moonlight-config.json','logs\runtime\moonlight-data.json',
+        'logs\runtime\sunshine-state.json','logs\runtime\sunshine.conf','logs\runtime\sunshine-apps.json',
+        'logs\runtime\sunshine-key.pem','logs\runtime\sunshine-cert.pem','logs\runtime\pairing.bin')
+    if (!(Test-VncPasswordSet)) { $names = @('config\private.txt') + $names }
+    $copied = 0
+    foreach ($relative in $names) {
+        $from = Join-Path $Previous $relative
+        $to = Join-Path $SetupRoot $relative
+        if (!(Test-Path -LiteralPath $from -PathType Leaf) -or (Test-Path -LiteralPath $to)) { continue }
+        Assert-PlainSetupPath $from
+        Assert-PlainSetupPath $to
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
+        [IO.File]::Copy($from, $to)
+        Set-PrivateFileAcl $to
+        $copied++
+    }
+    Write-Host "Kept $copied setting file(s) from the previous install. VNC settings stay in C:\ProgramData\UltraVNC and are merged, not replaced."
+}
+
+function Initialize-CheckoutInstall {
+    # Someone cloned the repository and ran setup. Find what an older install left
+    # behind (an older ZIP install, or a pre-split clone), keep its settings, and
+    # take over the console task it registered instead of refusing.
+    $root = $SetupRoot.TrimEnd('\')
+    $legacy = $null
+    if ($InstallRoot) { $legacy = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\') }
+    elseif (!(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf)) { $legacy = Find-LegacyInstall }
+    if ($legacy -and $legacy -ne $root) {
+        Assert-PlainSetupPath $legacy
+        if (!(Test-Path -LiteralPath (Join-Path $legacy 'launch.py') -PathType Leaf)) { throw "Not a Remote Desktop folder: $legacy" }
+        $script:PreviousInstall = $legacy
+        Write-Host "Found the previous install at $legacy. Nothing there is changed or deleted."
+        & { $SetupRoot = $legacy; Prepare-DependencyUpdate }
+        Import-LegacyState $legacy
+    }
+    $task = Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue
+    $directory = if ($task) { @($task.Actions | Where-Object { $_.WorkingDirectory } | ForEach-Object { $_.WorkingDirectory.TrimEnd('\') })[0] }
+    if ($task -and $directory -and $directory -ne $root -and $directory -ne $script:PreviousInstall) {
+        if (Test-RelocationTask $task $directory) {
+            $script:PreviousInstall = $directory
+            Write-Host "Taking over the console task from $directory."
+        }
+        elseif (!(Test-Path -LiteralPath (Join-Path $directory 'launch.py') -PathType Leaf)) {
+            Write-Host "The old console task points at a folder that no longer holds Remote Desktop ($directory). Replacing it."
+            if ($task.State -in @('Running','Queued')) { Stop-ScheduledTask -InputObject $task }
+            Unregister-ScheduledTask -InputObject $task -Confirm:$false
+        }
+        else { throw "The console task belongs to a different running install ($directory). Rerun: setup -InstallRoot ""$directory""" }
+    }
+}
+
 function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
     Assert-SetupPlatform
     Assert-PackageIntegrity
@@ -309,30 +365,51 @@ function Set-PrivateFileAcl([string]$Path) {
     [IO.File]::SetAccessControl($Path, $acl)
 }
 
+function Test-VncPasswordSet {
+    # UltraVNC keeps its password in C:\ProgramData\UltraVNC\ultravnc.ini, outside
+    # every project folder. Never read or print the value here, only its presence.
+    $ini = Join-Path $env:ProgramData 'UltraVNC\ultravnc.ini'
+    if (!(Test-Path -LiteralPath $ini -PathType Leaf)) { return $false }
+    $inSection = $false
+    foreach ($line in [IO.File]::ReadAllLines($ini)) {
+        $trimmed = $line.Trim()
+        if ($trimmed.StartsWith('[')) { $inSection = ($trimmed -ieq '[ultravnc]'); continue }
+        if ($inSection -and $trimmed -match '^passwd=\S+') { return $true }
+    }
+    return $false
+}
+
+$script:NewVncPassword = $null
 function New-BridgePassword {
     $path = Join-Path $SetupRoot 'config\private.txt'
-    if (Test-Path -LiteralPath $path) {
-        if (!$PreserveExisting) { Set-PrivateFileAcl $path }
-        Write-Host 'Keeping the bridge password already configured on this PC.'
+    if (Test-VncPasswordSet) {
+        Write-Host 'Keeping the VNC password already set on this PC. It is also your remote desktop login and is stored outside this folder.'
+        Write-Host 'To change it later, open Command Prompt as administrator and run: remote --set-password'
+        if ((Test-Path -LiteralPath $path) -and !$PreserveExisting) { Set-PrivateFileAcl $path }
         return
     }
-    Write-Host 'Choose a new bridge password (at least 12 characters). Input is hidden.'
+    if (Test-Path -LiteralPath $path) {
+        if (!$PreserveExisting) { Set-PrivateFileAcl $path }
+        Write-Host 'Keeping the bridge password already configured on this PC (config\private.txt).'
+        return
+    }
+    Write-Host 'Choose a remote desktop password: exactly 8 characters (VNC passwords are 8 characters). Input is hidden.'
+    Write-Host 'It becomes the VNC password and the web login. It is stored by the VNC server outside this folder.'
     while ($true) {
-        $first = Read-Host 'New bridge password' -AsSecureString
-        $second = Read-Host 'Confirm bridge password' -AsSecureString
+        $first = Read-Host 'New remote desktop password' -AsSecureString
+        $second = Read-Host 'Confirm password' -AsSecureString
         try {
             $plain = ConvertFrom-PrivateInput $first
             $confirmation = ConvertFrom-PrivateInput $second
-            if ($plain.Length -lt 12 -or $plain -ne $plain.Trim() -or $plain -match '\p{Cc}') {
-                Write-Host 'Use at least 12 characters, with no leading/trailing whitespace or control characters.'
+            if ($plain.Length -ne 8 -or $plain -notmatch '^[\x21-\x7e]{8}$') {
+                Write-Host 'Use exactly 8 characters from the keyboard (letters, digits, symbols; no spaces).'
                 continue
             }
             if ($plain -cne $confirmation) { Write-Host 'Passwords did not match. Try again.'; continue }
-            # Apply the ACL before any secret bytes are written.
-            New-Item -ItemType File -Path $path -ErrorAction Stop | Out-Null
-            Set-PrivateFileAcl $path
-            [IO.File]::WriteAllText($path, "gateway_password=$plain", [Text.UTF8Encoding]::new($false))
-            Write-Host 'Saved the new bridge password with restricted Windows permissions.'
+            $copy = $first.Copy()
+            $copy.MakeReadOnly()
+            $script:NewVncPassword = $copy
+            Write-Host 'The password will be saved to the VNC server settings during setup.'
             break
         }
         finally {
@@ -346,7 +423,7 @@ function New-BridgePassword {
 
 function Prepare-DependencyUpdate {
     $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
-    if ($UpdateOnly -and !(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt'))) { throw 'Initial setup is required before automatic dependency updates.' }
+    if ($UpdateOnly -and !(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt')) -and !(Test-VncPasswordSet)) { throw 'Initial setup is required before automatic dependency updates.' }
     $prefix = [IO.Path]::GetFullPath($SetupRoot).TrimEnd('\') + '\'
     $launcher = [regex]::Escape((Join-Path $SetupRoot 'launch.py'))
     $processes = @(Get-CimInstance Win32_Process)
@@ -522,7 +599,9 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     $uvncInstaller = Get-VerifiedDownload $lock.ultravnc
     $updateOptions = @{}
     if ($PreserveExisting) { $updateOptions.PreserveLocalState = $true }
-    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\bootstrap.ps1') @($uvncInstaller) $updateOptions
+    $bootstrapOptions = $updateOptions.Clone()
+    if ($script:NewVncPassword) { $bootstrapOptions.VncPassword = $script:NewVncPassword }
+    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\bootstrap.ps1') @($uvncInstaller) $bootstrapOptions
     $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
     $savedStreaming = $null
     if ($PreserveExisting -and (Test-Path -LiteralPath $streamingPath)) {
@@ -559,9 +638,13 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     Invoke-SetupCommand $venv @('-m', 'pre_vnc.updater', '--record-install')
     Write-Host ''
     Write-Host 'Setup complete. In a NEW terminal or SSH connection, run remote from anywhere.'
-    Write-Host 'Select Start, open the printed URL, and enter the bridge password you chose.'
-    Write-Host 'Start uses TunnelRunner with Serveo fallback. Serveo requires Windows OpenSSH Client.'
-    Write-Host 'Use remote --start --cloudflare to select the optional Cloudflare Quick Tunnel.'
+    Write-Host 'Next steps (in a NEW Command Prompt window):'
+    Write-Host '  1. remote --set-key       paste the access key Nick sent you'
+    Write-Host '  2. remote --start         starts the remote desktop and prints its URL'
+    Write-Host '  3. Open the URL and sign in with your VNC password (the one just set or kept).'
+    Write-Host '     Forgot it, or want a new one? From an administrator Command Prompt: remote --set-password'
+    Write-Host '  Update later with: remote --check-updates   then   remote --upgrade'
+    Write-Host 'Start uses TunnelRunner when it is installed, otherwise Serveo (needs Windows OpenSSH Client).'
     Write-Host 'For lock/login access, sign in with THIS PC''s own Windows account.'
     Write-Host "Installed folder (keep in place): $SetupRoot"
 }
@@ -569,10 +652,13 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
 function Test-ExistingInstallation {
     # Older installations have no update receipt. Detect their durable local
     # state rather than relying on version metadata introduced by this release.
+    # The VNC password and the console task live outside the project folder, so
+    # they still identify an install whose folder was wiped and re-cloned.
     foreach ($relative in @('config\private.txt', 'config\streaming.json', 'logs\runtime\engine-secrets.json')) {
         if (Test-Path -LiteralPath (Join-Path $SetupRoot $relative) -PathType Leaf) { return $true }
     }
-    return $false
+    if (Test-VncPasswordSet) { return $true }
+    return [bool](Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue)
 }
 
 function Test-UserPythonPins([string]$Python) {
@@ -630,7 +716,7 @@ function Invoke-RemoteDesktopUserUpdate {
                          'vendor\sunshine','vendor\moonlight-web','vendor\display-helper')) {
         Assert-PlainSetupPath (Join-Path $SetupRoot $name)
     }
-    if (!(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf)) {
+    if (!(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf) -and !(Test-VncPasswordSet)) {
         throw 'Initial setup has not been run. Routine updates cannot install Windows services or drivers.'
     }
     [IO.Directory]::CreateDirectory($runtime) | Out-Null
@@ -776,6 +862,9 @@ if ($MyInvocation.InvocationName -ne '.') {
             if ($plan.Overlay) { $MigrationSource = $SetupRoot }
             $SetupRoot=$plan.Destination
             Write-Host "Installation folder: $SetupRoot"
+        }
+        elseif (!$CheckOnly -and !$UpdateOnly -and (Test-DeveloperCheckout $SetupRoot)) {
+            Initialize-CheckoutInstall
         }
         Invoke-RemoteDesktopSetup
         if ($ElevatedChild -and !$UpdateOnly) { Read-Host 'Press Enter to close setup' | Out-Null }

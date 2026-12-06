@@ -227,6 +227,55 @@ async def test_serveo_parses_url_and_stops_owned_ssh_on_cancel(monkeypatch):
     assert stopped.is_set()
 
 
+def test_pinned_serveo_key_accepts_only_the_pinned_fingerprint():
+    import base64
+    import hashlib
+
+    good = base64.b64encode(b"fixture-key").decode()
+    original = launch.SERVEO_HOST_FINGERPRINT
+    launch.SERVEO_HOST_FINGERPRINT = base64.b64encode(hashlib.sha256(b"fixture-key").digest()).decode().rstrip("=")
+    try:
+        line = f"serveo.net ssh-ed25519 {good}\n".encode()
+        assert launch._pinned_serveo_key(line, b"serveo.net") == line
+        other = f"serveo.net ssh-ed25519 {base64.b64encode(b'other').decode()}\n".encode()
+        assert launch._pinned_serveo_key(other, b"serveo.net") is None
+        assert launch._pinned_serveo_key(line, b"[serveo.net]:443") is None
+    finally:
+        launch.SERVEO_HOST_FINGERPRINT = original
+
+
+async def test_serveo_host_key_falls_back_to_ssh_probe_when_keyscan_is_refused(monkeypatch):
+    key = b"serveo.net ssh-ed25519 fixture\n"
+    seen = []
+
+    async def spawn(*args, **kwargs):
+        seen.append(args[0])
+
+        class Process:
+            returncode = 0
+            stdout = None
+
+            async def communicate(self):
+                return b"", b""
+
+            async def wait(self):
+                return 255
+
+            def terminate(self):
+                pass
+
+        return Process()
+
+    async def probe(ssh_port, host):
+        seen.append("probe")
+        return key
+
+    monkeypatch.setattr(launch.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(launch, "_serveo_host_key_via_ssh", probe)
+    assert await launch._serveo_host_key("ssh-keyscan", 22) == key
+    assert seen == ["ssh-keyscan", "probe"]
+
+
 def test_wait_ready_prints_fallback_once_even_when_serveo_fails(monkeypatch, tmp_path):
     notice = "TunnelRunner unavailable. Falling back to Serveo."
     notices = []

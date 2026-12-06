@@ -15,6 +15,59 @@ Both versions use **TunnelRunner** (a direct-to-home `https://<random>.personal.
 URL, DNS-only, no Cloudflare proxy) by default and fall back to **Serveo** if
 TunnelRunner can't start. Viewers only need a browser.
 
+## Windows quick start (friends)
+
+You need [Git for Windows](https://git-scm.com/download/win) and a normal Command
+Prompt (not "Run as administrator"; setup asks for the one administrator approval
+it needs itself).
+
+**New install**
+
+```
+git clone https://github.com/howdynick132/remote-desktop
+cd remote-desktop
+setup
+```
+
+Setup installs everything, creates the `remote` command, and ends with the next
+steps: open a **new** Command Prompt, run `remote --set-key` (paste the key Nick
+sent), then `remote --start`. Open the printed URL and sign in with your **VNC
+password**. That password is kept by the VNC server in `C:\ProgramData\UltraVNC`,
+outside the repo folder, and it is also the web login. Setup keeps it when it
+already exists, otherwise it asks you to choose one (exactly 8 characters).
+Change it any time from an administrator Command Prompt with `remote --set-password`.
+
+**Already have an older install (ZIP or pre-split clone)**
+
+Setup finds it, keeps your VNC settings (the UltraVNC settings file is merged,
+never replaced), takes over the old console task, and repoints `remote` at the new
+folder. To reuse the same folder name an old ZIP install used
+(`%USERPROFILE%\remotedesktop`), paste these into a normal Command Prompt, one
+block at a time:
+
+```
+:: 1. Stop the old remote desktop if it is running (safe)
+remote --stop
+schtasks /End /TN PreVNC-ConsoleAgent
+
+:: 2. DESTRUCTIVE: deletes the old folder and everything in it (old logs, old private.txt).
+::    Your VNC password and VNC settings live in C:\ProgramData\UltraVNC and are not touched.
+cd /d "%USERPROFILE%"
+rmdir /s /q "%USERPROFILE%\remotedesktop"
+
+:: 3. Clone into that same folder, then install
+git clone https://github.com/howdynick132/remote-desktop "%USERPROFILE%\remotedesktop"
+cd /d "%USERPROFILE%\remotedesktop"
+setup
+```
+
+Older installs derived the VNC password from the bridge password in
+`config\private.txt`. If you do not know your VNC password, run
+`remote --set-password` from an administrator Command Prompt after setup.
+Then run `remote --set-key` and `remote --start` as above.
+
+**Updating later:** `remote --check-updates`, then `remote --upgrade`.
+
 ## Access key
 
 Both versions refuse to start without an access key from Nick:
