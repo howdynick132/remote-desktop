@@ -6,6 +6,7 @@ import base64
 import csv
 import configparser
 import contextlib
+import getpass
 import hashlib
 import json
 import logging
@@ -765,6 +766,32 @@ def require_key(root: Path):
         raise ConfigurationError(str(exc)) from None
 
 
+def set_password(root: Path, reader=None) -> str:
+    """Set the VNC password, which is also the remote desktop login.
+
+    UltraVNC stores it outside this folder (C:\\ProgramData\\UltraVNC), so a
+    wiped and re-cloned folder keeps it. Needs an administrator CMD window."""
+    from pre_vnc.config import ultravnc_ini_path, write_service_password
+    current = control(root) or legacy_status(root)
+    if current and current.get("phase") in {"running", "starting", "legacy"}:
+        raise ConfigurationError("Stop the bridge first (remote --stop). The new password applies at the next start.")
+    ask = reader or (lambda: (getpass.getpass("New remote desktop password (exactly 8 characters, hidden): "),
+                              getpass.getpass("Confirm the password: ")))
+    first, second = ask()
+    if first != second:
+        raise ConfigurationError("The passwords did not match. Nothing changed.")
+    if len(first) != 8 or not first.isascii() or not first.isprintable():
+        raise ConfigurationError("Use exactly 8 printable characters (VNC passwords are 8 characters). Nothing changed.")
+    try:
+        write_service_password(first)
+    except PermissionError:
+        raise ConfigurationError(
+            "Changing the VNC password needs an administrator CMD window: right-click Command Prompt, "
+            "choose Run as administrator, then run remote --set-password again. Nothing changed.") from None
+    note = " config\\private.txt is no longer used; you can delete it." if (root / "config/private.txt").exists() else ""
+    return "Saved. The VNC password and the remote desktop login are now the new password." + note
+
+
 def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
     status = control(root) or legacy_status(root)
     if status:
@@ -832,6 +859,8 @@ def main() -> None:
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     modes.add_argument("--set-key", action="store_true", help="paste the access key Nick sent you")
+    modes.add_argument("--set-password", action="store_true",
+                       help="change the VNC / remote desktop password (administrator CMD)")
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
                            help="use TunnelRunner with automatic Serveo fallback (default)")
@@ -847,6 +876,8 @@ def main() -> None:
         if args.check:
             check_ultravnc(load_settings(root))
             print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
+        elif args.set_password:
+            print(set_password(root), flush=True)
         elif args.set_key:
             try:
                 print(access.prompt_and_save_key(root), flush=True)

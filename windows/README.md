@@ -33,6 +33,14 @@ game mouse capture, Task View, and a protected-desktop login/recovery path.
 
 ## Install
 
+**Friends: clone and run `setup`.** From the repository root, in a normal Command
+Prompt: `git clone https://github.com/howdynick132/remote-desktop`, `cd remote-desktop`,
+`setup`. Exact steps (including replacing an older install in its old folder) are
+in the [repository README](../README.md#windows-quick-start-friends). The login
+password is the VNC password, which UltraVNC stores in `C:\ProgramData\UltraVNC`
+outside the folder; `remote --set-password` (administrator) changes it.
+Older ZIP-based installation notes follow.
+
 Friends install from the **original RemoteDesktop-Windows11.zip supplied by the
 owner**. Extract it into a new local folder (Downloads is fine), run `setup.cmd`, accept UAC
 and choose a bridge password. No GitHub account, Git installation, token or repo

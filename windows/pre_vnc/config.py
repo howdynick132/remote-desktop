@@ -5,7 +5,6 @@ import hashlib
 import hmac
 import os
 import configparser
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,6 +70,7 @@ class Settings:
     idle_seconds: int = 30 * 60
     absolute_seconds: int = 2 * 60 * 60
     web_root: Path | None = None
+    password_source: str = "file"
 
     @property
     def web_dir(self) -> Path:
@@ -85,35 +85,106 @@ class Settings:
         return Path(os.environ.get("ProgramData", r"C:\\ProgramData")) / "UltraVNC" / "ultravnc.ini"
 
 
+SERVICE_KEY = bytes((232, 74, 214, 96, 196, 114, 26, 224))
+
+
+def ultravnc_ini_path() -> Path:
+    return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "UltraVNC" / "ultravnc.ini"
+
+
+def _ini_text(data: bytes) -> str:
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeError:
+        return data.decode("latin-1")
+
+
+def read_service_password(ini: Path | None = None) -> str | None:
+    """The VNC server's own password (UltraVNC keeps it outside the project folder).
+
+    Returns None when UltraVNC has no password set or the data is unreadable, so
+    callers can fall back. The plaintext only ever lives in memory."""
+    ini = ini or ultravnc_ini_path()
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(_ini_text(ini.read_bytes()))
+        section = next(name for name in parser.sections() if name.casefold() == "ultravnc")
+        encoded = parser[section]["passwd"].strip()
+        return legacy_service_password(encoded) if encoded else None
+    except (OSError, KeyError, StopIteration, UnicodeError, configparser.Error, ConfigurationError):
+        return None
+
+
+def encode_service_password(password: str) -> str:
+    """UltraVNC's passwd= value: first 8 bytes DES-encrypted, plus a byte-sum check."""
+    from Crypto.Cipher import DES
+
+    raw = password.encode("ascii")[:8].ljust(8, b"\0")
+    cipher = DES.new(SERVICE_KEY, DES.MODE_ECB).encrypt(raw)
+    return (cipher + bytes((sum(cipher) & 255,))).hex().upper()
+
+
+def write_service_password(password: str, ini: Path | None = None) -> None:
+    """Set the VNC password in UltraVNC's own settings (needs administrator rights)."""
+    import re
+
+    ini = ini or ultravnc_ini_path()
+    encoded = encode_service_password(password)
+    data = ini.read_bytes() if ini.exists() else b""
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "latin-1"
+    text = _ini_text(data) if data else "[ultravnc]\r\n"
+    section = re.search(r"(?mi)^\[ultravnc\][ \t]*\r?$", text)
+    if not section:
+        text = text.rstrip("\r\n") + "\r\n[ultravnc]\r\npasswd=" + encoded + "\r\n"
+    else:
+        end = re.search(r"(?m)^\[", text[section.end():])
+        stop = section.end() + (end.start() if end else len(text) - section.end())
+        body = text[section.end():stop]
+        if re.search(r"(?mi)^passwd=.*$", body):
+            body = re.sub(r"(?mi)^passwd=.*$", lambda _: "passwd=" + encoded, body, count=1)
+        else:
+            body = "\r\npasswd=" + encoded + body
+        text = text[:section.end()] + body + text[stop:]
+    payload = text.encode(encoding)
+    if encoding == "utf-16" and not payload.startswith((b"\xff\xfe", b"\xfe\xff")):
+        payload = b"\xff\xfe" + payload
+    ini.parent.mkdir(parents=True, exist_ok=True)
+    ini.write_bytes(payload)
+
+
+def _optional_key_value(path: Path, key: str) -> str | None:
+    try:
+        return _read_key_value(path, key)
+    except ConfigurationError:
+        return None
+
+
 def load_settings(project_root: Path) -> Settings:
-    password = _read_key_value(project_root / "config" / "private.txt", "gateway_password")
-    if len(password) < 8:
-        raise ConfigurationError("gateway_password must be at least 8 characters long.")
-    vnc_password = derive_vnc_password(password)
-    compat = project_root / "config/vnc-compat.private.json"
-    if compat.is_file() and json.loads(compat.read_text(encoding="utf-8-sig")).get(
-        "read_service_password"
-    ):
-        ini = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "UltraVNC/ultravnc.ini"
-        parser = configparser.ConfigParser()
-        try:
-            data = ini.read_bytes()
-            if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-                text = data.decode("utf-16")
-            else:
-                try:
-                    text = data.decode("utf-8-sig")
-                except UnicodeError:
-                    text = data.decode("latin-1")
-            parser.read_string(text)
-            section = next(name for name in parser.sections() if name.casefold() == "ultravnc")
-            vnc_password = legacy_service_password(parser[section]["passwd"])
-        except (OSError, KeyError, StopIteration, UnicodeError, configparser.Error) as exc:
-            raise ConfigurationError(
-                "Existing VNC settings could not be read; rerun setup without deleting them."
-            ) from exc
-    return Settings(
-        project_root=project_root,
-        gateway_password=password,
-        vnc_password=vnc_password,
-    )
+    """Remote desktop login = the VNC password, which lives outside this folder.
+
+    1. config/private.txt with a password whose derived VNC password matches the
+       server's: that is a file-based install made by older setups; keep it.
+    2. Otherwise the VNC server's own password is the login, so wiping and
+       re-cloning this folder never loses it.
+    3. With no VNC password at all, fall back to config/private.txt."""
+    private = project_root / "config" / "private.txt"
+    file_password = _optional_key_value(private, "gateway_password")
+    service = read_service_password()
+    if file_password is not None and len(file_password) < 8:
+        if service is None:
+            raise ConfigurationError("gateway_password must be at least 8 characters long.")
+        file_password = None  # Too short to use; the VNC password takes over.
+    if file_password is not None and (service is None or service == derive_vnc_password(file_password)):
+        return Settings(project_root=project_root, gateway_password=file_password,
+                        vnc_password=derive_vnc_password(file_password), password_source="file")
+    if service:
+        return Settings(project_root=project_root, gateway_password=service,
+                        vnc_password=service, password_source="vnc")
+    if not private.is_file():
+        raise ConfigurationError(
+            "Missing remote desktop password: no VNC password is set and config/private.txt "
+            "does not exist. Run setup, or remote --set-password as administrator."
+        )
+    raise ConfigurationError(f"{private} does not define gateway_password=...")

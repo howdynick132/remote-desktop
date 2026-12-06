@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$InstallerPath,
-    [switch]$PreserveLocalState
+    [switch]$PreserveLocalState,
+    [securestring]$VncPassword
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,6 +98,9 @@ $existingIniPath=Join-Path $env:ProgramData 'UltraVNC\ultravnc.ini'
 $savedIniBytes=$null
 $iniEncoding=[Text.Encoding]::ASCII
 $savedIniText=$null
+# An existing UltraVNC ini holds the VNC password and the owner's preferences.
+# It lives outside the project folder and is always merged, never replaced.
+if(Test-Path -LiteralPath $existingIniPath){$PreserveLocalState=$true}
 if($PreserveLocalState -and (Test-Path -LiteralPath $existingIniPath)){
     $savedIniBytes=[IO.File]::ReadAllBytes($existingIniPath)
     # Keep legacy ANSI bytes and BOM-marked Unicode preferences intact.
@@ -107,11 +111,14 @@ if($PreserveLocalState -and (Test-Path -LiteralPath $existingIniPath)){
     $savedIniText=$iniEncoding.GetString($savedIniBytes).TrimStart([char]0xFEFF)
 }
 $secret = Join-Path $root 'config\private.txt'
-if (-not (Test-Path -LiteralPath $secret)) { throw "Create $secret before bootstrap." }
-$line = Get-Content -LiteralPath $secret | Where-Object { $_ -match '^gateway_password=' } | Select-Object -First 1
-if (-not $line) { throw 'config/private.txt has no gateway_password entry.' }
-$gatewayPassword = $line.Substring('gateway_password='.Length).Trim()
-if ($gatewayPassword.Length -lt 8) { throw 'gateway_password must be at least 8 characters.' }
+# The remote desktop login is the VNC password (kept by UltraVNC, outside this
+# folder). config/private.txt is only a fallback for older installs.
+$gatewayPassword = $null
+if (Test-Path -LiteralPath $secret) {
+    $line = Get-Content -LiteralPath $secret | Where-Object { $_ -match '^gateway_password=' } | Select-Object -First 1
+    if ($line) { $gatewayPassword = $line.Substring('gateway_password='.Length).Trim() }
+    if ($gatewayPassword -and $gatewayPassword.Length -lt 8) { throw 'gateway_password must be at least 8 characters.' }
+}
 if (-not (Test-Path -LiteralPath $InstallerPath)) { throw "Installer not found: $InstallerPath" }
 
 $expectedHash = '9EF5C8275AA0431F058369305C444D7303ADC807A9E4B80BC9FFAD7C3BF210B2'
@@ -126,10 +133,13 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -n
     throw 'UltraVNC installer signature is not the expected pinned publisher signature.'
 }
 
-# Same deterministic backend password as pre_vnc.config. It is never shown by the UI.
-$hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($gatewayPassword))
-$digest = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes('pre-vnc/internal-vnc-password/v1'))
-$vncPassword = [Convert]::ToBase64String($digest).Replace('+','-').Replace('/','_').TrimEnd('=').Substring(0,8)
+# Same deterministic backend password as pre_vnc.config, only for file-based installs.
+$vncPassword = $null
+if ($gatewayPassword) {
+    $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($gatewayPassword))
+    $digest = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes('pre-vnc/internal-vnc-password/v1'))
+    $vncPassword = [Convert]::ToBase64String($digest).Replace('+','-').Replace('/','_').TrimEnd('=').Substring(0,8)
+}
 
 # Explicitly select the protected-desktop capable server and Windows service.
 # Do not rerun the installer during ordinary password/config updates: UltraVNC
@@ -183,20 +193,22 @@ if (-not (Get-Service -Name 'uvnc_service' -ErrorAction SilentlyContinue)) {
 }
 $iniPath = Join-Path $iniDirectory 'ultravnc.ini'
 $iniText = [IO.File]::ReadAllText($iniPath,$iniEncoding)
-if($null -eq $savedIniBytes -or $savedIniText -notmatch '(?mi)^passwd=\S+'){
-    $encodedVncPassword = ConvertTo-UltraVncPasswordIni $vncPassword
+$hasSavedPassword = ($null -ne $savedIniBytes) -and ($savedIniText -match '(?mi)^passwd=\S+')
+if(-not $hasSavedPassword){
+    if($VncPassword){
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($VncPassword)
+        try { $chosen = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+        $encodedVncPassword = ConvertTo-UltraVncPasswordIni $chosen
+        $chosen = $null
+    } elseif ($vncPassword) {
+        $encodedVncPassword = ConvertTo-UltraVncPasswordIni $vncPassword
+    } else {
+        throw 'No VNC password is set. Run setup again and choose a remote desktop password.'
+    }
     $iniText = [regex]::Replace($iniText, '(?m)^passwd=.*$', "passwd=$encodedVncPassword")
 }
 [IO.File]::WriteAllText($iniPath, $iniText, $iniEncoding)
-$existingPassword=[regex]::Match($iniText,'(?mi)^passwd=(\S+)').Groups[1].Value
-if($PreserveLocalState -and $existingPassword -and $existingPassword -ne (ConvertTo-UltraVncPasswordIni $vncPassword)){
-    # Keep a custom legacy backend password usable without copying it into
-    # private.txt or requiring the recipient to type it again.
-    $compatPath=Join-Path $root 'config\vnc-compat.private.json'
-    if(!(Test-Path -LiteralPath $compatPath)){New-Item -ItemType File -Path $compatPath|Out-Null}
-    Set-SecretAcl $compatPath
-    [IO.File]::WriteAllText($compatPath,'{"read_service_password":true}',[Text.Encoding]::UTF8)
-}
 if (-not ((Get-Content -LiteralPath (Join-Path $iniDirectory 'ultravnc.ini')) -match '^passwd=.{1,}')) {
     throw 'UltraVNC did not write the internal VNC password to ultravnc.ini.'
 }
@@ -205,7 +217,7 @@ Set-Service -Name 'uvnc_service' -StartupType Manual
 Grant-ServiceLifecycleAccess 'uvnc_service'
 Stop-Service -Name 'uvnc_service' -Force -ErrorAction SilentlyContinue
 if (!$PreserveLocalState) {
-    Set-SecretAcl $secret
+    if (Test-Path -LiteralPath $secret) { Set-SecretAcl $secret }
     Set-SecretAcl $iniPath
 }
 Write-Host 'Pre-VNC configured for launch-only service use.'
