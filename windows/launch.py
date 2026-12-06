@@ -809,7 +809,7 @@ def set_password(root: Path, reader=None) -> str:
 
     UltraVNC stores it outside this folder (C:\\ProgramData\\UltraVNC), so a
     wiped and re-cloned folder keeps it. Needs an administrator CMD window."""
-    from pre_vnc.config import ultravnc_ini_path, write_service_password
+    from pre_vnc.config import write_service_password
     current = control(root) or legacy_status(root)
     if current and current.get("phase") in {"running", "starting", "legacy"}:
         raise ConfigurationError("Stop the bridge first (remote --stop). The new password applies at the next start.")
