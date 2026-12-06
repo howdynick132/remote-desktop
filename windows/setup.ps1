@@ -786,7 +786,9 @@ function Invoke-RemoteDesktopUserUpdate {
         }
         Invoke-SetupCommand $tunnel @('--version')
         Install-CaddyTool $pins.caddy (Join-Path $SetupRoot 'vendor\tools')
-        Invoke-SetupCommand $python @('-c', 'from pre_vnc.direct import ensure_firewall; error = ensure_firewall(8444); print(error or "Windows Firewall is ready.")')
+        # No double quotes inside the -c text: Windows PowerShell 5.1 drops them when it
+        # starts a native program, which turned this step into a syntax error.
+        Invoke-SetupCommand $python @('-c', 'from pre_vnc.direct import ensure_firewall, listen_port; error = ensure_firewall(listen_port()); print(error or ''Windows Firewall is ready.'')')
         $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
         if ((Test-Path -LiteralPath $streamingPath -PathType Leaf) -and
             (Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled) {

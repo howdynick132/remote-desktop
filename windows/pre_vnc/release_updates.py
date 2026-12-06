@@ -1,4 +1,4 @@
-"""Signed, encrypted release updates for ZIP installs; no GitHub client token."""
+"""Signed release updates for every install type; no GitHub client token and no git."""
 
 from __future__ import annotations
 
@@ -12,12 +12,17 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 
 FEED = "howdynick132/remote-desktop-updates"
+PLAIN_ASSET = "RemoteDesktop-update.zip"
+# Test hook: a base URL that serves update.json and the release assets. Every
+# download is still verified against the signed manifest and the pinned key.
+FEED_OVERRIDE_ENV = "REMOTE_DESKTOP_UPDATE_FEED"
 MAGIC = b"RDU1"
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_EXPANDED = 128 * 1024 * 1024
@@ -131,9 +136,26 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def feed_override():
+    value = os.environ.get(FEED_OVERRIDE_ENV, "").strip().rstrip("/")
+    return value or None
+
+
+def feed_url(name, tag=None):
+    base = feed_override()
+    if base:
+        return f"{base}/{name}"
+    if tag:
+        return f"https://github.com/{FEED}/releases/download/{tag}/{name}"
+    return f"https://github.com/{FEED}/releases/latest/download/{name}"
+
+
 def fetch(url, limit, *, on_bytes=None):
     target = urllib.parse.urlsplit(url)
-    if (
+    override = feed_override()
+    if override and url.startswith(override + "/") and target.scheme in {"http", "https"}:
+        pass
+    elif (
         target.scheme != "https"
         or target.hostname not in {"api.github.com", "github.com"}
         or target.username
@@ -144,7 +166,8 @@ def fetch(url, limit, *, on_bytes=None):
         headers={"User-Agent": "RemoteDesktop-updater", "Accept": "application/vnd.github+json"},
     )
     try:
-        with urllib.request.build_opener(SafeRedirect()).open(request, timeout=30) as response:
+        opener = urllib.request.build_opener() if override else urllib.request.build_opener(SafeRedirect())
+        with opener.open(request, timeout=30) as response:
             if on_bytes is None:
                 data = response.read(limit + 1)
             else:
@@ -165,15 +188,16 @@ def fetch(url, limit, *, on_bytes=None):
         ) from exc
 
 
-def latest(root, *, get=fetch):
-    if not (root / ACCESS).is_file():
-        raise RuntimeError(
-            "This older ZIP needs the new original installer ZIP once. Run its setup in your existing folder; preferences will be kept."
-        )
+def latest(root, *, get=None):
+    get = get or fetch
     try:
         # GitHub's stable asset link avoids API rate limits and account setup.
-        raw = get(f"https://github.com/{FEED}/releases/latest/download/update.json", 64 * 1024)
-        manifest = verify_envelope(raw, (root / PUBLIC_KEY).read_bytes())
+        raw = get(feed_url("update.json"), 64 * 1024)
+        try:
+            public_key = (root / PUBLIC_KEY).read_bytes()
+        except OSError:
+            raise RuntimeError("This install has no update signing key; reinstall with the one-time command.") from None
+        manifest = verify_envelope(raw, public_key)
         try:
             current = json.loads((root / "project.json").read_text())["version"]
         except (OSError, ValueError, KeyError):
@@ -189,7 +213,12 @@ def latest(root, *, get=fetch):
             "behind": int(version(manifest["version"]) > version(current)),
             "ahead": 0,
             "manifest": manifest,
-            "download": f"https://github.com/{FEED}/releases/download/v{manifest['version']}/RemoteDesktop-Windows11.enc",
+            "download": feed_url("RemoteDesktop-Windows11.enc", "v" + manifest["version"]),
+            # Plain package: signed by the manifest's zip_sha256, needs no key,
+            # so clones, copied folders and old installs can all update.
+            "download_plain": feed_url(PLAIN_ASSET, "v" + manifest["version"])
+            if manifest.get("plain_asset") == PLAIN_ASSET
+            else None,
         }
     except (KeyError, ValueError, TypeError) as exc:
         raise RuntimeError("Update feed is incomplete or invalid; nothing was installed.") from exc
@@ -377,10 +406,22 @@ def installed_program_files(root, *, clean=False):
     return previous
 
 
-def apply_files(root, files, before_write=None, *, initial_access=False, clean_program=False):
+def replace_file(source, target):
+    """os.replace, retried briefly: antivirus or a closing process can hold a file."""
+    for attempt in range(6):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.5)
+
+
+def apply_files(root, files, before_write=None, *, initial_access=False, clean_program=False, retire=True):
     """File transaction with a retained, local rollback copy; no config merging."""
     runtime = runtime_directory(root)
-    previous = installed_program_files(root, clean=clean_program)
+    previous = installed_program_files(root, clean=clean_program) if retire else set()
     targets = set(files) | previous
     for name in targets:
         safe_target(root, name, initial_access)
@@ -425,7 +466,7 @@ def apply_files(root, files, before_write=None, *, initial_access=False, clean_p
             target.parent.mkdir(parents=True, exist_ok=True)
             changed.append(name)
             if name in files:
-                os.replace(staged / name, target)
+                replace_file(staged / name, target)
             elif target.is_file():
                 target.unlink()
         write_journal(journal, {**state, "phase": "complete"})
@@ -471,22 +512,31 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
     pending = state.get("pending") or state.get("digest") != dependency_digest(root)
     if not info["behind"] and not pending:
         return "Already up to date."
-    size = info["manifest"]["encrypted_bytes"]
+    plain = info.get("download_plain")
+    size = (info["manifest"].get("plain_bytes") if plain else None) or info["manifest"]["encrypted_bytes"]
 
     def report_download(received):
         progress(1, 'Downloading update', transfer=(received, size))
 
     if progress:
         report_download(0)
+    target_url = plain or info["download"]
     if get is None:
-        encrypted = fetch(info["download"], MAX_ARCHIVE, on_bytes=report_download if progress else None)
+        blob = fetch(target_url, MAX_ARCHIVE, on_bytes=report_download if progress else None)
     else:
-        encrypted = get(info["download"], MAX_ARCHIVE)
+        blob = get(target_url, MAX_ARCHIVE)
         if progress:
-            report_download(len(encrypted))
+            report_download(len(blob))
     if progress:
         progress(2, 'Verifying downloaded package')
-    files = inspect_archive(decrypt(root, encrypted, info["manifest"]))
+    if plain:
+        # The signed manifest pins this exact package; no secret is involved.
+        if hashlib.sha256(blob).hexdigest() != info["manifest"]["zip_sha256"]:
+            raise RuntimeError("Downloaded package digest mismatch; nothing was installed.")
+        archive_data = blob
+    else:
+        archive_data = decrypt(root, blob, info["manifest"])
+    files = inspect_archive(archive_data)
     if json.loads(files["project.json"])["version"] != info["version"]:
         raise RuntimeError("Package version differs from its signed release.")
     from Crypto.PublicKey import RSA
@@ -498,13 +548,20 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         or incoming_key.export_key() != current_key.public_key().export_key()
     ):
         raise RuntimeError("Update signing-key replacement requires a new original installer.")
+    from .updater import RestartRequired, checkout_top
+
+    # A Git checkout is not a packaged install: keep its own inventory rules,
+    # never write a package inventory into it and never retire repository files.
+    checkout = checkout_top(root) is not None
+    if checkout:
+        files = {n: d for n, d in files.items() if n != "package-manifest.json"}
     dependency_names = set(DEPENDENCY_FILES) | {n for n in files if n.startswith("native/")}
     needs_setup = pending or any(
         (root / n).read_bytes() != files.get(n, b"") if (root / n).is_file() else n in files
         for n in dependency_names
     )
     if active and needs_setup:
-        raise RuntimeError(
+        raise RestartRequired(
             "Stop the bridge before this dependency update. Nothing was replaced; choose Update again after stopping."
         )
     restart_names = {
@@ -520,7 +577,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         for n in restart_names
     )
     if active and restart:
-        raise RuntimeError(
+        raise RestartRequired(
             "Stop the bridge before this launcher/update-system change. Nothing was replaced."
         )
     if progress:
@@ -531,6 +588,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         before_write=(lambda: save_install_state(root, {**state, "pending": True}))
         if needs_setup
         else None,
+        retire=not checkout,
     )
     if needs_setup:
         save_install_state(root, {**state, "pending": True, "package_backup": str(backup)})
@@ -548,10 +606,63 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
             "digest"
         ) != dependency_digest(root):
             raise RuntimeError("Dependency verification incomplete; retry Update.")
-        return "Release updated. Dependencies verified automatically; preferences kept."
+        return f"Release updated to {info['version']}. Dependencies verified automatically; preferences kept."
     if active and apply_live:
         if progress:
             progress(3, 'Applying update to the running bridge')
         apply_live()
-        return "Release updated at the same URL; preferences kept."
-    return "Release updated; preferences kept. Changes take effect on next launch."
+        return f"Release updated to {info['version']} at the same URL; preferences kept."
+    return f"Release updated to {info['version']}; preferences kept. Changes take effect on next launch."
+
+
+def apply_downloaded(root, package, envelope, public_key=None):
+    """Install an already-downloaded signed release over ``root`` (the one-time
+    repair and first-install path). Same checks as Update; no git, no secrets."""
+    root = Path(root)
+    key_path = Path(public_key) if public_key else root / PUBLIC_KEY
+    try:
+        manifest = verify_envelope(Path(envelope).read_bytes(), key_path.read_bytes())
+        data = Path(package).read_bytes()
+    except OSError as exc:
+        raise RuntimeError("Could not read the downloaded update files; nothing was installed.") from exc
+    if hashlib.sha256(data).hexdigest() != manifest["zip_sha256"]:
+        raise RuntimeError("Downloaded package digest mismatch; nothing was installed.")
+    files = inspect_archive(data)
+    if json.loads(files["project.json"])["version"] != manifest["version"]:
+        raise RuntimeError("Package version differs from its signed release.")
+    from Crypto.PublicKey import RSA
+
+    installed_key = root / PUBLIC_KEY
+    if installed_key.is_file() and (
+        RSA.import_key(files[PUBLIC_KEY]).export_key()
+        != RSA.import_key(installed_key.read_bytes()).public_key().export_key()
+    ):
+        raise RuntimeError("Update signing-key replacement requires a new original installer.")
+    from .updater import checkout_top
+
+    checkout = root.exists() and checkout_top(root) is not None
+    if checkout:
+        files = {n: d for n, d in files.items() if n != "package-manifest.json"}
+    root.mkdir(parents=True, exist_ok=True)
+    with update_lock(root):
+        from .package_recovery import recover
+
+        recover(root, already_locked=True)
+        apply_files(root, files, retire=not checkout)
+    return manifest["version"]
+
+
+def cli(argv):
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Verify and install a downloaded signed release.")
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--package", required=True)
+    parser.add_argument("--envelope", required=True)
+    parser.add_argument("--public-key")
+    args = parser.parse_args(argv)
+    try:
+        print("Installed program files for version " + apply_downloaded(
+            args.root, args.package, args.envelope, args.public_key), flush=True)
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from None
