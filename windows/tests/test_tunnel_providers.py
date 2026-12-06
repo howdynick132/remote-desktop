@@ -54,13 +54,7 @@ async def test_default_falls_back_to_serveo(monkeypatch, tmp_path, capsys, failu
     monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
     await launch.run(settings)
     output = capsys.readouterr().out
-    if failure == "missing":
-        assert output.count("Using Serveo.") == 1
-        assert "TunnelRunner" not in output and "Falling back" not in output and "unavailable" not in output
-    else:
-        assert output.count("Using Serveo.") == 1
-        assert "TunnelRunner could not start" in output
-        assert "Falling back" not in output
+    assert output.count("Falling back to Serveo.") == 1
     assert "Url: https://fixture.serveousercontent.com" in output
     assert commands == ([] if failure == "missing" else ["up", "down"])
 
@@ -283,7 +277,7 @@ async def test_serveo_host_key_falls_back_to_ssh_probe_when_keyscan_is_refused(m
 
 
 def test_wait_ready_prints_fallback_once_even_when_serveo_fails(monkeypatch, tmp_path):
-    notice = "Using Serveo."
+    notice = "TunnelRunner unavailable. Falling back to Serveo."
     notices = []
     published = iter([
         {"instance": "new", "phase": "starting", "fallback_notice": notice},
