@@ -612,7 +612,12 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
                 await run_tunnelrunner(settings, port, ready)
                 return
             except TunnelRunnerUnavailable as exc:
-                notice = f"TunnelRunner unavailable ({exc}). Falling back to Serveo."
+                # Friends typically have no TunnelRunner. That is the normal
+                # Serveo path, not a failure. Keep a quieter note when it is
+                # simply not installed; mention the error only if it is present
+                # but could not start.
+                missing = "was not found" in str(exc)
+                notice = "Using Serveo." if missing else f"TunnelRunner could not start ({exc}). Using Serveo."
                 tunnel = "serveo"
                 if runtime:
                     runtime.publish(tunnel=tunnel, fallback_notice=notice)

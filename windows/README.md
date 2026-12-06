@@ -159,8 +159,8 @@ remote --check
 ```
 
 Start and Restart use TunnelRunner by default. `--direct` is an alias for that
-mode. If TunnelRunner cannot bring up and verify the public login page, the
-launcher prints one fallback notice and tries Serveo. `--serveo` selects Serveo
+mode. If TunnelRunner is not installed, the launcher notes "Using Serveo" and starts Serveo.
+If TunnelRunner is present but cannot start, it says so and uses Serveo. `--serveo` selects Serveo
 directly. `--cloudflare` selects the optional Cloudflare Quick Tunnel.
 
 For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to the
