@@ -443,6 +443,22 @@ async def _discard_tunnel_output(process: asyncio.subprocess.Process) -> None:
         logging.getLogger("tunnel").info(line.decode(errors="replace").strip())
 
 
+def _pinned_serveo_key(output, host):
+    """Return the known_hosts line for Serveo's ed25519 key, only if it matches the pinned fingerprint."""
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[:2] != [host, b"ssh-ed25519"]:
+            continue
+        try:
+            key = base64.b64decode(fields[2], validate=True)
+        except ValueError:
+            continue
+        fingerprint = base64.b64encode(hashlib.sha256(key).digest()).decode("ascii").rstrip("=")
+        if fingerprint == SERVEO_HOST_FINGERPRINT:
+            return b" ".join(fields) + b"\n"
+    return None
+
+
 async def _serveo_host_key(keyscan, ssh_port):
     host = b"serveo.net" if ssh_port == 22 else f"[serveo.net]:{ssh_port}".encode("ascii")
     process = await asyncio.create_subprocess_exec(
@@ -456,19 +472,41 @@ async def _serveo_host_key(keyscan, ssh_port):
         raise ConfigurationError("Serveo SSH host key lookup timed out.") from None
     finally:
         await _stop_tunnel(process)
+    key = _pinned_serveo_key(output, host)
+    if key is None:
+        # Serveo closes connections from ssh-keyscan. A real ssh handshake still reveals
+        # the host key. The probe sends no credentials; the key is trusted only if it
+        # matches the pinned fingerprint.
+        key = await _serveo_host_key_via_ssh(ssh_port, host)
+    if key is None:
+        raise ConfigurationError("Serveo SSH host key could not be verified.")
+    return key
 
-    for line in output.splitlines():
-        fields = line.split()
-        if len(fields) != 3 or fields[:2] != [host, b"ssh-ed25519"]:
-            continue
+
+async def _serveo_host_key_via_ssh(ssh_port, host):
+    ssh = shutil.which("ssh")
+    if not ssh:
+        return None
+    with tempfile.TemporaryDirectory(prefix="remote-serveo-probe-") as directory:
+        probe = Path(directory) / "known_hosts"
+        process = await asyncio.create_subprocess_exec(
+            ssh, "-F", "none", "-nT", "-p", str(ssh_port), "-oBatchMode=yes", "-oConnectTimeout=8",
+            "-oStrictHostKeyChecking=no", f'-oUserKnownHostsFile="{probe.as_posix()}"',
+            "-oGlobalKnownHostsFile=none", "-oHashKnownHosts=no", "-oHostKeyAlgorithms=ssh-ed25519",
+            "-oPreferredAuthentications=none", "-l", "remote-desktop-probe", "--", "serveo.net", "true",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
         try:
-            key = base64.b64decode(fields[2], validate=True)
-        except ValueError:
-            continue
-        fingerprint = base64.b64encode(hashlib.sha256(key).digest()).decode("ascii").rstrip("=")
-        if fingerprint == SERVEO_HOST_FINGERPRINT:
-            return b" ".join(fields) + b"\n"
-    raise ConfigurationError("Serveo SSH host key could not be verified.")
+            await asyncio.wait_for(process.wait(), timeout=12)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            await _stop_tunnel(process)
+        try:
+            return _pinned_serveo_key(probe.read_bytes(), host)
+        except OSError:
+            return None
 
 
 async def _stream_serveo(process):
