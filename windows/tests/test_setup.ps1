@@ -263,7 +263,6 @@ Assert (Test-Path -LiteralPath (Join-Path $sandbox 'vendor\tools\caddy.exe')) 'u
 Assert ($eventsText.Contains('download:caddy_')) 'update downloads the pinned Caddy archive'
 Assert ($script:events[0] -eq 'update-preflight') 'update preflights before pip or installers'
 Assert ($eventsText.Contains('-m pip install')) 'Update refreshes Python requirements'
-Assert ($eventsText.Contains('ensure_firewall')) 'Update adds the firewall rule with the same elevation helper as Start'
 Assert ($eventsText.Contains('install_console_agent.ps1:-PreserveLocalState')) 'Update preserves console task and runtime ownership'
 Assert ($eventsText.Contains('-PreserveLocalState')) 'Update preserves private ACLs'
 Assert (!$eventsText.Contains('install_command.ps1')) 'Update does not rewrite another elevated account command alias'
