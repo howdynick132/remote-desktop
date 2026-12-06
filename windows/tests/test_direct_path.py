@@ -244,15 +244,13 @@ def test_ensure_firewall_adds_without_prompt_when_already_admin(monkeypatch):
 
 
 def test_ensure_firewall_elevates_when_rule_missing_and_not_admin(monkeypatch):
-    seen = {"exists": 0}
+    runner = _Run([_completed(1, stderr="Access is denied."), _completed(0)])
 
     def exists(port):
-        seen["exists"] += 1
-        # show, failed add, after UAC
-        return seen["exists"] >= 2
+        # Only becomes true after the UAC helper has run.
+        return any(call and call[0] == "powershell" for call in runner.calls)
 
     monkeypatch.setattr(direct, "firewall_rule_exists", exists)
-    runner = _Run([_completed(1, stderr="Access is denied."), _completed(0)])
     messages = []
     assert direct.ensure_firewall(8444, runner=runner, admin=False, output=messages.append) is None
     assert runner.calls[0][0] == "netsh"
