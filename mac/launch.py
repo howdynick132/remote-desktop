@@ -257,7 +257,8 @@ def main():
         help='Stop, wait for cleanup, then start in the selected mode (default: TunnelRunner with Serveo fallback)')
     group.add_argument('--check', action='store_true', help='Passive permission check; never opens a privacy dialog')
     group.add_argument('--foreground', action='store_true')
-    group.add_argument('--set-key', action='store_true', help='Paste the access key Nick sent you')
+    group.add_argument('--set-key', nargs='?', const='', default=None, metavar='KEY',
+        help='Paste or pass the access key Nick sent you')
     group.add_argument('--check-updates', action='store_true', help='Check GitHub for Mac updates')
     group.add_argument('--upgrade', action='store_true', help='Install the latest Mac version from GitHub')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
@@ -279,8 +280,8 @@ def main():
     if args.check:
         state = asyncio.run(ensure_host(ROOT)); print(json.dumps(state, indent=2))
         return 0 if state.get('ready') else 2
-    if args.set_key:
-        print(access.prompt_and_save_key(ROOT)); return 0
+    if args.set_key is not None:
+        print(access.prompt_and_save_key(ROOT, text=args.set_key or None)); return 0
     if args.check_updates:
         info = updater.check_updates(ROOT)
         print(f"Mac updates available: {info['behind']}" if info['behind'] else 'Mac version is up to date.')

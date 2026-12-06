@@ -45,11 +45,14 @@ REVOCATION_URL = ('https://raw.githubusercontent.com/howdynick132/remote-desktop
                   'main/access/revocations.json')
 ASK = 'Ask Nick for an access key.'
 MISSING = 'Missing key. ' + ASK
-SET_KEY_HINT = 'When you have one, run this app with --set-key and paste it.'
+SET_KEY_HINT = 'When you have one, run this app with --set-key and paste it, or pass it on the same line.'
 
 
 class AccessError(RuntimeError):
     """The app must refuse to start. The message is safe to show the user."""
+
+
+INVALID = 'That access key is not valid. Check you copied the whole RDK1. line. ' + ASK
 
 
 # ---------------------------------------------------------------- Ed25519 ----
@@ -188,27 +191,37 @@ def _issuer(issuer):
     return bytes.fromhex(value) if isinstance(value, str) else value
 
 
+def normalize_key(text: str) -> str:
+    """Strip whitespace and control characters from a pasted or typed key.
+
+    Hidden Windows console paste (Ctrl+V) can insert a SYN character (\\x16)
+    or other controls; those must not be part of the key.
+    """
+    printable = ''.join(ch for ch in (text or '') if ch.isprintable())
+    return ''.join(printable.split())
+
+
 def parse_key(text: str, *, issuer=None, now=None) -> dict:
     """Return the verified claims of a key or raise AccessError."""
     public = _issuer(issuer)
-    text = ''.join((text or '').split())
+    text = normalize_key(text)
     parts = text.split('.')
     if not text:
         raise AccessError(MISSING)
     if len(parts) != 3 or parts[0] != KEY_PREFIX:
-        raise AccessError('That access key is not valid. ' + ASK)
+        raise AccessError(INVALID)
     try:
         body, signature = _unb64(parts[1]), _unb64(parts[2])
     except (ValueError, TypeError):
-        raise AccessError('That access key is not valid. ' + ASK) from None
+        raise AccessError(INVALID) from None
     if not verify(public, body, signature):
-        raise AccessError('That access key is not valid. ' + ASK)
+        raise AccessError(INVALID)
     try:
         claims = json.loads(body)
     except ValueError:
-        raise AccessError('That access key is not valid. ' + ASK) from None
+        raise AccessError(INVALID) from None
     if not isinstance(claims, dict) or claims.get('v') != 1 or not claims.get('kid'):
-        raise AccessError('That access key is not valid. ' + ASK)
+        raise AccessError(INVALID)
     exp = claims.get('exp')
     if exp is not None and (now if now is not None else time.time()) > exp:
         raise AccessError('This access key has expired. ' + ASK)
@@ -291,11 +304,11 @@ def key_path(root: Path) -> Path:
 
 
 def read_key(root: Path) -> str:
-    value = os.environ.get(KEY_ENV, '').strip()
+    value = normalize_key(os.environ.get(KEY_ENV, ''))
     if value:
         return value
     try:
-        return key_path(root).read_text(encoding='utf-8-sig').strip()
+        return normalize_key(key_path(root).read_text(encoding='utf-8-sig'))
     except OSError:
         return ''
 
@@ -318,7 +331,7 @@ def save_key(root: Path, text: str, *, issuer=None) -> dict:
     claims = parse_key(text, issuer=issuer)
     path = key_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    clean = ''.join(text.split())
+    clean = normalize_key(text)
     temporary = path.with_suffix('.tmp')
     descriptor = os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
@@ -329,11 +342,12 @@ def save_key(root: Path, text: str, *, issuer=None) -> dict:
     return claims
 
 
-def prompt_and_save_key(root: Path, *, issuer=None, reader=None) -> str:
-    import getpass
+def prompt_and_save_key(root: Path, *, issuer=None, reader=None, text=None) -> str:
+    """Save a key from the command line, or prompt for one (visible; it is not a password)."""
     import sys
-    text = (reader or (lambda: getpass.getpass('Paste your access key (hidden): ')))()
-    if not text and not sys.stdin.isatty():
-        text = sys.stdin.readline()
+    if not text:
+        text = (reader or (lambda: input('Paste your access key: ')))()
+        if not text and not sys.stdin.isatty():
+            text = sys.stdin.readline()
     claims = save_key(root, text, issuer=issuer)
     return 'Access key saved for ' + str(claims.get('sub') or 'this computer') + '.'

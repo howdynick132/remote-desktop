@@ -30,8 +30,7 @@ setup
 ```
 
 Setup installs everything, creates the `remote` command, and ends with the next
-steps: open a **new** Command Prompt, run `remote --set-key` (paste the key Nick
-sent), then `remote --start`. Open the printed URL and sign in with your **VNC
+steps: open a **new** Command Prompt, run `remote --set-key` and paste the key Nick sent (or pass it on the same line: `remote --set-key RDK1....`), then `remote --start`. Open the printed URL and sign in with your **VNC
 password**. That password is kept by the VNC server in `C:\ProgramData\UltraVNC`,
 outside the repo folder, and it is also the web login. Setup keeps it when it
 already exists, otherwise it asks you to choose one (exactly 8 characters).
@@ -73,11 +72,11 @@ Then run `remote --set-key` and `remote --start` as above.
 Both versions refuse to start without an access key from Nick:
 
 ```
-Missing key. Ask Nick for an access key. When you have one, run this app with --set-key and paste it.
+Missing key. Ask Nick for an access key. When you have one, run this app with --set-key and paste it, or pass it on the same line.
 ```
 
 Got a key? Run `remote --set-key` (Windows) or `python3 launch.py --set-key` (Mac)
-and paste it. Keys are personal; don't share them. See
+and paste it, or pass the key on the same line. Keys are personal; don't share them. See
 [docs/ACCESS-KEYS.md](docs/ACCESS-KEYS.md) for how keys work, how Nick issues and
 revokes them, and the planned tunnel broker.
 

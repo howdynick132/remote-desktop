@@ -46,7 +46,7 @@ python3 tools/rdkeys.py issue "Alex" --days 90  # expires in 90 days
 ```
 
 It prints the key. Send it to the friend directly (text or DM, not a public
-place). They run `--set-key` and paste it. Also issue one for yourself and set
+place). They run `--set-key` and paste it (the prompt is visible), or pass the key on the same line (`--set-key RDK1....`). Also issue one for yourself and set
 it on your own PC and Mac before merging the gate.
 
 ## Nick: revoke a key

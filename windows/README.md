@@ -96,10 +96,11 @@ data. Arbitrary unrelated folders are never scanned, moved or deleted.
 ## Access key
 
 The bridge won't start without a personal access key from Nick. It prints
-`Missing key. Ask Nick for an access key.` Paste the key Nick sends with:
+`Missing key. Ask Nick for an access key.` Paste the key Nick sends (the prompt is visible), or pass it on the same line:
 
 ```powershell
 remote --set-key
+remote --set-key RDK1....
 ```
 
 See [../docs/ACCESS-KEYS.md](../docs/ACCESS-KEYS.md).

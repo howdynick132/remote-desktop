@@ -896,7 +896,8 @@ def main() -> None:
     modes.add_argument("--check-updates", action="store_true", help="check GitHub without changing application files")
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
-    modes.add_argument("--set-key", action="store_true", help="paste the access key Nick sent you")
+    modes.add_argument("--set-key", nargs="?", const="", default=None, metavar="KEY",
+                       help="paste or pass the access key Nick sent you")
     modes.add_argument("--set-password", action="store_true",
                        help="change the VNC / remote desktop password (administrator CMD)")
     providers = parser.add_mutually_exclusive_group()
@@ -916,9 +917,9 @@ def main() -> None:
             print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
         elif args.set_password:
             print(set_password(root), flush=True)
-        elif args.set_key:
+        elif args.set_key is not None:
             try:
-                print(access.prompt_and_save_key(root), flush=True)
+                print(access.prompt_and_save_key(root, text=args.set_key or None), flush=True)
             except access.AccessError as exc:
                 raise ConfigurationError(str(exc)) from None
         elif args.worker or args.foreground:

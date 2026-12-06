@@ -161,9 +161,30 @@ class LaunchGateTests(unittest.TestCase):
 
     def test_set_key_command(self):
         with patch('sys.argv', ['launch.py', '--set-key']), \
-                patch('getpass.getpass', return_value=key()), redirect_stdout(StringIO()) as out:
+                patch('builtins.input', return_value=key()), redirect_stdout(StringIO()) as out:
             self.assertEqual(launch.main(), 0)
         self.assertIn('Access key saved for Alex', out.getvalue())
+
+    def test_set_key_accepts_the_key_on_the_same_line(self):
+        with patch('sys.argv', ['launch.py', '--set-key', key()]), \
+                patch('builtins.input', side_effect=AssertionError('should not prompt')), \
+                redirect_stdout(StringIO()) as out:
+            self.assertEqual(launch.main(), 0)
+        self.assertIn('Access key saved for Alex', out.getvalue())
+        self.assertEqual((self.root / access.KEY_FILE).read_text().strip(), key())
+
+    def test_set_key_strips_control_characters_and_whitespace(self):
+        dirty = '\x16  \n' + key()[:20] + ' ' + key()[20:] + '\t\r\n'
+        with patch('sys.argv', ['launch.py', '--set-key']), \
+                patch('builtins.input', return_value=dirty), redirect_stdout(StringIO()):
+            self.assertEqual(launch.main(), 0)
+        self.assertEqual((self.root / access.KEY_FILE).read_text().strip(), key())
+        self.assertEqual(access.normalize_key('\x16RDK1.abc.def\n'), 'RDK1.abc.def')
+
+    def test_set_key_invalid_message_mentions_the_rdk1_line(self):
+        with patch('sys.argv', ['launch.py', '--set-key', 'not-a-key']), \
+                redirect_stdout(StringIO()), self.assertRaisesRegex(access.AccessError, 'RDK1'):
+            launch.main()
 
     def test_status_and_stop_do_not_need_a_key(self):
         with patch('sys.argv', ['launch.py', '--status']), patch.object(launch, 'control', return_value=None), \
