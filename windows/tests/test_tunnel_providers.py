@@ -240,3 +240,19 @@ def test_wait_ready_prints_fallback_once_even_when_serveo_fails(monkeypatch, tmp
     with pytest.raises(RuntimeError, match="Serveo failed"):
         background.wait_ready(tmp_path, None, "old", on_fallback=notices.append)
     assert notices == [notice]
+
+
+def test_find_tunnelrunner_in_split_layout_and_override(monkeypatch, tmp_path):
+    monkeypatch.delenv("TUNNELRUNNER_HOME", raising=False)
+    app = tmp_path / "Remotedesktop" / "windows"
+    app.mkdir(parents=True)
+    assert tunnelrunner.find_tunnelrunner(app) is None
+    script = tmp_path / "TunnelRunner" / "tunnelrunner.py"
+    script.parent.mkdir()
+    script.touch()
+    assert tunnelrunner.find_tunnelrunner(app) == script
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "tunnelrunner.py").touch()
+    monkeypatch.setenv("TUNNELRUNNER_HOME", str(other))
+    assert tunnelrunner.find_tunnelrunner(app) == other / "tunnelrunner.py"

@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+from pathlib import Path
 import secrets
 import sys
 from urllib.parse import urlsplit
@@ -87,9 +89,29 @@ async def _verify(url, port):
     raise TunnelRunnerUnavailable("could not verify the public login page")
 
 
+def find_tunnelrunner(project_root):
+    """TunnelRunner checkout: $TUNNELRUNNER_HOME, else next to the Remotedesktop folder.
+
+    In the shared mac/ + windows/ repository this app lives in <repo>/windows, so
+    the checkout sits next to the repository folder, one level further up."""
+    root = Path(project_root)
+    candidates = []
+    override = os.environ.get("TUNNELRUNNER_HOME")
+    if override:
+        candidates.append(Path(override))
+    candidates.append(root.parent / "TunnelRunner")
+    if root.name.casefold() == "windows":
+        candidates.append(root.parent.parent / "TunnelRunner")
+    for folder in candidates:
+        script = folder / "tunnelrunner.py"
+        if script.is_file():
+            return script
+    return None
+
+
 async def run_tunnelrunner(settings, port, ready):
-    script = settings.project_root.parent / "TunnelRunner" / "tunnelrunner.py"
-    if not script.is_file():
+    script = find_tunnelrunner(settings.project_root)
+    if script is None:
         raise TunnelRunnerUnavailable("TunnelRunner checkout was not found next to Remotedesktop")
 
     name = f"remote-desktop-{secrets.token_hex(8)}"
