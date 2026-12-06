@@ -1,8 +1,9 @@
 {
   "v": 1,
-  "seq": 2,
+  "seq": 3,
   "revoked": [
-    "dd9d81932e57"
+    "dd9d81932e57",
+    "ecca2c86b7da"
   ],
-  "sig": "CmiP17eDGJqdmk4dFbzYqbIwmiaGtez7w-MrsmVUz_KijebhGZGl-dbwEbTv07CXYPSclhhKNwKE0lxtury4BA"
+  "sig": "UNdG1njBzC54FG4nUM-kCb1CFD7TkRiLslbGz_M-d6CmToUdTc9HSLO-Z40vAVVgf-zVURAH8gkh03fE1yJKCA"
 }
