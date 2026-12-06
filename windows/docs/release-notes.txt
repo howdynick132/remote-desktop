@@ -1,8 +1,10 @@
-Windows Remote Desktop 0.5.12
+Windows Remote Desktop 0.5.13
 
-- After Update, click Start. You do not need to open an administrator Command Prompt.
-- If the Windows Firewall rule for TCP 8444 is missing, Start shows the usual Windows prompt: "Do you want to allow this app to make changes to your device?" Click Yes. A helper adds the rule and the window closes; Start continues in the original window.
-- If you click No, Start prints: "The firewall rule was not added. The URL may not be reachable. Run Start again and click Yes."
-- If the rule is already present, or Start is already running as administrator, there is no prompt.
-- Update uses the same prompt instead of telling you to rerun as administrator.
-- Friend PCs still use a direct https://<name>.<id>.personal.serverregister.link:8444 URL. Serveo is only used if you opt in with remote --start --serveo.
+Update now works on every kind of install. You never need git, a ZIP, or an administrator window to update.
+
+- Update downloads the latest signed release from the public update feed, checks its digital signature and checksum, replaces the program files, and keeps everything of yours: your access key, settings and the VNC password. It works for ZIP installs, copied folders, old versions and Git clones, even when git is missing or broken. The old "Automatic source updates require a Git clone" error is gone.
+- If a release changes files that the running bridge is using, Update stops the bridge, installs, and starts it again for you (the URL changes). Before, it told you to stop it by hand.
+- After installing, Update finishes setup automatically (Caddy and the Windows Firewall rule, with the usual one-time "Yes" prompt) and shows the version it installed.
+- Releases are now also published as a plain signed package, so an install that never had the original update key can still update.
+- Start never uses Serveo on its own. Serveo only runs when you ask with remote --start --serveo; there is no saved Serveo setting to migrate.
+- One-time repair for an install whose own Update is too old to work: run the single command shown in README.md ("Fixing an install whose Update is broken"). After that, only click Update.

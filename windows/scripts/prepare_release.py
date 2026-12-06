@@ -18,7 +18,7 @@ from Crypto.Signature import pss
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pre_vnc.release_updates import MAGIC, PUBLIC_KEY, canonical, inspect_archive  # noqa: E402
+from pre_vnc.release_updates import MAGIC, PLAIN_ASSET, PUBLIC_KEY, canonical, inspect_archive  # noqa: E402
 from pre_vnc.updater import dependency_digest  # noqa: E402
 from scripts.build_distribution import build  # noqa: E402
 
@@ -81,7 +81,7 @@ def owner_keys(root, *, bits=3072):
 def prepare(root, output, *, keys=None):
     keys = keys or owner_keys(root)
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / "RemoteDesktop-update.zip"
+    archive = output / PLAIN_ASSET
     build(root, archive)
     data = archive.read_bytes()
     files = inspect_archive(data)
@@ -103,6 +103,10 @@ def prepare(root, output, *, keys=None):
         "encrypted_bytes": len(payload),
         "encrypted_sha256": hashlib.sha256(payload).hexdigest(),
         "zip_sha256": hashlib.sha256(data).hexdigest(),
+        # The same signed package, unencrypted and without any secret, so every
+        # install type (including clones and copied folders) can update.
+        "plain_asset": PLAIN_ASSET,
+        "plain_bytes": len(data),
         "dependency_digest": dependency_digest(root),
     }
     signature = pss.new(RSA.import_key(keys["signing_private_key"])).sign(
@@ -117,7 +121,7 @@ def prepare(root, output, *, keys=None):
         "version": release_version,
         "initial_installer": installer.name,
         "installer_sha256": audit["sha256"],
-        "public_assets": ["RemoteDesktop-Windows11.enc", "update.json"],
+        "public_assets": ["RemoteDesktop-Windows11.enc", PLAIN_ASSET, "update.json"],
         "public_payload_has_access_key": False,
         "github_tokens_in_clients": False,
         "landscape_rescue_in_package": False,

@@ -562,3 +562,35 @@ async def test_start_recovers_from_one_early_zero_exit(monkeypatch, tmp_path, ca
         await asyncio.gather(task, return_exceptions=True)
     assert all(process.returncode is not None for process in processes)
     assert len(set(configs)) == 1 and not configs[0].exists()
+
+
+@pytest.mark.parametrize("install_fails", [False, True])
+def test_update_restarts_a_running_bridge_when_the_release_needs_it(tmp_path, monkeypatch, install_fails):
+    import launch
+    from pre_vnc import updater
+
+    calls = []
+    monkeypatch.setattr(launch, 'control', lambda root, *a: {'phase': 'running', 'live_updates': True})
+    monkeypatch.setattr(launch, 'stop_background', lambda root: calls.append('stop'))
+    monkeypatch.setattr(launch, 'start_background',
+                        lambda root, skip=False, tunnel=launch.DEFAULT_TUNNEL: calls.append('start'))
+
+    def fake_update(root, *, active, apply_live=None, progress=None, **_):
+        if active:
+            raise updater.RestartRequired('Stop the bridge first.')
+        calls.append('install')
+        if install_fails:
+            raise RuntimeError('disk full')
+        return 'Release updated to 9.9.9.'
+
+    monkeypatch.setattr(updater, 'update', fake_update)
+    if install_fails:
+        with pytest.raises(RuntimeError, match='disk full'):
+            launch.repository_update(tmp_path)
+        # A failed update never leaves the user without their bridge.
+        assert calls == ['stop', 'install', 'start']
+    else:
+        message = launch.repository_update(tmp_path)
+        assert calls == ['stop', 'install', 'start']
+        assert 'Release updated to 9.9.9' in message and 'restarted' in message
+    assert not (tmp_path / launch.RESTART_MARKER).exists()

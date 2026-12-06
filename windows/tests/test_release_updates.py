@@ -402,3 +402,114 @@ def test_owner_credentials_are_not_forwarded_to_asset_storage():
         NoCredentialRedirect().redirect_request(
             original, None, 302, "redirect", {}, "https://example.invalid/owned-test"
         )
+
+
+@pytest.fixture
+def plain_release(release, signing_key, monkeypatch):
+    """The same release, also offered as an unencrypted package pinned by the
+    signed manifest, on a client that has no update key at all."""
+    root, files, _, envelope, payload, _ = release
+    zip_data = releases.decrypt(root, payload, envelope["manifest"])
+    manifest = {**envelope["manifest"], "plain_asset": releases.PLAIN_ASSET, "plain_bytes": len(zip_data)}
+    signed = {
+        "manifest": manifest,
+        "signature": base64.b64encode(
+            pss.new(signing_key).sign(SHA256.new(releases.canonical(manifest)))
+        ).decode(),
+    }
+    served = {"zip": zip_data}
+    requested = []
+
+    def get(url, limit, **_):
+        requested.append(url)
+        if url.endswith("/update.json"):
+            return json.dumps(signed).encode()
+        if url.endswith(releases.PLAIN_ASSET):
+            return served["zip"]
+        raise AssertionError("A keyless client must never ask for " + url)
+
+    (root / releases.ACCESS).unlink()
+    return root, files, get, served, requested
+
+
+def test_plain_release_updates_a_client_that_has_no_update_key(plain_release):
+    root, files, get, _, requested = plain_release
+    kept = {n: (root / n).read_bytes() for n in ("config/private.txt", "config/streaming.json")}
+    message = releases.update_package(root, get=get)
+    assert message.startswith("Release updated to 0.5.0")
+    assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
+    assert all((root / n).read_bytes() == d for n, d in kept.items())
+    assert any(u.endswith(releases.PLAIN_ASSET) for u in requested)
+    assert "Already" in releases.update_package(root, get=get)
+
+
+def test_plain_release_with_tampered_bytes_installs_nothing(plain_release):
+    root, files, get, served, _ = plain_release
+    served["zip"] = served["zip"] + b"x"
+    before = (root / "web/assets/app.js").read_bytes()
+    with pytest.raises(RuntimeError, match="digest mismatch"):
+        releases.update_package(root, get=get)
+    assert (root / "web/assets/app.js").read_bytes() == before
+
+
+def test_git_clone_uses_release_when_git_is_unusable_and_keeps_repo_files(plain_release, monkeypatch):
+    from pre_vnc import updater
+
+    root, files, get, *_ = plain_release
+    (root / ".git").mkdir()
+    (root / "scripts").mkdir(exist_ok=True)
+    (root / "scripts/dev_only.py").write_text("# a repository-only helper")
+    monkeypatch.setattr(updater, "git", lambda *a, **k: (_ for _ in ()).throw(updater.GitUnavailable("x")))
+    monkeypatch.setattr(releases, "fetch", lambda url, limit, on_bytes=None: get(url, limit))
+    assert updater.update(root).startswith("Release updated to 0.5.0")
+    assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
+    assert (root / "scripts/dev_only.py").is_file()
+    assert not (root / "package-manifest.json").exists()
+
+
+def test_feed_override_is_only_honoured_when_set(monkeypatch):
+    monkeypatch.delenv(releases.FEED_OVERRIDE_ENV, raising=False)
+    with pytest.raises(RuntimeError, match="address"):
+        releases.fetch("http://127.0.0.1:9/update.json", 10)
+    monkeypatch.setenv(releases.FEED_OVERRIDE_ENV, "http://127.0.0.1:9/feed/")
+    assert releases.feed_url("update.json") == "http://127.0.0.1:9/feed/update.json"
+    assert releases.feed_url("x.zip", "v1.2.3") == "http://127.0.0.1:9/feed/x.zip"
+    with pytest.raises(RuntimeError, match="Could not reach"):
+        releases.fetch("http://127.0.0.1:9/feed/update.json", 10)
+    with pytest.raises(RuntimeError, match="address"):
+        releases.fetch("http://127.0.0.1:9/other/update.json", 10)
+
+
+def test_restart_required_is_a_distinct_error_when_launcher_changes(release):
+    from pre_vnc.updater import RestartRequired
+
+    root, files, get, *_ = release
+    (root / "launch.py").write_text("# old launcher")
+    with pytest.raises(RestartRequired, match="Stop the bridge"):
+        releases.update_package(root, active=True, get=get)
+    assert (root / "launch.py").read_text() == "# old launcher"
+
+
+def test_downloaded_release_installs_over_any_folder_and_keeps_local_state(plain_release, tmp_path, monkeypatch):
+    root, files, get, *_ = plain_release
+    package = tmp_path / "pkg.zip"
+    envelope = tmp_path / "update.json"
+    package.write_bytes(get("x/" + releases.PLAIN_ASSET, 1 << 30))
+    envelope.write_bytes(get("x/update.json", 1 << 20))
+    kept = {n: (root / n).read_bytes() for n in ("config/private.txt", "config/streaming.json")}
+    assert releases.apply_downloaded(root, package, envelope) == "0.5.0"
+    assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
+    assert all((root / n).read_bytes() == d for n, d in kept.items())
+    # Tampered package, or a signature from some other key, installs nothing.
+    package.write_bytes(package.read_bytes() + b"x")
+    with pytest.raises(RuntimeError, match="digest mismatch"):
+        releases.apply_downloaded(root, package, envelope)
+    other = tmp_path / "other.pem"
+    other.write_bytes(RSA.generate(2048).public_key().export_key())
+    with pytest.raises(RuntimeError, match="signature"):
+        releases.apply_downloaded(root, package, envelope, other)
+    # A brand-new empty folder works too (first install).
+    package.write_bytes(get("x/" + releases.PLAIN_ASSET, 1 << 30))
+    fresh = tmp_path / "fresh"
+    assert releases.apply_downloaded(fresh, package, envelope, root / releases.PUBLIC_KEY) == "0.5.0"
+    assert (fresh / "launch.py").is_file()

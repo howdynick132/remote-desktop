@@ -12,6 +12,8 @@ def test_public_source_never_receives_keyed_installer(tmp_path, monkeypatch, une
     installer = b"owned-fixture-original-installer-with-access-key"
     encrypted = publisher.MAGIC + b"owned-encrypted-release-fixture"
     envelope = b"owned-signed-metadata-fixture"
+    plain = b"owned-plain-update-package-fixture"
+    (tmp_path / "RemoteDesktop-update.zip").write_bytes(plain)
     (tmp_path / "RemoteDesktop-Windows11.zip").write_bytes(installer)
     (tmp_path / "RemoteDesktop-Windows11.enc").write_bytes(encrypted)
     (tmp_path / "update.json").write_bytes(envelope)
@@ -26,7 +28,10 @@ def test_public_source_never_receives_keyed_installer(tmp_path, monkeypatch, une
     monkeypatch.setattr(publisher, "verify_envelope", lambda *_: {
         "version": "0.5.5",
         "encrypted_sha256": hashlib.sha256(encrypted).hexdigest(),
+        "zip_sha256": hashlib.sha256(plain).hexdigest(),
+        "plain_asset": "RemoteDesktop-update.zip",
     })
+    monkeypatch.setattr(publisher, "inspect_archive", lambda data: {"project.json": b"{}"})
     monkeypatch.setattr(publisher.subprocess, "check_output",
                         lambda args, **_: "abc123" if args[-1] == "HEAD" else "")
     feed = f"/repos/{publisher.FEED}"
@@ -65,5 +70,7 @@ def test_public_source_never_receives_keyed_installer(tmp_path, monkeypatch, une
     else:
         result = publisher.publish(tmp_path)
         assert result["published"] == "0.5.5" and not result["source_private"]
-        assert uploads == {"RemoteDesktop-Windows11.enc": encrypted, "update.json": envelope}
+        assert uploads == {"RemoteDesktop-Windows11.enc": encrypted,
+                           "RemoteDesktop-update.zip": plain, "update.json": envelope}
+        assert "RemoteDesktop-Windows11.zip" not in uploads
         assert len(published) == 1

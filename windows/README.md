@@ -4,6 +4,11 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.13
+
+- Update works on every install (ZIP, copied folder, old version, Git clone), with no git needed. It verifies the signed release, replaces program files, keeps `config\`, runs the dependency/Caddy/firewall step, and restarts the bridge if the release needs that. Releases are also published as a plain signed package (`RemoteDesktop-update.zip`).
+- `windows/scripts/update_now.ps1` is the one-time repair command for installs whose own updater is too old.
+
 ### 0.5.12
 
 - If the Windows Firewall rule for TCP 8444 is missing when you click Start, Windows asks once whether to allow the change. Click Yes; the helper adds the rule and closes. No admin Command Prompt is needed. If you click No, Start tells you to run it again and click Yes. There is no prompt when the rule already exists.
@@ -130,17 +135,21 @@ remote --check-updates
 remote --upgrade
 ```
 
-ZIP installs fetch a small signed release manifest and encrypted package from
-the downloads-only update feed. The key from the original installer decrypts
-updates locally; an independent pinned RSA-PSS signature authenticates the
-release. No GitHub credentials are sent or installed. Program files are replaced
+Every install (ZIP, copied folder, old version, or a Git clone whose git is
+missing or broken) fetches a small signed release manifest and the plain release
+package from the downloads-only update feed. An independent pinned RSA-PSS
+signature authenticates the manifest and the manifest pins the package's SHA-256;
+nothing secret is needed to update. (Releases before 0.5.13 are also published
+encrypted for the key in the original installer.) If a release needs the running
+bridge stopped, Update stops it, installs and starts it again. No GitHub credentials are sent or installed. Program files are replaced
 transactionally with local rollback copies; passwords, settings, pairing data,
 update access and logs are not overwritten. Interrupted file replacement is
 recovered before application imports on the next launch. Corrupt, unsigned,
 wrong-key, downgrade and unsafe-path packages are rejected.
 
-Developer Git checkouts fast-forward `main` over public HTTPS and refuse dirty
-worktrees, unexpected remotes and local commits. This folder shares the
+Developer Git checkouts fast-forward `main` over public HTTPS and refuse local
+commits; if git is unavailable, the origin is unexpected or tracked files were
+edited, they use the same signed release path (a backup of replaced files is kept). This folder shares the
 repository with the Mac version (`../mac`); only commits that change `windows/`
 (or the shared `access/` revocation list) count as Windows updates.
 

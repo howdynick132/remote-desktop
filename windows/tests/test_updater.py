@@ -59,11 +59,21 @@ def test_update_preserves_private_state_and_checks_github(repository):
     assert 'Already' in update(client)
 
 
-def test_dirty_checkout_is_never_reset(repository):
+def offline_feed(monkeypatch):
+    from pre_vnc import release_updates
+    def unreachable(url, limit, **_):
+        raise RuntimeError('Could not reach the update feed.')
+    monkeypatch.setattr(release_updates, 'fetch', unreachable)
+
+
+def test_dirty_checkout_is_never_reset(repository, monkeypatch):
+    # Git refuses to touch edited files; the signed release path takes over and
+    # (with the feed unreachable here) changes nothing at all.
     publisher, client = repository
     publish(publisher)
     (client/'app.py').write_text('my local edit\n')
-    with pytest.raises(RuntimeError, match='Local source'):
+    offline_feed(monkeypatch)
+    with pytest.raises(RuntimeError, match='update feed'):
         update(client)
     assert (client/'app.py').read_text() == 'my local edit\n'
 
@@ -84,10 +94,11 @@ def test_code_update_applies_at_same_url(repository):
     assert applied == [True]
 
 
-def test_origin_mismatch_rejected_before_fetch(repository):
+def test_origin_mismatch_never_fetches_from_git(repository, monkeypatch):
     _, client = repository
     command(client, 'remote', 'set-url', 'origin', 'https://example.invalid/not-this-project')
-    with pytest.raises(RuntimeError, match='Origin does not match'):
+    offline_feed(monkeypatch)
+    with pytest.raises(RuntimeError, match='update feed'):
         check_updates(client)
 
 

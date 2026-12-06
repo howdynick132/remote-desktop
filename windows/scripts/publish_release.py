@@ -1,4 +1,4 @@
-"""Publish signed, encrypted updates only. Original installers stay offline."""
+"""Publish signed updates (no keys inside). Original keyed installers stay offline."""
 
 from __future__ import annotations
 import argparse
@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pre_vnc.release_updates import FEED, MAGIC, PUBLIC_KEY, verify_envelope  # noqa: E402
+from pre_vnc.release_updates import FEED, MAGIC, PLAIN_ASSET, PUBLIC_KEY, inspect_archive, verify_envelope  # noqa: E402
 
 
 class NoCredentialRedirect(urllib.request.HTTPRedirectHandler):
@@ -91,6 +91,13 @@ def publish(directory, *, create_feed=False):
         or hashlib.sha256(payload).hexdigest() != manifest["encrypted_sha256"]
     ):
         raise RuntimeError("Prepared release files do not match the signed manifest.")
+    plain = (directory / PLAIN_ASSET).read_bytes()
+    if (
+        manifest.get("plain_asset") != PLAIN_ASSET
+        or hashlib.sha256(plain).hexdigest() != manifest["zip_sha256"]
+        or "config/update-access.json" in inspect_archive(plain)
+    ):
+        raise RuntimeError("Plain update package does not match the signed manifest.")
     installer = directory / "RemoteDesktop-Windows11.zip"
     if hashlib.sha256(installer.read_bytes()).hexdigest().upper() != report["installer_sha256"]:
         raise RuntimeError("Initial installer differs from verified preparation.")
@@ -117,12 +124,12 @@ def publish(directory, *, create_feed=False):
                 "name": FEED.split("/")[1],
                 "private": False,
                 "auto_init": True,
-                "description": "Encrypted Windows Remote Desktop update artifacts; no source or access keys.",
+                "description": "Signed Windows Remote Desktop update packages; no access keys.",
             },
         )
     if feed["private"]:
         raise RuntimeError(
-            "Feed must be public encrypted artifacts only; visibility was not changed."
+            "Feed must be public signed artifacts only; visibility was not changed."
         )
     notes_path = ROOT / "docs/release-notes.txt"
     if notes_path.is_file():
@@ -132,7 +139,7 @@ def publish(directory, *, create_feed=False):
     # The original ZIP contains the shared update-access key. Publishing must
     # never write an installer to GitHub, regardless of repository visibility.
     base = f"/repos/{FEED}/releases"
-    assets = ("RemoteDesktop-Windows11.enc", "update.json")
+    assets = ("RemoteDesktop-Windows11.enc", PLAIN_ASSET, "update.json")
     try:
         release = api(f"{base}/tags/{tag}")
     except urllib.error.HTTPError as error:
@@ -177,7 +184,7 @@ def publish(directory, *, create_feed=False):
         "published": version,
         "source_private": source_private,
         "source_commit": commit,
-        "public_assets_encrypted_only": True,
+        "public_assets_contain_no_keys": True,
         "urls": {"updates": stable["html_url"]},
     }
 
