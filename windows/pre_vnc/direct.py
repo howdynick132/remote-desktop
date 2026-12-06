@@ -135,6 +135,8 @@ def write_caddy_config(directory: Path, holder_id: str, port: int, gateway_port:
                     "direct": {
                         "listen": [f":{port}"],
                         "automatic_https": {"disable": True},
+                        # Without a connection policy Caddy serves plain HTTP on this port.
+                        "tls_connection_policies": [{}],
                         "routes": [
                             {
                                 "match": [{"host": [f"*.{holder_id}.{PARENT}"]}],

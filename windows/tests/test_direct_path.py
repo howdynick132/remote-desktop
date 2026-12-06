@@ -77,6 +77,7 @@ def test_caddy_config_is_not_proxied_and_uses_file_certs(tmp_path):
     server = config["apps"]["http"]["servers"]["direct"]
     assert server["listen"] == [":8445"]
     assert server["automatic_https"]["disable"] is True
+    assert server["tls_connection_policies"] == [{}]
     assert server["routes"][0]["match"][0]["host"] == ["*.abcd2345.personal.serverregister.link"]
     assert server["routes"][0]["handle"][0]["upstreams"][0]["dial"] == "127.0.0.1:6080"
     files = config["apps"]["tls"]["certificates"]["load_files"][0]
