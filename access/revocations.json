@@ -1,6 +1,8 @@
 {
   "v": 1,
-  "seq": 1,
-  "revoked": [],
-  "sig": "AUPFAudYM08Xjwwe9uzbs-QK2jQFXzBIQ-EO8Vw44QMWgpkA2FXZsq3wxgMvMYKPUOkd80I0adLYxqMtDlB8AQ"
+  "seq": 2,
+  "revoked": [
+    "dd9d81932e57"
+  ],
+  "sig": "CmiP17eDGJqdmk4dFbzYqbIwmiaGtez7w-MrsmVUz_KijebhGZGl-dbwEbTv07CXYPSclhhKNwKE0lxtury4BA"
 }
