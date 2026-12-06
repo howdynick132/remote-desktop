@@ -1,0 +1,15 @@
+/* Applies to future renderer layers, but never the toolbar. */
+#screen.hide-local-cursor, #screen.hide-local-cursor * { cursor:none !important; }
+/* noVNC sends host shapes as CSS cursors. Keep the client's plain arrow. */
+#screen.hide-host-cursor:not(:has(.gaming-layer)), #screen.hide-host-cursor:not(:has(.gaming-layer)) * { cursor:default !important; }
+.cursor-settings { position:relative; }
+.cursor-panel { position:absolute; top:calc(100% + 8px); right:0; z-index:100; width:244px; max-width:calc(100vw - 24px); padding:8px; border:1px solid #4a545e; border-radius:9px; background:#20262c; box-shadow:0 10px 28px #0008; }
+.controls .cursor-option { display:flex; align-items:center; gap:10px; width:100%; padding:10px; text-align:left; background:transparent; border-color:transparent; }
+.cursor-option::before { content:''; width:16px; height:16px; flex-shrink:0; border:1px solid #91a1b0; border-radius:4px; }
+.cursor-option[aria-checked="true"]::before { content:'✓'; text-align:center; line-height:16px; color:white; background:#176fdb; border-color:#87baff; }
+.controls .cursor-option:hover { background:#303e4c; }
+.cursor-option:focus-visible, #cursor-settings:focus-visible { outline:2px solid #87baff; outline-offset:1px; }
+.cursor-panel small { display:block; padding:8px 10px 4px; color:#b7c3ce; font-size:12px; line-height:1.4; }
+header { flex-wrap:wrap; padding-block:8px; }
+.gaming-layer, .gaming-layer * { cursor:var(--remote-cursor,default) !important; }
+.mouse-capture-hint { position:absolute; left:50%; bottom:24px; transform:translateX(-50%); z-index:10; max-width:90%; padding:10px 14px; border:1px solid #596979; border-radius:8px; background:#18202be8; color:#e9f1fa; font-size:13px; text-align:center; pointer-events:none; }

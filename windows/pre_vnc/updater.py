@@ -182,14 +182,39 @@ def git(root, *args):
     return result.stdout.strip()
 
 
+PACKAGE = 'windows'
+# Paths (from the repository top) that count as a Windows update. Mac-only
+# commits in the shared repository never prompt or change a Windows install.
+WATCHED = ('windows/', 'access/')
+
+
+def checkout_top(root):
+    """Git checkout that owns this install: the folder itself or, in the shared
+    mac/ + windows/ repository, its parent. None for ZIP installs."""
+    root = Path(root)
+    if (root/'.git').exists():
+        return root
+    if root.name.casefold() == PACKAGE and (root.parent/'.git').exists():
+        return root.parent
+    return None
+
+
+def _package_changes(root, top, names):
+    if Path(top).resolve() == Path(root).resolve():
+        return names
+    prefix = PACKAGE + '/'
+    return [name[len(prefix):] for name in names if name.startswith(prefix)]
+
+
 def check_updates(root):
-    if not (root/'.git').exists():
+    top_dir = checkout_top(root)
+    if top_dir is None:
         from .release_updates import latest
         return latest(root)
     config = json.loads((root/'project.json').read_text())
     try:
-        top = git(root, 'rev-parse', '--show-toplevel')
-        if Path(top).resolve() != root.resolve():
+        top = git(top_dir, 'rev-parse', '--show-toplevel')
+        if Path(top).resolve() != Path(top_dir).resolve():
             raise RuntimeError('This folder is not the repository root.')
     except RuntimeError as exc:
         raise RuntimeError('Automatic source updates require a Git clone. Clone the repository shown in README.md, then run setup.cmd in that folder.') from exc
@@ -202,12 +227,18 @@ def check_updates(root):
     if git(root, 'branch', '--show-current') != branch:
         raise RuntimeError('Switch to the supported '+branch+' branch before updating.')
     git(root, 'fetch', '--quiet', 'origin', branch)
-    ahead, behind = map(int, git(root, 'rev-list', '--left-right', '--count', 'HEAD...FETCH_HEAD').split())
-    return {'ahead':ahead, 'behind':behind, 'target':git(root, 'rev-parse', 'FETCH_HEAD')}
+    target = git(root, 'rev-parse', 'FETCH_HEAD')
+    ahead = int(git(top_dir, 'rev-list', '--count', target+'..HEAD'))
+    if Path(top_dir).resolve() == Path(root).resolve():
+        behind = int(git(top_dir, 'rev-list', '--count', 'HEAD..'+target))
+    else:
+        behind = int(git(top_dir, 'rev-list', '--count', 'HEAD..'+target, '--', *WATCHED))
+    return {'ahead':ahead, 'behind':behind, 'target':target}
 
 
 def update(root, *, active=False, apply_live=None, install_components=None, progress=None):
-    if not (root/'.git').exists():
+    top_dir = checkout_top(root)
+    if top_dir is None:
         from .release_updates import update_package
         return update_package(root,active=active,apply_live=apply_live,
                               install_components=install_components,progress=progress)
@@ -223,7 +254,7 @@ def update(root, *, active=False, apply_live=None, install_components=None, prog
         progress(1, 'Checking local files and update requirements')
     if git(root, 'status', '--porcelain', '--untracked-files=normal'):
         raise RuntimeError('Local source changes/untracked files were found. Commit or preserve them first; nothing was overwritten.')
-    changes = git(root, 'diff', '--name-only', 'HEAD', info['target']).splitlines() if info['behind'] else []
+    changes = _package_changes(root, top_dir, git(top_dir, 'diff', '--name-only', 'HEAD', info['target']).splitlines()) if info['behind'] else []
     needs_setup = pending or any(name.startswith(('native/', 'scripts/', 'vendor/', 'config/'))
                       or name in {'requirements.txt','setup.ps1','setup.cmd'} for name in changes)
     if active and needs_setup:

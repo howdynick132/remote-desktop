@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remote Desktop — Mac</title><link rel="icon" href="/public/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/mac.css"><link rel="stylesheet" href="/assets/cursor-toggle.css"></head>
+<body class="desktop-page"><header><strong>Remote Desktop</strong><span id="connection-mode">Mac</span><span id="status" data-state="connecting">Checking Mac</span>
+<div class="controls"><button id="audio" type="button">Enable audio</button><button id="previous" type="button" title="Previous Mac desktop (Alt+Left)">← Desktop</button><button id="next" type="button" title="Next Mac desktop (Alt+Right)">Desktop →</button><button id="mission" type="button">Mission Control</button><button id="reconnect" type="button">Reconnect</button><button id="cursor-settings" type="button">Cursor settings</button><button id="fullscreen" type="button">Fullscreen</button></div></header>
+<main id="screen" tabindex="0" aria-label="Remote Mac desktop"><canvas id="video" hidden></canvas><p id="notice">Preparing the Mac's temporary display. Your normal display settings return after disconnect.</p></main>
+<pre id="stream-stats" hidden></pre><div id="fullscreen-hint" role="status" aria-live="polite" hidden></div>
+<div id="edge-switch" hidden data-state="idle" role="progressbar" aria-label="Switch to desktop on the right" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+<svg viewBox="0 0 36 36" aria-hidden="true"><circle class="edge-track" cx="18" cy="18" r="14"/><circle class="edge-progress" cx="18" cy="18" r="14" pathLength="1"/><path class="edge-arrow" d="m16 13 5 5-5 5"/></svg>
+</div><script type="module" src="/assets/desktop.js"></script></body></html>

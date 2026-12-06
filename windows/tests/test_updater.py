@@ -333,3 +333,51 @@ def test_launcher_does_not_update_during_cleanup_or_legacy_stream(tmp_path, monk
     monkeypatch.setattr(launch, 'control', lambda root:state)
     with pytest.raises(RuntimeError, match='cleanup|older bridge'):
         launch.repository_update(tmp_path)
+
+
+@pytest.fixture
+def shared_repository(tmp_path):
+    """The split layout: one repository with mac/ and windows/ folders."""
+    origin, publisher, client = (tmp_path/name for name in ('shared.git', 'shared-pub', 'shared-client'))
+    origin.mkdir()
+    command(origin, 'init', '--bare', '--initial-branch=main')
+    publisher.mkdir()
+    command(publisher, 'init', '-b', 'main')
+    command(publisher, 'config', 'user.name', 'Test')
+    command(publisher, 'config', 'user.email', 'test@example.invalid')
+    for package in ('mac', 'windows'):
+        (publisher/package).mkdir()
+        (publisher/package/'app.py').write_text('version = 1\n')
+    (publisher/'windows/project.json').write_text(json.dumps({'repository':str(origin),'branch':'main'}))
+    (publisher/'.gitignore').write_text('windows/config/\nwindows/logs/\n')
+    command(publisher, 'add', '.')
+    command(publisher, 'commit', '-m', 'initial')
+    command(publisher, 'remote', 'add', 'origin', str(origin))
+    command(publisher, 'push', 'origin', 'main')
+    command(tmp_path, 'clone', str(origin), str(client))
+    record_dependency_install(client/'windows')
+    return publisher, client/'windows'
+
+
+def test_mac_only_commit_is_not_a_windows_update(shared_repository):
+    publisher, root = shared_repository
+    publish(publisher, 'mac/app.py')
+    assert check_updates(root)['behind'] == 0
+    assert 'Already' in update(root)
+    assert (root.parent/'mac/app.py').read_text() == 'version = 1\n'
+
+
+def test_windows_commit_updates_windows_folder(shared_repository):
+    publisher, root = shared_repository
+    publish(publisher, 'windows/app.py')
+    assert check_updates(root)['behind'] == 1
+    assert 'Updated' in update(root)
+    assert (root/'app.py').read_text() == 'version = 2\n'
+
+
+def test_windows_dependency_change_in_subfolder_needs_stop(shared_repository):
+    publisher, root = shared_repository
+    (publisher/'windows/requirements.txt').parent.mkdir(exist_ok=True)
+    publish(publisher, 'windows/requirements.txt')
+    with pytest.raises(RuntimeError, match='Stop the bridge'):
+        update(root, active=True)

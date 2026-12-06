@@ -1,11 +1,14 @@
-name: Windows source checks
+name: Source checks
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  test:
+  windows:
     runs-on: windows-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: windows
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,3 +37,26 @@ jobs:
           .\.venv\Scripts\python.exe -m ruff check pre_vnc/updater.py pre_vnc/terminal.py launch.py tests/test_updater.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\tests\test_setup.ps1
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mac
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python tests (no capture, input or tunnel)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m unittest discover -s Tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Browser logic tests
+        run: for test in Tests/*.cjs; do node "$test"; done
+      - name: Swift tests
+        run: swift test

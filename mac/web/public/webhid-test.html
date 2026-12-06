@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WebHID touchpad access test</title><link rel="stylesheet" href="/public/webhid-test.css"></head>
+<body><main>
+<p class="eyebrow">SEPARATE DIAGNOSTIC · NO REMOTE INPUT</p>
+<h1>Can this browser read your touchpad?</h1>
+<p>This checks actual WebHID access on this Chromebook. It does not simulate a swipe, control your Mac, or open a desktop stream.</p>
+<section class="safety"><strong>Read-only and local</strong><p>No output or feature reports are sent. No device settings are changed. No report bytes, coordinates, keyboard input, or results are uploaded or saved. Reading stops after 15 seconds or when you leave this tab.</p></section>
+<section aria-label="Test controls"><h2 id="status" role="status">Checking browser support…</h2>
+<ol><li>Choose <strong>Find touchpad</strong>. If Chrome shows a touchpad, select it and allow access.</li>
+<li>If nothing appears, cancel the picker and try <strong>Inspect other devices</strong>. Select only your touchpad; other device types cannot be read here.</li>
+<li>Click <strong>Read reports for 15 seconds</strong>. During the test, move one finger, then two, then swipe with three.</li>
+<li>Click <strong>Copy results</strong> and paste them into the chat. If the picker is empty, tell me that too.</li></ol>
+<div class="actions"><button id="choose" disabled>Find touchpad</button><button id="inspect" class="secondary" disabled>Inspect other devices</button></div>
+<label for="devices">Selected interface</label><select id="devices" disabled><option>No device selected</option></select>
+<div class="actions"><button id="read" disabled>Read reports for 15 seconds</button><button id="stop" class="secondary" disabled>Stop reading</button></div>
+<p id="detail">Nothing has been requested or opened.</p><p class="warning">Non-zero report counts prove only that input reports are accessible—not that three-finger contacts or native Mac gestures can be forwarded.</p></section>
+<section><div class="results-heading"><h2>Results</h2><button id="copy" class="secondary">Copy results</button></div>
+<textarea id="results" rows="16" readonly spellcheck="false" aria-label="Diagnostic results"></textarea></section>
+</main><script type="module" src="/public/webhid-test.js"></script></body></html>

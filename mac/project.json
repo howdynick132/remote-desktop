@@ -1,0 +1,7 @@
+{
+  "name": "Mac Remote Desktop",
+  "version": "0.1.0",
+  "repository": "https://github.com/howdynick132/remote-desktop.git",
+  "branch": "main",
+  "package": "mac"
+}

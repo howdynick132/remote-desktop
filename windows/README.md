@@ -1,0 +1,276 @@
+# Remote Desktop
+
+Windows 11 x64 remote desktop software: password-protected browser
+access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
+game mouse capture, Task View, and a protected-desktop login/recovery path.
+
+### 0.5.3
+
+- Bound decoded-video output to one in-flight and one newest pending frame;
+  close retired frames instead of accumulating writer promises/GPU resources.
+- Treat frozen/reset upstream timestamps as unknown, never as proof of growing
+  network/video latency. Includes all 0.5.2 input and diagnostic improvements.
+
+### 0.5.2
+
+- Reliable click positioning, precise small relative mouse movement and
+  latest-position-only recovery after input congestion.
+- Avoid false automatic mouse capture when a normal maximized app hides its
+  typing cursor; keep explicit game confinement and manual capture available.
+- Bound stats listener/polling work and show recent RTT, jitter-buffer, decode,
+  loss, frame-age and scheduling signals in Stats. Diagnostics exclude content,
+  addresses and raw input. A bounded coarse owner-only heartbeat summary is saved
+  locally for later diagnosis; signals are not automatic root-cause verdicts.
+- [Performance investigation, priorities and test gates](docs/PERFORMANCE_PLAN.md).
+
+### 0.5.1
+
+- Recognize oversized game startup windows even when taskbar/chrome makes them
+  shorter than the native game mode (including Fortnite at 2560x1380).
+  Ordinary 1080p fullscreen apps and normal captioned windows stay unchanged.
+- Includes controller forwarding and the already-staged warm-host reconnect
+  improvements; video quality and the 2:45 PM cutoff are unchanged.
+
+## Install
+
+Friends install from the **original RemoteDesktop-Windows11.zip supplied by the
+owner**. Extract it into a new local folder (Downloads is fine), run `setup.cmd`, accept UAC
+and choose a bridge password. No GitHub account, Git installation, token or repo
+access is required for ZIP installs or their updates. The installed app lives in
+`%USERPROFILE%\remotedesktop`, not in Downloads. Developer checkouts stay in place.
+
+Developer/source installations remain separate:
+
+With [Git for Windows](https://git-scm.com/download/win) installed, open PowerShell:
+
+```powershell
+git clone https://github.com/howdynick132/remote-desktop.git
+cd remote-desktop\windows
+.\setup.cmd
+```
+
+Accept the administrator prompt and choose a new bridge password. Setup downloads
+and verifies pinned Python, Visual C++ runtime, UltraVNC Server,
+noVNC, cloudflared for the optional Quick Tunnel, and streaming dependencies. It explicitly installs the server
+component and verifies `winvnc.exe` and its service. No mirror/virtual-display
+driver is installed by this project. Keep the folder in a permanent location.
+Git is needed only for developer checkouts, not friends' ZIP installations.
+
+Open a **new terminal or SSH connection**, then run from any directory:
+
+```powershell
+remote
+```
+
+The menu offers Start, Restart, Update and Close (Stop when running). Opening or
+closing it does not start/stop remote access. `remote` forwards options to
+`launch.py` without requiring you to change folders or activate Python.
+
+Use the owner's prepared installer, not GitHub's automatic "Source code ZIP":
+only the original installer includes the update-access key. Never redistribute
+an installed folder or the publisher's private key.
+
+To upgrade an older installation, stop the bridge and close its menus, then run
+the new original ZIP's `setup.cmd`. Setup detects the old folder through the
+installed `remote` command or console task. If it was elsewhere, setup imports
+its preferences into the profile installation and leaves the old folder as a backup.
+Setup checks recognized batch launchers on PATH, repairs the per-user command,
+and checks which executable will win in a fresh shell. Open a new SSH session
+and use `remote --version` to verify which installation is running. The menu
+reads the URL from the live supervisor; it never reuses a URL from a previous log.
+For an undetectable legacy copy, extract into a new folder and pass
+`setup.ps1 -InstallRoot "C:\RemoteDesktop"`. It detects local state without an update
+receipt. It keeps the password, streaming preferences (including disabled
+streaming), pairing data and worker permissions while refreshing components.
+Do not delete `config` or `logs`: they contain that PC's settings and pairing
+data. Arbitrary unrelated folders are never scanned, moved or deleted.
+
+## Access key
+
+The bridge won't start without a personal access key from Nick. It prints
+`Missing key. Ask Nick for an access key.` Paste the key Nick sends with:
+
+```powershell
+remote --set-key
+```
+
+See [../docs/ACCESS-KEYS.md](../docs/ACCESS-KEYS.md).
+
+## Update
+
+Choose **Update** in the menu, or run:
+
+```powershell
+remote --check-updates
+remote --upgrade
+```
+
+ZIP installs fetch a small signed release manifest and encrypted package from
+the downloads-only update feed. The key from the original installer decrypts
+updates locally; an independent pinned RSA-PSS signature authenticates the
+release. No GitHub credentials are sent or installed. Program files are replaced
+transactionally with local rollback copies; passwords, settings, pairing data,
+update access and logs are not overwritten. Interrupted file replacement is
+recovered before application imports on the next launch. Corrupt, unsigned,
+wrong-key, downgrade and unsafe-path packages are rejected.
+
+Developer Git checkouts fast-forward `main` over public HTTPS and refuse dirty
+worktrees, unexpected remotes and local commits. This folder shares the
+repository with the Mac version (`../mac`); only commits that change `windows/`
+(or the shared `access/` revocation list) count as Windows updates.
+
+Code-only updates can apply to a running bridge at its unchanged URL. Updates
+changing dependencies/native components ask you to stop first. Update then
+automatically verifies and refreshes the app's private packages and pinned
+components in the same terminal, including SSH. The Update bar shows the current
+stage and byte progress for release downloads. Menu controls pause while it
+works and return automatically with the result. Dependency setup runs in the
+same terminal without an extra window, UAC prompt, or manual setup step.
+Initial setup is separate and may need admin
+access for Windows services or drivers; routine updates never install them.
+Passwords, streaming preferences, pairing data and existing worker permissions
+are preserved. If interrupted, opening `remote` again retries the pending installation
+instead of starting a partially updated bridge. The first Update on an older
+installation also refreshes dependencies once to establish its verified state.
+
+`remote --update` is a separate developer command: apply code already on disk to
+the current gateway without fetching from GitHub or restarting its tunnel.
+
+## Commands and behavior
+
+```powershell
+remote --start
+remote --status
+remote --stop
+remote --restart
+remote --start --direct
+remote --restart --serveo
+remote --restart --cloudflare
+remote --check
+```
+
+Start and Restart use TunnelRunner by default. `--direct` is an alias for that
+mode. If TunnelRunner cannot bring up and verify the public login page, the
+launcher prints one fallback notice and tries Serveo. `--serveo` selects Serveo
+directly. `--cloudflare` selects the optional Cloudflare Quick Tunnel.
+
+For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to the
+Remote Desktop folder. Keep the port in its printed HTTPS URL. With the Windows
+defaults, the URL ends in `.personal.serverregister.link:8444`. Forward WAN TCP
+8444 to TCP 8444 on this PC and allow it through the Windows firewall. The launcher
+checks the public URL from this PC, so it must be reachable from this network.
+Serveo needs Windows OpenSSH Client (`ssh` and `ssh-keyscan`). A first visit may
+show Serveo's Continue page before the bridge password prompt.
+
+Remote access automatically stops at **2:45 PM PC-local time**; Windows stays on
+and development/testing can continue. Normal restart/next launch creates a new
+temporary tunnel URL. Live code-only updates preserve the current URL.
+
+The logon console worker remains idle until the bridge launcher is running.
+While Windows is unlocked the launcher prepares the fast desktop once, even
+before a browser connects, and keeps its engine processes and guarded display
+layout ready across client disconnects. Only the authenticated current viewer
+can open input/media/microphone channels. Expired viewers lose those channels,
+not the bridge's preparation. Windows locking, a real engine/worker failure,
+launcher exit and the 2:45 cutoff still release the display and engines. Unlock
+or a recovered engine triggers background preparation again with bounded retries.
+This means the remote single-screen layout stays active while the launcher runs,
+including with no browser open. Set `keep_fast_desktop_ready` to `false` in
+`config/streaming.json` for the old browser-owned lifetime instead.
+
+Fresh browser media/ICE/decoder negotiation is still required; there is no dummy
+viewer continuously encoding video in the background. Preparation is removed
+from warm reconnects, not the network handshake. A working WebSocket fallback
+hint survives established-session disconnects and is refreshed during actual
+frame presentation; failed new attempts invalidate it so WebRTC can be retried.
+Temporary display changes preserve refresh rates and Windows DPI, with independent
+native recovery. A game's 1440p image is scaled into the stream, not cropped;
+saved game settings are untouched. Each PC/browser/network needs acceptance QA.
+
+Cursor settings supports neither option, Hide local, or Hide host. Escape is the
+safety exit and a click can recapture. Brief cursor-status disconnects do not
+unlock a game; unsafe movement is blocked if client capture is lost while the
+host remains captured. Task View is available from the toolbar or a three-second
+visible, uncaptured mouse hold at the top edge.
+
+### Controllers (PC host)
+
+Connect an Xbox, PlayStation, or other browser-standard gamepad to the **client**
+device. Open the fast desktop in an HTTPS browser tab and press a controller
+button once so the browser exposes it. The toolbar reports the connection.
+Rocket League sees a virtual Xbox 360 controller with the normal ABXY layout,
+both sticks and analog triggers. No game settings or keyboard bindings change.
+Keep the tab focused; switching away releases/removes the virtual controller,
+and returning reconnects it. A controller already connected before loading the
+page is detected too. Up to four standard controllers are forwarded. Rumble,
+gyro, touchpads and nonstandard/raw controller mappings are not forwarded.
+
+Setup/Update installs the hash-pinned, publisher-signed ViGEmBus dependency with
+administrator approval, unless PreVNC-only/provision-only mode was requested.
+An existing healthy driver is reused. No automatic reboot occurs; setup reports
+when Windows needs one. ViGEmBus is the free, end-of-life Xbox/DS4 backend still
+supported by the pinned Sunshine release; a paid Virtual HID license is not
+required or installed. The separate Mac host implementation is unchanged.
+
+## Privacy
+
+The Windows source repository is public and can be cloned over HTTPS without
+GitHub sign-in, including from a Windows SSH session. The separate public
+`remote-desktop-updates` repository contains only encrypted update payloads and
+signed metadata, never a plaintext installer, source tree, update-access key,
+publisher signing secret or GitHub token. Possession of the original ZIP/key is
+the update entitlement; it is not identity-based licensing and recipients can
+copy that key. Keep original installers and `config/update-access.json` private.
+Software delivered to a recipient can be inspected; repository privacy is not
+a guarantee of client-side code secrecy.
+
+UltraVNC and the gateway bind to loopback. A tunnel URL is not authentication;
+retain the password gate. Secrets are generated locally and restricted with
+Windows ACLs. Never ZIP/upload an installed folder.
+
+This repository contains source and public dependency pins, not downloaded
+executables, credentials, private settings, runtime snapshots or logs. Dependency
+licenses remain with their runtimes; see
+[third-party notices](docs/PORTABLE_THIRD_PARTY_NOTICES.txt).
+
+## Development
+
+Owner release publishing: keep `config/publisher.private.json` backed up privately
+and out of Git. It contains the signing secret and distribution access key.
+`scripts/prepare_release.py` builds the original installer, encrypted update and
+signed metadata under `dist/release`. Commit and push verified source; after CI
+passes, use `scripts/publish_release.py` (first run: `--create-feed`). It uploads
+only the `.enc` package and signed metadata to the public feed. The original
+keyed ZIP is kept locally for private distribution; never publish it or the
+plaintext `RemoteDesktop-update.zip`. Publishing a stable release, not each experimental commit,
+makes an update available to friends.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe scripts\build_distribution.py
+git add <changed-source-files>
+git commit -m "Describe the change"
+git push origin main
+```
+
+The distribution builder uses an explicit allowlist and checks archive hashes,
+local secret exclusion and ZIP CRCs. `dist/` is ignored. GitHub CI checks Python,
+setup syntax/orchestration and update behavior without enabling remote access or
+changing its display. Real game, protected-desktop and speaker-level audio-sync
+tests remain separate from these isolated checks.
+
+Latency recovery keeps normal frame and audio quality settings unchanged. Stale
+pointer motion is disposable during transport congestion; key/button releases,
+scroll and controller input are not discarded by that pressure limiter. Decoder
+bursts draw the newest frame instead of repainting every obsolete frame. Retired
+WebSocket receivers are removed on transport teardown, and private key/clipboard
+data is not logged. These safeguards cannot cancel bytes already in TCP or prove
+that a particular network path is healthy. Latency regressions exercise controlled
+stalls and reconnect cycles without injecting input into the host desktop.
+
+Supported setup: **Windows 11 x64**, internet access and administrator approval.
+Windows on ARM is explicitly refused rather than claimed supported. Antivirus,
+UAC, GPU/driver support and third-party outages can still prevent setup; failures
+stop with an actionable message and must not be represented as universal success.
+The existing separate Mac bridge is not changed by this Windows repository.

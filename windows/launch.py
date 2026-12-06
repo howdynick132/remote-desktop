@@ -134,6 +134,7 @@ from pre_vnc.gateway import create_app, STREAMING_KEY  # noqa: E402
 from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
+from pre_vnc import access  # noqa: E402
 from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
 from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
@@ -756,6 +757,14 @@ def stop_background(root: Path):
     raise ConfigurationError("Cleanup is still pending. Check logs/background.log and logs/launch.log.")
 
 
+def require_key(root: Path):
+    """Refuse to start without Nick's access key (see docs/ACCESS-KEYS.md)."""
+    try:
+        return access.require_access(root)
+    except access.AccessError as exc:
+        raise ConfigurationError(str(exc)) from None
+
+
 def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
     status = control(root) or legacy_status(root)
     if status:
@@ -766,6 +775,7 @@ def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
             raise ConfigurationError('Bridge is still stopping. Wait for cleanup before starting.')
         show_status(status, already=True)
         return
+    require_key(root)
     require_dependencies_ready(root)
     print('Starting bridge in background. Getting URL...', flush=True)
     previous = read_state(root).get('instance')
@@ -821,6 +831,7 @@ def main() -> None:
     modes.add_argument("--check-updates", action="store_true", help="check GitHub without changing application files")
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    modes.add_argument("--set-key", action="store_true", help="paste the access key Nick sent you")
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
                            help="use TunnelRunner with automatic Serveo fallback (default)")
@@ -836,7 +847,14 @@ def main() -> None:
         if args.check:
             check_ultravnc(load_settings(root))
             print("[ok] Configuration checks passed. No services or tunnel started.", flush=True)
+        elif args.set_key:
+            try:
+                print(access.prompt_and_save_key(root), flush=True)
+            except access.AccessError as exc:
+                raise ConfigurationError(str(exc)) from None
         elif args.worker or args.foreground:
+            if args.foreground:
+                require_key(root)
             asyncio.run(worker_main(root, args.skip_ultravnc_preflight, args.tunnel))
         elif args.stop:
             stop_background(root)

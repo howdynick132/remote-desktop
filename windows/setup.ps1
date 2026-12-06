@@ -70,6 +70,15 @@ function Get-ProfileInstallPlan([string]$ProfileDirectory = [Environment]::GetFo
         Overlay=($hasPrevious -and $SetupRoot -ne $destination)}
 }
 
+function Test-DeveloperCheckout([string]$Path) {
+    # A Git clone is either this folder or, in the shared mac/ + windows/
+    # repository, the windows folder inside it.
+    if (Test-Path -LiteralPath (Join-Path $Path '.git')) { return $true }
+    $parent = Split-Path -Parent $Path
+    return ((Split-Path -Leaf $Path) -ieq 'windows' -and $parent -and
+            (Test-Path -LiteralPath (Join-Path $parent '.git')))
+}
+
 function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
     Assert-SetupPlatform
     Assert-PackageIntegrity
@@ -78,7 +87,7 @@ function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
     $manifest = Get-Content -LiteralPath (Join-Path $SetupRoot $inventoryName) -Raw | ConvertFrom-Json
     if ($Previous) {
         Assert-PlainSetupPath $Previous
-        if ((Test-Path -LiteralPath (Join-Path $Previous '.git')) -or
+        if ((Test-DeveloperCheckout $Previous) -or
             !(Test-Path -LiteralPath (Join-Path $Previous 'launch.py') -PathType Leaf) -or
             !(Test-Path -LiteralPath (Join-Path $Previous 'config\private.txt') -PathType Leaf)) {
             throw 'The previous folder is not a packaged Remote Desktop installation. Developer checkouts are left in place.'
@@ -94,7 +103,7 @@ function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
         throw 'An existing console task could not be matched to a prior installation. Specify its old folder with -InstallRoot. Nothing replaced.'
     }
     if (Test-Path -LiteralPath $Destination) {
-        if (Test-Path -LiteralPath (Join-Path $Destination '.git')) { throw 'Refusing to overwrite a developer checkout.' }
+        if (Test-DeveloperCheckout $Destination) { throw 'Refusing to overwrite a developer checkout.' }
         if ($Previous -and $Previous -ne $Destination) {
             $marker = Join-Path $Destination 'config\profile-install-origin.txt'
             Assert-PlainSetupPath $marker
@@ -501,7 +510,7 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     Invoke-SetupCommand $venv @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $SetupRoot 'requirements.txt'))
     $vcInstaller = Get-VerifiedDownload $lock.vc_runtime
     Invoke-DependencyInstaller $vcInstaller '/install /quiet /norestart'
-    if ((Test-Path -LiteralPath (Join-Path $SetupRoot '.git')) -and !(Get-Command git.exe -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'))) {
+    if ((Test-DeveloperCheckout $SetupRoot) -and !(Get-Command git.exe -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Git\cmd\git.exe'))) {
         $gitInstaller = Get-VerifiedDownload $lock.git
         Invoke-DependencyInstaller $gitInstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCANCEL'
     }
