@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(autouse=True)
 def _no_firewall_prompt(monkeypatch):
+    import launch
     monkeypatch.setattr(launch, "ensure_firewall", lambda *args, **kwargs: None)
 
 
