@@ -38,7 +38,7 @@ function Find-LegacyInstall([string]$ShimPath='') {
     }
     $valid=@($candidates|Select-Object -Unique|Where-Object {
         (Test-Path -LiteralPath (Join-Path $_ 'launch.py')) -and
-        (Test-Path -LiteralPath (Join-Path $_ 'config\private.txt'))
+        (Test-LegacyPreferences $_)
     })
     if($valid.Count -gt 1 -and !$explicitShim){
         $homeRoot=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'remotedesktop'
@@ -57,14 +57,19 @@ function Find-LegacyInstall([string]$ShimPath='') {
     return $null
 }
 
+function Test-LegacyPreferences([string]$Folder) {
+    return ((Test-Path -LiteralPath (Join-Path $Folder 'config\private.txt') -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $Folder 'config\access-key.txt') -PathType Leaf))
+}
+
 function Get-ProfileInstallPlan([string]$ProfileDirectory = [Environment]::GetFolderPath('UserProfile')) {
     $destination = Join-Path $ProfileDirectory 'remotedesktop'
     $legacy = if ($InstallRoot) { [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\') } else { Find-LegacyInstall }
-    if (Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf) {
+    if (Test-LegacyPreferences $SetupRoot) {
         if ($legacy -and $legacy -ne $SetupRoot -and $SetupRoot -ne $destination) { throw 'Two installs contain settings. Use a clean extracted ZIP.' }
         if (!$legacy) { $legacy=$SetupRoot }
     }
-    $hasPrevious = Test-Path -LiteralPath (Join-Path $destination 'config\private.txt') -PathType Leaf
+    $hasPrevious = Test-LegacyPreferences $destination
     if (!$legacy -and $hasPrevious) { $legacy=$destination }
     [pscustomobject]@{Destination=$destination; Legacy=$legacy; Previous=$(if ($legacy -and $legacy -ne $destination) {$legacy});
         Overlay=($hasPrevious -and $SetupRoot -ne $destination)}
@@ -83,7 +88,7 @@ function Import-LegacyState([string]$Previous) {
     # Copy what the previous install kept next to its code. Never overwrite a file
     # that already exists here, and never touch the previous folder. The login
     # password is only imported when the VNC server has no password of its own.
-    $names = @('config\streaming.json','config\turn.private.json',
+    $names = @('config\access-key.txt','config\streaming.json','config\turn.private.json',
         'logs\runtime\engine-secrets.json','logs\runtime\moonlight-config.json','logs\runtime\moonlight-data.json',
         'logs\runtime\sunshine-state.json','logs\runtime\sunshine.conf','logs\runtime\sunshine-apps.json',
         'logs\runtime\sunshine-key.pem','logs\runtime\sunshine-cert.pem','logs\runtime\pairing.bin')
@@ -110,7 +115,7 @@ function Initialize-CheckoutInstall {
     $root = $SetupRoot.TrimEnd('\')
     $legacy = $null
     if ($InstallRoot) { $legacy = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\') }
-    elseif (!(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf)) { $legacy = Find-LegacyInstall }
+    elseif (!(Test-LegacyPreferences $SetupRoot)) { $legacy = Find-LegacyInstall }
     if ($legacy -and $legacy -ne $root) {
         Assert-PlainSetupPath $legacy
         if (!(Test-Path -LiteralPath (Join-Path $legacy 'launch.py') -PathType Leaf)) { throw "Not a Remote Desktop folder: $legacy" }
@@ -145,7 +150,7 @@ function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
         Assert-PlainSetupPath $Previous
         if ((Test-DeveloperCheckout $Previous) -or
             !(Test-Path -LiteralPath (Join-Path $Previous 'launch.py') -PathType Leaf) -or
-            !(Test-Path -LiteralPath (Join-Path $Previous 'config\private.txt') -PathType Leaf)) {
+            !(Test-LegacyPreferences $Previous)) {
             throw 'The previous folder is not a packaged Remote Desktop installation. Developer checkouts are left in place.'
         }
         $oldMeta = Join-Path $Previous 'project.json'
@@ -168,7 +173,7 @@ function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
             }
         }
         if ($Destination -eq $SetupRoot -or ((Test-Path -LiteralPath (Join-Path $Destination 'launch.py')) -and
-            (Test-Path -LiteralPath (Join-Path $Destination 'config\private.txt')))) { return }
+            (Test-LegacyPreferences $Destination))) { return }
         $inventory = Join-Path $Destination $inventoryName
         if ((Test-Path -LiteralPath $inventory -PathType Leaf) -and
             (Get-FileHash -LiteralPath $inventory).Hash -eq (Get-FileHash -LiteralPath (Join-Path $SetupRoot $inventoryName)).Hash) {
@@ -196,13 +201,14 @@ function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
         }
         [IO.File]::Copy((Join-Path $SetupRoot $inventoryName), (Join-Path $stage $inventoryName))
         if ($Previous) {
-            foreach ($rel in @('config\private.txt','config\streaming.json','config\turn.private.json','config\vnc-compat.private.json','config\update-access.json',
+            foreach ($rel in @('config\private.txt','config\access-key.txt','config\streaming.json','config\turn.private.json','config\vnc-compat.private.json','config\update-access.json',
                   'logs\runtime\engine-secrets.json','logs\runtime\moonlight-config.json','logs\runtime\moonlight-data.json','logs\runtime\sunshine-state.json',
                   'logs\runtime\sunshine.conf','logs\runtime\sunshine-apps.json','logs\runtime\sunshine-key.pem','logs\runtime\sunshine-cert.pem','logs\runtime\pairing.bin')) {
                 $from = Join-Path $Previous $rel
                 Assert-PlainSetupPath $from
                 if (!(Test-Path -LiteralPath $from -PathType Leaf)) { continue }
                 $to = Join-Path $stage $rel
+                if ($rel -eq 'config\access-key.txt' -and (Test-Path -LiteralPath $to)) { continue }
                 if ($rel -eq 'config\update-access.json' -and (Test-Path -LiteralPath $to) -and
                     (Get-FileHash -LiteralPath $to).Hash -ne (Get-FileHash -LiteralPath $from).Hash) {
                     $manifest.files = @($manifest.files | Where-Object path -ne 'config/update-access.json')
@@ -210,6 +216,7 @@ function Initialize-ProfileHome([string]$Destination, [string]$Previous) {
                 }
                 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
                 [IO.File]::Copy($from,$to,$true)
+                if ($rel -eq 'config\access-key.txt') { Set-PrivateFileAcl $to }
             }
             [IO.File]::WriteAllText((Join-Path $stage 'config\profile-install-origin.txt'), $Previous)
         }
@@ -319,24 +326,95 @@ function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @(), [
     }
 }
 
+function Invoke-SetupPythonProbe([string]$File, [string]$Code, [switch]$Launcher) {
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $File
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.Arguments = '-I -X utf8 -c "' + $Code + '"'
+    if ($Launcher) { $info.Arguments = '-3.12 ' + $info.Arguments }
+    $process = $null
+    try {
+        $process = [Diagnostics.Process]::Start($info)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(10000)) {
+            $process.Kill()
+            return
+        }
+        if ($process.ExitCode -eq 0 -and $stdout.Wait(1000) -and $stderr.Wait(1000)) {
+            return $stdout.Result.TrimEnd("`r", "`n")
+        }
+    }
+    catch { return } # Missing or broken interpreters are skipped during discovery.
+    finally { if ($process) { $process.Dispose() } }
+}
+
 function Find-SetupPython {
     $candidates = @(
         (Join-Path $env:ProgramFiles 'Python312\python.exe'),
         (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe')
     )
-    if (Get-Command py.exe -ErrorAction SilentlyContinue) {
-        try {
-            $found = & py.exe -3.12 -c 'import sys; print(sys.executable)' 2>$null
-            if ($LASTEXITCODE -eq 0 -and $found) { $candidates = @([string]$found) + $candidates }
-        }
-        catch { $found = $null } # A launcher without Python 3.12 is normal on a fresh PC.
+    $check = 'import sys, struct; assert sys.version_info[:2] == (3, 12) and struct.calcsize(''P'') == 8; '
+    $baseCheck = $check + 'assert sys.prefix == sys.base_prefix; print(sys.executable)'
+    $launcher = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($launcher) {
+        $found = Invoke-SetupPythonProbe $launcher.Source $baseCheck -Launcher
+        if ($found) { $candidates = @($found) + $candidates }
     }
-    foreach ($candidate in $candidates) {
+    $candidates += @(Get-Command python.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -notmatch '\\WindowsApps\\' } | Select-Object -ExpandProperty Source)
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
         if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
-        & $candidate -c 'import sys, struct; sys.exit(0 if sys.version_info[:2] == (3, 12) and struct.calcsize(''P'') == 8 else 1)'
-        if ($LASTEXITCODE -eq 0) { return $candidate }
+        $directory = Split-Path -Parent $candidate
+        $parent = Split-Path -Parent $directory
+        if ((Test-Path -LiteralPath (Join-Path $directory 'pyvenv.cfg')) -or
+            ($parent -and (Test-Path -LiteralPath (Join-Path $parent 'pyvenv.cfg')))) { continue }
+        if (Invoke-SetupPythonProbe $candidate $baseCheck) { return $candidate }
     }
     return $null
+}
+
+function Test-SetupVenv([string]$Directory) {
+    $config = Join-Path $Directory 'pyvenv.cfg'
+    $python = Join-Path $Directory 'Scripts\python.exe'
+    foreach ($path in @($config, $python)) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+        Assert-PlainSetupPath $path
+    }
+    $homeLine = Get-Content -LiteralPath $config -Encoding UTF8 | Where-Object { $_ -match '^\s*home\s*=' } | Select-Object -First 1
+    if (!$homeLine) { return $false }
+    $homePath = ($homeLine -split '=', 2)[1].Trim()
+    if (!$homePath -or ![IO.Path]::IsPathRooted($homePath) -or
+        !(Test-Path -LiteralPath (Join-Path $homePath 'python.exe') -PathType Leaf)) { return $false }
+    $prefix = Invoke-SetupPythonProbe $python ('import sys, struct; assert sys.prefix != sys.base_prefix and ' +
+        'sys.version_info[:2] == (3, 12) and struct.calcsize(''P'') == 8; print(sys.prefix)')
+    return ($prefix -eq $Directory)
+}
+
+function Get-SetupBasePython([switch]$PerUser) {
+    $python = Find-SetupPython
+    if (!$python) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $pin = (Get-Content -LiteralPath (Join-Path $SetupRoot 'config\setup.lock.json') -Raw | ConvertFrom-Json).python
+        $installer = Get-VerifiedDownload $pin
+        $scope = if ($PerUser) { 'InstallAllUsers=0 PrependPath=0 Include_launcher=0' }
+            else { 'InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1' }
+        Invoke-DependencyInstaller $installer "/quiet $scope Include_pip=1 Include_test=0 Include_doc=0 Shortcuts=0"
+        $python = Find-SetupPython
+        if (!$python) { throw 'Python 3.12 x64 was not found after installation. Restart Windows if requested, then rerun setup.' }
+    }
+    return $python
+}
+
+function New-SetupVenv([string]$Directory, [string]$BasePython) {
+    Assert-PlainSetupPath $Directory
+    if (Test-Path -LiteralPath $Directory) { Remove-Item -LiteralPath $Directory -Recurse -Force }
+    Invoke-SetupCommand $BasePython @('-I', '-m', 'venv', $Directory)
+    if (!(Test-SetupVenv $Directory)) { throw 'The new Python environment did not pass verification. Rerun setup to rebuild it.' }
 }
 
 function ConvertFrom-PrivateInput([Security.SecureString]$Value) {
@@ -546,13 +624,7 @@ function Invoke-RemoteDesktopSetupCore {
     $accessPath=Join-Path $SetupRoot 'config\update-access.json'
     if(Test-Path -LiteralPath $accessPath){Set-PrivateFileAcl $accessPath}
     Write-Host 'Installing dependencies. Internet access is required.'
-    $python = Find-SetupPython
-    if (!$python) {
-        $installer = Get-VerifiedDownload $lock.python
-        Invoke-DependencyInstaller $installer '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1 Include_pip=1 Include_test=0 Include_doc=0 Shortcuts=0'
-        $python = Find-SetupPython
-        if (!$python) { throw 'Python 3.12 x64 was not found after installation. Restart Windows, then rerun setup.cmd.' }
-    }
+    $python = Get-SetupBasePython
     if ($PreserveExisting) {
         # Never run the old project's possibly broken Python to rebuild it.
         Invoke-SetupCommand $python @('-I','-c','import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path(sys.argv[2]))',$SetupImportRoot,$SetupRoot)
@@ -600,10 +672,9 @@ function Install-CaddyTool($pin, [string]$tools) {
 }
 
 function Install-RemoteDesktopComponents([string]$python, $lock) {
-    $venv = Join-Path $SetupRoot '.venv\Scripts\python.exe'
-    if (!(Test-Path -LiteralPath $venv)) {
-        Invoke-SetupCommand $python @('-m', 'venv', (Join-Path $SetupRoot '.venv'))
-    }
+    $venvDirectory = Join-Path $SetupRoot '.venv'
+    $venv = Join-Path $venvDirectory 'Scripts\python.exe'
+    if (!(Test-SetupVenv $venvDirectory)) { New-SetupVenv $venvDirectory $python }
     if ($PreserveExisting) { Invoke-SetupCommand $venv @('-m', 'pre_vnc.updater', '--begin-install') }
     Invoke-SetupCommand $venv @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $SetupRoot 'requirements.txt'))
     $vcInstaller = Get-VerifiedDownload $lock.vc_runtime
@@ -681,7 +752,7 @@ function Test-ExistingInstallation {
     # state rather than relying on version metadata introduced by this release.
     # The VNC password and the console task live outside the project folder, so
     # they still identify an install whose folder was wiped and re-cloned.
-    foreach ($relative in @('config\private.txt', 'config\streaming.json', 'logs\runtime\engine-secrets.json')) {
+    foreach ($relative in @('config\private.txt', 'config\access-key.txt', 'config\streaming.json', 'logs\runtime\engine-secrets.json')) {
         if (Test-Path -LiteralPath (Join-Path $SetupRoot $relative) -PathType Leaf) { return $true }
     }
     if (Test-VncPasswordSet) { return $true }
@@ -753,13 +824,9 @@ function Invoke-RemoteDesktopUserUpdate {
     catch [IO.IOException] { throw 'Another dependency update is running. Wait for it to finish.' }
     Push-Location -LiteralPath $SetupRoot
     try {
-        $python = Join-Path $SetupRoot '.venv\Scripts\python.exe'
-        if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
-            $basePython = Find-SetupPython
-            if (!$basePython) { throw 'Python 3.12 x64 is missing. Routine updates do not install system software.' }
-            Invoke-SetupCommand $basePython @('-m','venv',(Join-Path $SetupRoot '.venv'))
-        }
-        Invoke-SetupCommand $python @('-c','from pathlib import Path; from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path.cwd())')
+        $venvDirectory = Join-Path $SetupRoot '.venv'
+        $python = Join-Path $venvDirectory 'Scripts\python.exe'
+        $healthyVenv = Test-SetupVenv $venvDirectory
         $prefix = $SetupRoot.TrimEnd('\') + '\'
         $ownedProcess = @(Get-CimInstance Win32_Process | Where-Object {
             $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
@@ -767,6 +834,13 @@ function Invoke-RemoteDesktopUserUpdate {
              $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)')
         })
         if ($ownedProcess) { throw 'Stop the bridge and wait for display restoration before updating.' }
+        $preflightPython = if ($healthyVenv) { $python } else { Get-SetupBasePython -PerUser }
+        Invoke-SetupCommand $preflightPython @('-c','from pathlib import Path; from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path.cwd())')
+        if (!$healthyVenv) {
+            Stop-UserUpdateAgentIfNeeded
+            Write-Host 'Rebuilding the private Python 3.12 environment...'
+            New-SetupVenv $venvDirectory $preflightPython
+        }
 
         Write-Host 'Checking application dependencies (no administrator access required)...'
         Invoke-SetupCommand $python @('-m','pre_vnc.updater','--begin-install')
@@ -837,16 +911,9 @@ function Invoke-RemoteDesktopSetup {
         if ($MigrationSource) {
             Assert-SetupPlatform
             Prepare-DependencyUpdate
-            $python = Find-SetupPython
-            if (!$python) {
-                [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-                $migrationLock = Get-Content -LiteralPath (Join-Path $MigrationSource 'config\setup.lock.json') -Raw | ConvertFrom-Json
-                # Download to the new installer folder, not the old program tree.
-                $installer = & { $SetupRoot = $MigrationSource; Get-VerifiedDownload $migrationLock.python }
-                Invoke-DependencyInstaller $installer '/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1 Include_pip=1 Include_test=0 Include_doc=0 Shortcuts=0'
-                $python = Find-SetupPython
-                if (!$python) { throw 'Python 3.12 verification failed. Restart Windows if requested, then rerun setup.' }
-            }
+            [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            # Download to the new installer folder, not the old program tree.
+            $python = & { $SetupRoot = $MigrationSource; Get-SetupBasePython }
             Invoke-SetupCommand $python @('-I',(Join-Path $MigrationSource 'scripts\migrate_install.py'),'--source',$MigrationSource,'--target',$SetupRoot)
             $MigrationPrepared = $true
             Write-Host 'Previous installation found. Replacing obsolete program files and keeping its local settings.'

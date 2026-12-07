@@ -4,6 +4,12 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.15
+
+- Setup and Git repair rebuild a missing or broken private Python environment using a verified Python 3.12 x64 installation.
+- Repair keeps the existing access key. If the key is missing after an interrupted repair, it restores missing settings from the newest repair backup with a key.
+- Moving an install carries its access key forward. Repair can use the current install folder instead of an old shortcut and reports bridge startup failures.
+
 ### 0.5.14
 
 - Git installs update directly from GitHub main, including clones created by elevated setup and clones with tracked files changed by a previous updater. Update backs up configuration, resets tracked files, and finishes dependency setup before restarting a previously running bridge.

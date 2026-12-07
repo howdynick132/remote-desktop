@@ -74,13 +74,15 @@ you want Serveo.
 
 **Updating later:** choose Update in the `remote` menu or run `remote --upgrade`. A Git checkout follows GitHub main. Packaged installs and clones without Git use the signed release feed.
 
-**Repairing a Windows install from a normal Command Prompt:** with Git for Windows installed, paste this command.
+**Repairing a Windows install:** with Git for Windows installed, paste this command into Windows PowerShell or Command Prompt.
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 https://raw.githubusercontent.com/howdynick132/remote-desktop/main/windows/scripts/update_now.ps1).Content))"
 ```
 
-The repair stops the bridge, backs up configuration to your temporary folder, resets tracked files to GitHub main, finishes setup and starts the bridge. It keeps your access key and local settings. A folder without a usable clone is converted to a fresh Git checkout. The reset replaces changes to tracked source files.
+The repair stops the bridge, backs up configuration to your temporary folder, resets tracked files to GitHub main, finishes setup and starts the bridge. A folder without a usable clone is converted to a fresh Git checkout. The reset replaces changes to tracked source files. If you have more than one install, run the command from the intended folder or set `RD_ROOT` to that folder.
+
+**Windows 0.5.15** rebuilds a missing or broken private Python environment during setup and repair. It keeps your access key and local settings, and can recover missing settings from the newest repair backup with an access key. See the [Windows changelog](windows/README.md) for the other changes.
 
 ## Access key
 

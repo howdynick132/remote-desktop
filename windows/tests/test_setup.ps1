@@ -42,11 +42,49 @@ Assert ((Find-LegacyInstall -ShimPath $legacyShim) -eq $legacyRoot) 'old registe
 Assert (!(Find-LegacyInstall -ShimPath $legacyShim)) 'unrelated command is not treated as an installation'
 Write-Host 'PASS: previous installation detection, including paths with spaces.'
 
+# Use a real Python 3.12 venv before replacing installer commands with mocks.
+$basePython = Find-SetupPython
+Assert ([bool]$basePython) 'a base Python 3.12 x64 interpreter is available in CI'
+$brokenVenv = Join-Path $sandbox 'broken venv'
+try {
+    New-SetupVenv $brokenVenv $basePython
+    Assert (Test-SetupVenv $brokenVenv) 'a working venv is accepted'
+    $previousPath = $env:Path
+    try {
+        $env:Path = (Join-Path $brokenVenv 'Scripts') + ';' + $previousPath
+        Assert ((Find-SetupPython) -eq $basePython) 'an activated-project Python is never selected as the base'
+    }
+    finally { $env:Path = $previousPath }
+    $venvConfig = Join-Path $brokenVenv 'pyvenv.cfg'
+    [IO.File]::WriteAllText($venvConfig, 'home = C:\missing-python-fixture')
+    Assert (!(Test-SetupVenv $brokenVenv)) 'a venv with a missing base Python is rejected'
+    Remove-Item -LiteralPath $venvConfig
+    Assert (Test-Path -LiteralPath (Join-Path $brokenVenv 'Scripts\python.exe')) 'the orphaned Python launcher still exists'
+    Assert (!(Test-SetupVenv $brokenVenv)) 'a venv without pyvenv.cfg is rejected'
+    $staleMarker = Join-Path $brokenVenv 'stale.txt'
+    [IO.File]::WriteAllText($staleMarker, 'stale fixture')
+    New-SetupVenv $brokenVenv $basePython
+    Assert (Test-SetupVenv $brokenVenv) 'the bad venv is replaced with a working venv'
+    Assert (!(Test-Path -LiteralPath $staleMarker)) 'the old venv is removed before rebuilding'
+}
+finally { Remove-Item -LiteralPath $brokenVenv -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Host 'PASS: real Python 3.12 venv validation and rebuilding.'
+
 # The VNC password (kept by UltraVNC outside the folder) is the login. Never read the host's real settings.
 $realProgramData = $env:ProgramData
 $env:ProgramData = Join-Path $sandbox 'program-data'
 New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 'UltraVNC') -Force | Out-Null
 Assert (!(Test-VncPasswordSet)) 'no VNC password in an empty settings folder'
+$legacyKey = Join-Path $legacyRoot 'config\access-key.txt'
+$localKey = Join-Path $sandbox 'config\access-key.txt'
+[IO.File]::WriteAllText($legacyKey,'original disposable key')
+Import-LegacyState $legacyRoot
+Assert ((Get-FileHash -LiteralPath $localKey).Hash -eq (Get-FileHash -LiteralPath $legacyKey).Hash) 'moving installs preserves the original access key'
+[IO.File]::WriteAllText($legacyKey,'different disposable key')
+$localKeyHash = (Get-FileHash -LiteralPath $localKey).Hash
+Import-LegacyState $legacyRoot
+Assert ((Get-FileHash -LiteralPath $localKey).Hash -eq $localKeyHash) 'moving installs never overwrites a destination key'
+Remove-Item -LiteralPath $localKey, (Join-Path $sandbox 'config\private.txt')
 # Real secret input logic, with queued disposable SecureStrings replacing UI.
 $script:answers = [Collections.Generic.Queue[string]]::new()
 foreach ($value in @('short', 'short', 'ninechars', 'ninechars', 'abcdefgh', 'abcdefgX', 'has spce', 'has spce', 'good-pw8', 'good-pw8')) {
@@ -200,6 +238,7 @@ function Find-SetupPython {
     if ($script:findCount -eq 1) { return $null }
     return 'disposable-python.exe'
 }
+function Test-SetupVenv([string]$Directory) { Test-Path -LiteralPath (Join-Path $Directory 'Scripts\python.exe') }
 function Get-VerifiedDownload($Spec) {
     $script:events.Add('download:' + $Spec.file)
     $path = Join-Path $cache $Spec.file
