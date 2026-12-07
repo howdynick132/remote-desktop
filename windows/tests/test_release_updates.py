@@ -267,6 +267,21 @@ def test_transaction_rollback_on_write_failure(release, monkeypatch):
     assert json.loads((root / "project.json").read_text())["version"] == "0.4.0"
 
 
+def test_signed_program_files_inherit_from_destination(release, monkeypatch):
+    root, files, *_ = release
+    replace = releases.replace_file
+    replaced = []
+
+    def verify_parent(source, target):
+        assert source.parent == target.parent
+        replaced.append(target.relative_to(root).as_posix())
+        replace(source, target)
+
+    monkeypatch.setattr(releases, "replace_file", verify_parent)
+    releases.apply_files(root, files)
+    assert set(replaced) == set(files)
+
+
 def test_process_death_is_recovered_before_importing_application(release):
     root, *_ = release
     script = """import os,sys

@@ -220,6 +220,23 @@ Write-Host 'PASS: remote command quoting and argument forwarding without PATH mo
 }
 Write-Host 'PASS: scheduled task relocation and foreign-task rejection (scheduler mocked).'
 
+& {
+    $SetupRoot = Join-Path $sandbox 'signed-acl'
+    $module = Join-Path $SetupRoot 'pre_vnc\console_agent.py'
+    $access = Join-Path $SetupRoot 'config\access-key.txt'
+    foreach ($path in @($module,$access)) {
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
+        [IO.File]::WriteAllText($path, 'disposable fixture')
+        Set-PrivateFileAcl $path
+    }
+    $accessAcl = (Get-Acl -LiteralPath $access).Sddl
+    @{files=@(@{path='pre_vnc/console_agent.py';sha256=(Get-FileHash -LiteralPath $module).Hash})} |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $SetupRoot 'package-manifest.json')
+    Assert-PackageIntegrity -RestoreProgramInheritance
+    Assert (!(Get-Acl -LiteralPath $module).AreAccessRulesProtected) 'signed program file inherits its installed ACL'
+    Assert ((Get-Acl -LiteralPath $access).Sddl -eq $accessAcl) 'signed program repair leaves the access key ACL intact'
+}
+
 if ($PackageRoot) {
     $SetupRoot = $PackageRoot
     Assert-SetupPlatform

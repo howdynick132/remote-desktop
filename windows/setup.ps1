@@ -251,6 +251,7 @@ function Assert-SetupPlatform {
 }
 
 function Assert-PackageIntegrity {
+    param([switch]$RestoreProgramInheritance)
     Assert-PlainSetupPath $SetupRoot
     $manifestPath = Join-Path $SetupRoot 'package-manifest.json'
     if (!(Test-Path -LiteralPath $manifestPath)) {
@@ -262,8 +263,14 @@ function Assert-PackageIntegrity {
         Write-Host 'Source checkout detected. Downloaded dependencies will be checksum-verified.'
         return
     }
+    Assert-PlainSetupPath $manifestPath
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     $prefix = [IO.Path]::GetFullPath($SetupRoot).TrimEnd('\') + '\'
+    $publicFiles = @('launch.py','launch.cmd','setup.ps1','setup.cmd','project.json','requirements.txt','vendor-lock.json',
+        'README.txt','THIRD_PARTY_NOTICES.txt','config/update-signing-public.pem','config/private.example.txt',
+        'config/streaming.example.json','config/ultravnc.ini.template','config/setup.lock.json','vendor/streaming.lock.json')
+    $program = [Collections.Generic.List[string]]::new()
+    $program.Add($manifestPath)
     foreach ($entry in $manifest.files) {
         $path = [IO.Path]::GetFullPath((Join-Path $SetupRoot $entry.path))
         if (!$path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -273,6 +280,19 @@ function Assert-PackageIntegrity {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Package file missing: $($entry.path)" }
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.sha256) {
             throw "Package file changed or damaged: $($entry.path). Extract a fresh copy of the zip."
+        }
+        if ($entry.path -in $publicFiles -or
+            $entry.path -match '^(pre_vnc|scripts|native|web|vendor/noVNC)/(?:[\w.-]+/)*[\w.-]+$' -and
+            $entry.path -notmatch '(^|/)\.{1,2}(/|$)') {
+            $program.Add($path)
+        }
+    }
+    if ($RestoreProgramInheritance) {
+        # The pre-0.5.17 updater moved verified program files out of its private
+        # staging directory. The limited console task needs their destination ACL.
+        foreach ($path in $program) {
+            & "$env:SystemRoot\System32\icacls.exe" $path /reset /q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not restore inherited permissions on the signed program files.' }
         }
     }
     Write-Host "Package integrity verified ($($manifest.files.Count) files)."
@@ -887,7 +907,7 @@ function Invoke-RemoteDesktopUserUpdate {
                 return
             }
         }
-        Assert-PackageIntegrity
+        Assert-PackageIntegrity -RestoreProgramInheritance
         $prefix = $SetupRoot.TrimEnd('\') + '\'
         $ownedProcess = @(Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
             $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
