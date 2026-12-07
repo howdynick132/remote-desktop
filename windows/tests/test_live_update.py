@@ -71,6 +71,7 @@ async def fixture_task(self, **kwargs):
     raise RuntimeError('Native task access forbidden in owned fixture')
 StreamingController.agent = fixture_agent
 StreamingController.ensure_console_agent = fixture_task
+engine_install_issue = lambda root: None
 ''')
     child = GatewayChild(tmp_path, snapshot_source(tmp_path))
     await child.start()

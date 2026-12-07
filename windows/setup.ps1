@@ -1,6 +1,6 @@
 # Requires Windows PowerShell 5.1, supplied with Windows 11.
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [int]$WaitForPid = 0,[string]$InstallRoot='', [string]$InvokingUserSid='')
+param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [switch]$RepairStreaming, [int]$WaitForPid = 0,[string]$InstallRoot='', [string]$InvokingUserSid='')
 
 $ErrorActionPreference = 'Stop'
 # setup.cmd can inherit PowerShell 7's module path over SSH. Load the inbox
@@ -866,20 +866,39 @@ function Invoke-RemoteDesktopUserUpdate {
             Invoke-SetupCommand $python @('-c', 'from pre_vnc.direct import ensure_firewall, listen_port; error = ensure_firewall(listen_port()); print(error or ''Windows Firewall is ready.'')')
         }
         $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
-        if ((Test-Path -LiteralPath $streamingPath -PathType Leaf) -and
-            (Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled) {
+        $hasStreaming = Test-Path -LiteralPath $streamingPath -PathType Leaf
+        $repairVideo = $RepairStreaming -and $env:RD_NO_START -ne '1'
+        $streamingEnabled = if ($hasStreaming) {
+            try {
+                $enabled = (Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled
+                if ($enabled -isnot [bool]) { throw 'Invalid streaming setting' }
+                $enabled
+            }
+            catch {
+                Write-Warning 'Fast desktop settings are invalid. The VNC recovery path remains available.'
+                $false
+            }
+        } else { $repairVideo }
+        if ($streamingEnabled) {
             & $python -c 'import sys; from pathlib import Path; from pre_vnc import updater; digest=getattr(updater, ''streaming_dependency_digest'', lambda root: False); p=Path.cwd(); sys.exit(0 if updater.install_state(p).get(''streaming_digest'') == digest(p) else 1)'
             $current = $LASTEXITCODE -eq 0
             $required = @('vendor\sunshine\Sunshine\sunshine.exe','vendor\moonlight-web\package\web-server.exe',
-                          'vendor\moonlight-web\package\streamer.exe','vendor\display-helper\DisplayGuardV4.exe')
+                          'vendor\moonlight-web\package\streamer.exe','vendor\display-helper\DisplayGuardV4.exe',
+                          'vendor\display-helper\DisplayBridge.exe','logs\runtime\engine-secrets.json',
+                          'logs\runtime\moonlight-config.json','logs\runtime\moonlight-data.json',
+                          'logs\runtime\sunshine.conf','logs\runtime\sunshine-apps.json')
             if (!$current -or ($required | Where-Object { !(Test-Path -LiteralPath (Join-Path $SetupRoot $_) -PathType Leaf) })) {
-                $savedStreaming = [IO.File]::ReadAllBytes($streamingPath)
+                $savedStreaming = if ($hasStreaming) { [IO.File]::ReadAllBytes($streamingPath) }
                 $transaction = Move-OldComponents @('vendor\sunshine','vendor\moonlight-web','vendor\display-helper')
                 try {
                     Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1') @() @{ProvisionOnly=$true;PreserveLocalState=$true}
                 }
                 catch { Restore-CleanComponents $transaction; throw }
-                finally { [IO.File]::WriteAllBytes($streamingPath,$savedStreaming) }
+                finally { if ($hasStreaming) { [IO.File]::WriteAllBytes($streamingPath,[byte[]]$savedStreaming) } }
+            }
+            if ($repairVideo) {
+                try { & (Join-Path $SetupRoot 'scripts\install_console_agent.ps1') -PreserveLocalState }
+                catch { Write-Warning 'Could not start or repair the console agent task. Run remote --diagnose from the Windows account that uses Remote Desktop.' }
             }
         }
         Invoke-SetupCommand $python @('-c','import aiohttp; from Crypto.Cipher import DES')

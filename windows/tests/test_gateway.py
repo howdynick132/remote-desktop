@@ -5,10 +5,53 @@ from types import SimpleNamespace
 
 from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
+import pytest
 
 from pre_vnc.config import Settings
 from pre_vnc.gateway import create_app
 from pre_vnc.rfb import vnc_auth_response
+from pre_vnc.video_status import ISSUES
+
+
+@pytest.mark.parametrize("fault", ["authentication", "unavailable"])
+async def test_vnc_failure_survives_reconnect_and_is_visible_in_bridge_state(tmp_path, fault):
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web/login.html").write_text("<form>login</form>{{ERROR}}", encoding="utf-8")
+
+    async def reject(reader, writer):
+        try:
+            writer.write(b"RFB 003.008\n")
+            await reader.readexactly(12)
+            writer.write(b"\x01\x02")
+            await reader.readexactly(1)
+            writer.write(bytes(16))
+            await reader.readexactly(16)
+            # UltraVNC can reject the challenge and close without a reason.
+            writer.write(b"\x00\x00\x00\x01")
+            await writer.drain()
+        finally:
+            writer.close()
+
+    backend = await asyncio.start_server(reject, "127.0.0.1", 0)
+    port = backend.sockets[0].getsockname()[1]
+    if fault == "unavailable":
+        backend.close()
+        await backend.wait_closed()
+    settings = Settings(tmp_path, "fixture", "fixture8", vnc_port=port)
+    try:
+        async with TestClient(TestServer(create_app(settings))) as client:
+            await client.post("/login", data={"password": settings.gateway_password}, allow_redirects=False)
+            origin = str(client.make_url("")).rstrip("/")
+            for _ in range(2):
+                async with client.ws_connect("/websockify", origin=origin) as ws:
+                    assert (await ws.receive(timeout=2)).type == WSMsgType.CLOSE
+                response = await client.get("/api/bridge/state")
+                state = await response.json()
+                assert state["vnc_issue"] == ISSUES["vnc_auth" if fault == "authentication" else "vnc_unavailable"]
+                assert state["video_issue"] == ISSUES["stream_unconfigured"]
+    finally:
+        backend.close()
+        await backend.wait_closed()
 
 
 async def test_login_protects_desktop(tmp_path: Path) -> None:

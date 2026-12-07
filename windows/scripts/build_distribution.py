@@ -23,7 +23,7 @@ FIXED_FILES = (
     "config/ultravnc.ini.template", "config/setup.lock.json", "vendor/streaming.lock.json",
     "pre_vnc/__init__.py", "pre_vnc/background.py", "pre_vnc/config.py",
     "pre_vnc/console_agent.py", "pre_vnc/display.py", "pre_vnc/engines.py",
-    "pre_vnc/gateway.py", "pre_vnc/processes.py", "pre_vnc/rfb.py",
+    "pre_vnc/gateway.py", "pre_vnc/processes.py", "pre_vnc/rfb.py", "pre_vnc/video_status.py",
     "pre_vnc/live_gateway.py", "pre_vnc/live_update.py", "pre_vnc/updater.py",
     "pre_vnc/release_updates.py", "pre_vnc/package_recovery.py",
     "pre_vnc/microphone.py", "pre_vnc/microphone_channel.py",

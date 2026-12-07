@@ -17,10 +17,11 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 from .config import Settings, load_settings
-from .rfb import RfbBackend, RfbError
+from .rfb import RfbAuthError, RfbBackend, RfbError
 from .streaming import StreamingController
 from .microphone_channel import relay_microphone
 from .media_relay import MediaRelay
+from .video_status import BROWSER_ISSUES, ISSUES, record_issue
 
 LOG = logging.getLogger("pre_vnc.gateway")
 COOKIE_NAME = "__Host-pre-vnc"
@@ -40,6 +41,7 @@ class SessionStore:
         self.signing_key = secrets.token_bytes(32)
         self.sessions: dict[str, dict[str, float]] = {}
         self.active_session: str | None = None
+        self.vnc_issue: str | None = None
 
     def issue(self) -> str:
         now = time.time()
@@ -233,17 +235,22 @@ async def novnc_static(request: web.Request) -> web.StreamResponse:
 
 
 async def diagnostic(request: web.Request) -> web.Response:
-    session_id = await _require_session(request)
+    await _require_session(request)
     if not _safe_origin(request):
         raise web.HTTPForbidden(text="origin mismatch")
     body: dict[str, Any] = await request.json()
-    LOG.warning("browser frame diagnostic session=%s reason=%s", session_id[:8], body.get("reason"))
+    code = body.get("code")
+    if isinstance(code, str) and code in BROWSER_ISSUES:
+        record_issue(code)
     return web.json_response({"recorded": True})
 
 
 async def bridge_state(request: web.Request) -> web.Response:
-    await _require_session(request)
-    return web.json_response(request.app[STREAMING_KEY].public_state(), headers={"Cache-Control": "no-store"})
+    session = await _require_session(request)
+    sessions = request.app[SESSIONS_KEY]
+    issue = "vnc_busy" if sessions.active_session not in (None, session) else sessions.vnc_issue
+    state = {**request.app[STREAMING_KEY].public_state(), "vnc_issue": ISSUES.get(issue)}
+    return web.json_response(state, headers={"Cache-Control": "no-store"})
 
 
 async def bridge_cursor(request: web.Request) -> web.StreamResponse:
@@ -375,7 +382,9 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                 # WebRTC streams ~25s later with "No PONG received". Keep
                 # browser ping/pong above; local process + lease health is
                 # monitored separately by the controller/console agent.
-                async with client.ws_connect(backend, max_msg_size=32 * 1024 * 1024, compress=0) as upstream:
+                async with asyncio.timeout(5):
+                    upstream = await client.ws_connect(backend, max_msg_size=32 * 1024 * 1024, compress=0)
+                async with upstream:
                     async def browser_to_backend():
                         async for message in ws:
                             if not request.app[SESSIONS_KEY].valid_id(session):
@@ -419,8 +428,8 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                         for task in tasks:
                             task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
-        except Exception as exc:
-            LOG.info("gaming connection ended: %s", exc)
+        except Exception:
+            record_issue("fast_signal")
         finally:
             LOG.info("Encoded socket relay summary: %s", relay.snapshot())
             relay.close()
@@ -450,26 +459,30 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
         raise web.HTTPForbidden(text="valid same-origin session required")
     sessions: SessionStore = request.app[SESSIONS_KEY]
     if sessions.active_session is not None and sessions.active_session != session_id:
+        record_issue("vnc_busy")
         raise web.HTTPConflict(text="another desktop session is active")
     sessions.active_session = session_id
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=32 * 1024 * 1024)
     await ws.prepare(request)
     backend = RfbBackend(request.app[SETTINGS_KEY].vnc_host, request.app[SETTINGS_KEY].vnc_port,
                          request.app[SETTINGS_KEY].vnc_password)
+    authenticating = True
     try:
         await asyncio.wait_for(backend.connect_and_authenticate(), timeout=10)
         assert backend.reader is not None and backend.writer is not None
         # Present a normal RFB 3.8 server with "None" security to noVNC. The gateway
         # has already authenticated the backend and only relays a private loopback stream.
         await ws.send_bytes(b"RFB 003.008\n")
-        message = await ws.receive()
+        message = await ws.receive(timeout=10)
         if message.type is not WSMsgType.BINARY or message.data != b"RFB 003.008\n":
             raise RfbError("browser did not negotiate RFB 3.8")
         await ws.send_bytes(b"\x01\x01")
-        message = await ws.receive()
+        message = await ws.receive(timeout=10)
         if message.type is not WSMsgType.BINARY or message.data != b"\x01":
             raise RfbError("browser did not choose bridge security")
         await ws.send_bytes(b"\x00\x00\x00\x00")
+        authenticating = False
+        sessions.vnc_issue = None
 
         async def browser_to_vnc() -> None:
             async for message in ws:
@@ -504,10 +517,22 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
             # Windows switches between Winlogon and a user's desktop. Close
             # the browser socket immediately so desktop.js starts its one-
             # second reconnect loop instead of remaining stuck on Connecting.
+            sessions.vnc_issue = "vnc_ended"
+            record_issue(sessions.vnc_issue)
             await ws.close(code=1012, message=b"VNC backend restarted")
-    except (ConnectionError, asyncio.IncompleteReadError, asyncio.TimeoutError, RfbError) as exc:
-        LOG.info("VNC bridge closed: %s", exc)
-        await ws.close(code=1011, message=b"VNC backend changed or disconnected")
+    except (OSError, asyncio.IncompleteReadError, RfbError) as exc:
+        if isinstance(exc, RfbAuthError):
+            code = "vnc_auth"
+        elif isinstance(exc, TimeoutError):
+            code = "vnc_timeout"
+        elif authenticating and isinstance(exc, OSError):
+            code = "vnc_unavailable"
+        else:
+            code = "vnc_protocol"
+        if sessions.vnc_issue != code:
+            record_issue(code)
+        sessions.vnc_issue = code
+        await ws.close(code=1011, message=ISSUES[code].encode())
     finally:
         await backend.close()
         sessions.release(session_id)

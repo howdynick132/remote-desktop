@@ -82,7 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 The repair stops the bridge, backs up configuration to your temporary folder, resets tracked files to GitHub main, finishes setup and starts the bridge. A folder without a usable clone is converted to a fresh Git checkout. The reset replaces changes to tracked source files. If you have more than one install, run the command from the intended folder or set `RD_ROOT` to that folder.
 
-**Windows 0.5.15** rebuilds a missing or broken private Python environment during setup and repair. It keeps your access key and local settings, and can recover missing settings from the newest repair backup with an access key. See the [Windows changelog](windows/README.md) for the other changes.
+**Windows 0.5.16** reports why video failed, falls back to VNC when fast video fails, and adds `remote --diagnose` for sharing a credential-free video report. The repair command also checks missing fast desktop components. See the [Windows changelog](windows/README.md).
 
 ## Access key
 

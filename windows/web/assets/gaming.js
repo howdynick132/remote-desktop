@@ -13,7 +13,9 @@ export function preloadGaming(){
 // Narrow adapter around the pinned Moonlight client. Media does not pass
 // through Python unless WebRTC is unavailable and encoded WSS is selected.
 export async function createGaming(parent, ready, callbacks) {
-  const [{ Stream }, { default: defaults }] = await preloadGaming();
+  const [{ Stream }, { default: defaults }] = await preloadGaming().catch(cause=>{
+    throw Object.assign(new Error('Fast desktop browser assets failed to load',{cause}),{code:'fast_assets'});
+  });
   const transport = new URLSearchParams(location.search).get('transport');
   let transportStorage;try{transportStorage=sessionStorage;}catch{}
   const transportMemory=new TransportMemory(transportStorage);
@@ -145,7 +147,7 @@ export async function createGaming(parent, ready, callbacks) {
       if(!closedAt)closedAt=Date.now();
       // Upstream intentionally closes/replaces its signaling socket during
       // transport fallback. Its 500ms restart must not revoke the display lease.
-      if(!stopped && Date.now()-closedAt>2500){transportMemory.failed(transport,!first);callbacks.error('Fast desktop connection closed');}
+      if(!stopped && Date.now()-closedAt>2500){transportMemory.failed(transport,!first);callbacks.error('Fast desktop connection closed','fast_signal');}
     }else closedAt=0;
   }, 500);
   let sampling=false;

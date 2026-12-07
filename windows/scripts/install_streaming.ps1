@@ -32,7 +32,7 @@ foreach($entry in @(
         if ($Offline) { throw 'The pinned offline archive is missing or damaged.' }
         $partial = "$archive.$([guid]::NewGuid().ToString('N')).partial"
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri $entry.Spec.url -OutFile $partial
+            Invoke-WebRequest -UseBasicParsing -Uri $entry.Spec.url -OutFile $partial -TimeoutSec 90
             if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $entry.Spec.sha256) {
                 throw 'Streaming archive checksum failed. Nothing from this download was executed.'
             }
