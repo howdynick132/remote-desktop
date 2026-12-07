@@ -710,7 +710,11 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     }
     try {
         if ($PreVncOnly) {
-            if ($null -eq $savedStreaming) { Copy-Item -LiteralPath (Join-Path $SetupRoot 'config\streaming.example.json') -Destination $streamingPath -Force }
+            if ($null -eq $savedStreaming) {
+                $defaults = Get-Content -LiteralPath (Join-Path $SetupRoot 'config\streaming.example.json') -Raw | ConvertFrom-Json
+                $defaults.enabled = $false
+                $defaults | ConvertTo-Json | Set-Content -LiteralPath $streamingPath -Encoding UTF8
+            }
             Write-Host 'PreVNC-only mode selected.'
         }
         else {
