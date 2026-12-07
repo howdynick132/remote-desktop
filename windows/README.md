@@ -4,6 +4,11 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.18
+
+- Restored `python launch.py` and `launch.cmd` at the Git checkout root. Both use the private Windows Python environment and forward arguments and exit codes.
+- Documented `remote --start` from any directory in Command Prompt, PowerShell, SSH and ShellHub. TunnelRunner is the default, with Serveo available explicitly through `--serveo`.
+
 ### 0.5.17
 
 - Update verifies and repairs the Windows installation for Git checkouts and signed releases. Start checks the installation and provisions missing components before opening the bridge.
@@ -187,21 +192,25 @@ the current gateway without fetching from GitHub or restarting its tunnel.
 
 ## Commands and behavior
 
+After setup, open a new terminal or SSH/ShellHub session so it picks up the user
+PATH. Run `remote --start` from any directory. `where.exe remote` should find
+`%LOCALAPPDATA%\RemoteDesktop\bin\remote.cmd`. From the Git checkout root you
+can also use `python launch.py --start` or `launch.cmd --start` in CMD
+(`.\launch.cmd --start` in PowerShell). Run `remote` by itself for the menu.
+
 ```powershell
 remote --start
 remote --status
 remote --stop
 remote --restart
 remote --start --direct
-remote --restart --serveo
-remote --restart --cloudflare
+remote --start --serveo
 remote --check
 ```
 
 Start and Restart use TunnelRunner by default. `--direct` is an alias for that
 mode. If TunnelRunner cannot bring up and verify the public login page, the
-launcher stops with the reason; it does not switch to Serveo by itself. `--serveo`
-selects Serveo explicitly. `--cloudflare` selects the optional Cloudflare Quick Tunnel.
+launcher stops with the reason. Use `remote --start --serveo` to select Serveo explicitly.
 
 For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to the
 Remote Desktop folder. Keep the port in its printed HTTPS URL. With the Windows

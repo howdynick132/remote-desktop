@@ -634,7 +634,7 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
                 runtime.publish(tunnel=tunnel, tunnel_pid=pid)
                 runtime.ready(url)
             print(f"Url: {url}", flush=True)
-            print("Use launch.py --stop to stop." if runtime else "Press Ctrl+C to stop.", flush=True)
+            print("Use remote --stop to stop." if runtime else "Press Ctrl+C to stop.", flush=True)
 
         if tunnel == DEFAULT_TUNNEL:
             try:
@@ -807,7 +807,7 @@ def show_status(status, already=False):
         print("This is the old foreground instance. Stop it once with Ctrl+C, then relaunch to enable background mode and the daily cutoff.", flush=True)
     elif status.get("stop_at") and phase in {"running", "starting"}:
         print(f"Automatic shutdown: {status['stop_at'].replace('T', ' ')} (PC local time).", flush=True)
-        print("Use python launch.py --stop to stop earlier.", flush=True)
+        print("Use remote --stop to stop earlier.", flush=True)
     if status.get("error"):
         print("Error: " + status["error"], flush=True)
 

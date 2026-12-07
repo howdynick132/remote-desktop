@@ -195,7 +195,7 @@ def show(status):
         status = {**status, 'host': {'ready': False, 'message': 'Native host unavailable; the browser will retry it.'}}
     print('\nMac Remote Desktop — running', flush=True)
     print('Url: ' + (status.get('url') or 'Getting URL...'), flush=True)
-    print('Runs in background. Stop: python3 launch.py --stop', flush=True)
+    print('Runs in background. Stop: remote --stop', flush=True)
     print('Automatic stop: ' + status.get('stop_at', '2:45 PM local time'), flush=True)
     host = status.get('host', {})
     if not host.get('ready', True):
@@ -310,7 +310,7 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        print('\nCanceled. Background mode can be stopped with launch.py --stop.')
+        print('\nCanceled. Background mode can be stopped with remote --stop.')
         raise SystemExit(130)
     except Exception as exc:
         print('Mac Remote Desktop: ' + str(exc), file=sys.stderr)
