@@ -21,7 +21,9 @@ def main():
         return 1
 
     launcher = project / "launch.py"
-    if not python.is_file():
+    if sys.platform == "darwin" and not (python.is_file() and os.access(python, os.X_OK)):
+        python = "python3"
+    elif not python.is_file():
         print(f"Remote Desktop's private Python is missing. {setup}", file=sys.stderr)
         return 1
     if not launcher.is_file():
@@ -39,7 +41,7 @@ def main():
                 except KeyboardInterrupt:
                     # The child received Ctrl+C from the same console.
                     continue
-        os.execv(command[0], command)
+        os.execvp(command[0], command)
     except OSError as exc:
         print(f"Could not start Remote Desktop: {exc}. {setup}", file=sys.stderr)
         return 1

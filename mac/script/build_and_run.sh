@@ -30,5 +30,5 @@ if [[ "${1:-}" == "--debug" ]]; then
     echo "Attach with: lldb -n MacRemoteHost"
 fi
 if [[ "${1:-}" == "--telemetry" ]]; then
-    echo "Passive status: .venv/bin/python launch.py --check"
+    echo "Passive status: python3 \"$PWD/launch.py\" --check"
 fi

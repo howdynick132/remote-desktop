@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -12,6 +13,41 @@ import launch
 from mac_remote import background, direct
 
 SERVEO_URL = 'https://test.serveousercontent.com'
+
+
+class LaunchPythonTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(launch, 'ROOT', self.root))
+        self.enterContext(patch.object(sys, 'argv', ['launch.py', '--status']))
+        self.enterContext(patch.dict(launch.os.environ, {}, clear=True))
+        self.exec_private = self.enterContext(patch.object(launch.os, 'execv'))
+        self.exec_fallback = self.enterContext(patch.object(launch.os, 'execve'))
+
+    def test_prefers_executable_private_python(self):
+        venv = self.root / '.venv'
+        python = venv / 'bin/python'
+        python.parent.mkdir(parents=True)
+        python.touch(mode=0o755)
+        launch.reexec_python()
+        self.exec_private.assert_called_once_with(str(python), [str(python), str(self.root / 'launch.py'), '--status'])
+        self.exec_fallback.assert_not_called()
+        with patch.object(sys, 'prefix', str(venv)):
+            launch.reexec_python()
+        self.exec_private.assert_called_once()
+
+    def test_missing_venv_uses_path_python3_once(self):
+        python = str(self.root / 'path/python3')
+        with patch.object(launch.shutil, 'which', return_value=python) as which:
+            launch.reexec_python()
+            which.assert_called_once_with('python3')
+            executable, argv, environment = self.exec_fallback.call_args.args
+            self.assertEqual(executable, python)
+            self.assertEqual(argv, [python, str(self.root / 'launch.py'), '--status'])
+            with patch.dict(launch.os.environ, environment):
+                launch.reexec_python()
+            self.exec_fallback.assert_called_once()
+        self.exec_private.assert_not_called()
 
 
 class LaunchMenuTests(unittest.TestCase):

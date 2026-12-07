@@ -11,17 +11,17 @@ Screen Recording and Accessibility were approved for the signed `Mac Remote Desk
 Actual Mac pixels, keyboard/mouse control, system audio, and Space switching still require live viewer verification.
 Synthetic codec/browser tests are explicitly not evidence of live desktop control or WAN latency.
 
-### Repository 0.5.18
+### Repository 0.5.21
 
-- `python3 launch.py` works at the checkout root again. The shim selects the Mac launcher and its private Python.
-- The `remote` helper runs from any directory after a one-time PATH install. TunnelRunner remains the first choice for `remote --start`.
+- The checkout-root launcher, `mac/launch.py`, and the `remote` helper prefer `mac/.venv/bin/python`. They fall back to `python3` when the private Python is unavailable. The fallback still needs the packages in `mac/requirements.txt`.
+- The [Pi CLI](#pi-cli) opens the Mac menu over SSH using the same interpreter paths.
 
 ## Side-by-side setup and cutover
 
 1. Keep the original bridge open as your fallback. In System Settings → Privacy & Security → Screen & System Audio Recording (or Screen Recording), add/enable `Mac Remote Desktop Next.app` from this project's `dist` folder.
 2. Under Accessibility, add/enable the same **Next** app. Enter any system password yourself in the macOS dialog; do not send it to Codex. If macOS hides or blocks the dialog in the old viewer, leave the original in place and finish approval locally.
 3. When prompted to quit the app for settings to take effect, quit only **Next**, never every process named `MacRemoteHost`. Next binds only its own loopback helper port (6191); its gateway uses 6180.
-4. In this new project, run `.venv/bin/python launch.py --check`. This starts only the candidate helper when needed, not a gateway or tunnel. Wait for `desktop`, `screenRecording`, `accessibility`, and `ready` all to be true.
+4. From the repository root, run `python3 launch.py --check`. This starts the candidate helper when needed. Wait for `desktop`, `screenRecording`, `accessibility`, and `ready` all to be true.
 5. Preserve the existing bridge password locally: use `install -m 600 ~/Projects/Remotedesktop-old-20261204/config/private.txt config/private.txt` from this directory, without displaying its contents. Do not copy the old helper token.
 6. After approval, start Next and check actual video/audio, input, cursor options, and both Space directions in its viewer before retiring the original. Close the old viewer during the test (only one viewer should own the display at a time), but leave its gateway running for rollback. Next opens a temporary public URL. Both launchers retain the 2:45 PM cutoff.
 
@@ -121,10 +121,25 @@ An existing session keeps its current mode when you run `--start`. Use `--restar
 
 Run `remote` and choose Mac, or use `remote mac`, to open the Mac Remote Desktop Next terminal menu over SSH. Use the arrow keys and Enter to start, stop, or restart the bridge. Close returns to the Mac shell and leaves the bridge in its current state.
 
+The canonical source is [`mac/script/pi_remote.py`](script/pi_remote.py). On the Pi, clone `https://github.com/howdynick132/remote-desktop.git` or fast-forward an existing checkout of `main` to 0.5.21 or later. From its repository root, run:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+if [ -f "$HOME/.local/bin/remote" ] && [ ! -e "$HOME/.local/bin/remote.before-0.5.21" ]; then
+    cp -p "$HOME/.local/bin/remote" "$HOME/.local/bin/remote.before-0.5.21"
+fi
+install -m 755 mac/script/pi_remote.py "$HOME/.local/bin/remote.new" &&
+    mv "$HOME/.local/bin/remote.new" "$HOME/.local/bin/remote"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+The Pi's `remote mac` selects `mac/.venv/bin/python` from the Mac checkout and falls back to `python3`. The existing split Mac checkout already has the `mac/launch.py` entry point. A PC update is unnecessary for this fix.
+
 ```sh
 remote pc                 # PC ready: immediate SSH; otherwise original WOL + 60-second SSH wait
 remote mac                # No WOL; at most 10 seconds waiting for SSH, then your Mac password prompt
 remote mac --wait-only    # Network reachability only; no SSH login or capture
+remote iphone             # Open Phone Bridge on the Mac
 remote pc --check
 ```
 
@@ -158,7 +173,10 @@ cd remote-desktop/mac
 
 ## Build and tests
 
+From the repository root, enter the Mac project before running setup and tests:
+
 ```sh
+cd mac
 /opt/homebrew/bin/brew install python@3.12
 /opt/homebrew/bin/python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt

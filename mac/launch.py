@@ -2,13 +2,31 @@
 """Signed-in Mac desktop bridge. Starts only by an explicit command, never at boot."""
 import os
 from pathlib import Path
+import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parent
-# SSH's system python is old. Re-exec the project environment before importing dependencies.
-VENV = ROOT / '.venv/bin/python'
-if VENV.exists() and sys.prefix != str(ROOT / '.venv'):
-    os.execv(str(VENV), [str(VENV), str(Path(__file__).resolve()), *sys.argv[1:]])
+
+
+def reexec_python():
+    """Select the checkout's Python before importing bridge dependencies."""
+    fallback_attempted = os.environ.pop('_REMOTEDESKTOP_PYTHON3_FALLBACK', None)
+    venv = ROOT / '.venv'
+    python = venv / 'bin/python'
+    if python.is_file() and os.access(python, os.X_OK):
+        if Path(sys.prefix).resolve() == venv.resolve():
+            return
+        os.execv(str(python), [str(python), str(ROOT / 'launch.py'), *sys.argv[1:]])
+    elif not fallback_attempted:
+        python = shutil.which('python3')
+        if python and Path(python).resolve() != Path(sys.executable).resolve():
+            # macOS's /usr/bin/python3 can delegate to a different executable.
+            env = {**os.environ, '_REMOTEDESKTOP_PYTHON3_FALLBACK': '1'}
+            os.execve(python, [python, str(ROOT / 'launch.py'), *sys.argv[1:]], env)
+
+
+if __name__ == '__main__':
+    reexec_python()
 
 import argparse
 import asyncio

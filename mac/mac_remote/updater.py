@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 
@@ -82,7 +83,8 @@ def update(root: Path, *, running=False) -> str:
     git(top, 'merge', '--ff-only', info['target'])
     notes = ['Updated the Mac version from GitHub.']
     if any(name.startswith(NEEDS_SETUP) for name in changes):
-        notes.append('Python packages changed: run .venv/bin/pip install -r requirements.txt')
+        project = shlex.quote(str(top / PACKAGE))
+        notes.append(f'Python packages changed: run (cd {project} && .venv/bin/python -m pip install -r requirements.txt)')
     if any(name.startswith(NEEDS_REBUILD) for name in changes):
         notes.append('Native code changed: run script/build_and_run.sh --build-only')
     notes.append('Start it again to use the new version.')

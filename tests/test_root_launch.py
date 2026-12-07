@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -46,15 +47,22 @@ class RootLaunchTests(unittest.TestCase):
             (path_dir / "remote").symlink_to(cls.project / "remote")
             cls.helper = ["remote"]
             cls.env = {**os.environ, "PATH": str(path_dir) + os.pathsep + os.environ["PATH"]}
+            cls.fallback_env = cls.outside / "fallback python"
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(cls.fallback_env)],
+                           check=True, timeout=30)
+            fallback = path_dir / "python3"
+            fallback.write_text(f'#!/bin/sh\nexec {shlex.quote(str(cls.fallback_env / "bin/python3"))} "$@"\n',
+                                encoding="utf-8")
+            fallback.chmod(0o755)
 
     def invoke(self, command, cwd, args=ARGS):
         return subprocess.run([*command, *args], cwd=cwd, env=getattr(self, "env", None),
                               text=True, capture_output=True, timeout=15)
 
-    def assert_forwarded(self, result):
+    def assert_forwarded(self, result, environment=None):
         self.assertEqual(result.returncode, 37, result.stderr)
         prefix, arguments = json.loads(result.stdout)
-        self.assertEqual(Path(prefix).resolve(), self.private_env)
+        self.assertEqual(Path(prefix).resolve(), environment or self.private_env)
         self.assertEqual(arguments, ARGS)
 
     def test_root_python_shim(self):
@@ -67,12 +75,15 @@ class RootLaunchTests(unittest.TestCase):
     def test_platform_helper_from_another_directory(self):
         self.assert_forwarded(self.invoke(self.helper, self.outside))
 
-    def test_missing_private_python_has_setup_instructions(self):
+    def test_missing_private_python(self):
         moved = self.private_env.with_name(".venv-disabled")
         self.private_env.rename(moved)
         self.addCleanup(moved.rename, self.private_env)
         for command in ([sys.executable, str(self.checkout / "launch.py")], self.helper):
             with self.subTest(command=command):
-                result = self.invoke(command, self.outside, ["--status"])
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("Run setup.cmd" if WINDOWS else "mac/README.md", result.stderr)
+                result = self.invoke(command, self.outside)
+                if WINDOWS:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Run setup.cmd", result.stderr)
+                else:
+                    self.assert_forwarded(result, self.fallback_env)
