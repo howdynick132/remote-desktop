@@ -4,12 +4,12 @@ import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
-from mac_remote.direct import run_direct
+from mac_remote.direct import TunnelRunnerError, current_url, run_direct
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE = {
     'name': 'k7f2q9xam4vz',
-    'url': 'https://k7f2q9xam4vz.personal.serverregister.link',
+    'url': 'https://k7f2q9xam4vz.personal.serverregister.link:8443',
     'created': True,
     'tls': 'ready',
 }
@@ -85,10 +85,26 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_tls_is_checked_before_publishing_url(self):
         self.command.side_effect = [
-            {**ROUTE, 'tls': 'pending'}, {'tunnels': [{'tls': 'ready'}]}, {'removed': [ROUTE['name']]},
+            {**ROUTE, 'tls': 'pending', 'url': ROUTE['url'].removesuffix(':8443')},
+            {'tunnels': [ROUTE]}, {'removed': [ROUTE['name']]},
         ]
         worker = asyncio.create_task(run_direct(self.root, self.runtime, 'abcdefgh'))
         self.addAsyncCleanup(self.stop, worker)
         await asyncio.wait_for(self.ready.wait(), 5)
         self.assertEqual(self.command.await_args, call('tunnelrunner', 'status', ROUTE['name']))
         self.runtime.ready.assert_called_once_with(ROUTE['url'])
+
+    async def test_refreshes_only_the_same_host_in_either_direction(self):
+        portless = ROUTE['url'].removesuffix(':8443')
+        other = {'url': 'https://other.personal.serverregister.link:8443'}
+        self.command.return_value = {'tunnels': [other, ROUTE]}
+        self.assertEqual(await current_url(portless), ROUTE['url'])
+        self.command.assert_awaited_once_with('tunnelrunner', 'list')
+        self.command.return_value = {'tunnels': [other, {**ROUTE, 'url': portless}]}
+        self.assertEqual(await current_url(ROUTE['url']), portless)
+
+    async def test_keeps_previous_url_when_the_route_cannot_be_read(self):
+        self.command.return_value = {'tunnels': []}
+        self.assertEqual(await current_url(ROUTE['url']), ROUTE['url'])
+        self.command.side_effect = TunnelRunnerError('busy')
+        self.assertEqual(await current_url(ROUTE['url']), ROUTE['url'])

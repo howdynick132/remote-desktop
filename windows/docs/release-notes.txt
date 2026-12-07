@@ -1,8 +1,7 @@
-Windows Remote Desktop 0.5.19
+Remote Desktop 0.5.20
 
-- Nick's Windows TunnelRunner sessions use HTTPS without a port number after
-  the launcher confirms that the shared TCP 443 listener reaches their sign-in
-  page. If that check fails, Start verifies and prints the TCP 8444 backup URL.
-- New Windows TunnelRunner links have a reserved routing prefix and a random
-  session suffix. The PC and Mac still present their own wildcard certificates.
-- The direct connection setup for friends still uses their own TCP 8444 forward.
+- Mac Remote Desktop displays TunnelRunner's configured public port when
+  starting a session or checking an existing direct session.
+- Nick's Mac uses public TCP 8443. The router forwards public TCP 443 to the PC,
+  where the launcher verifies the sign-in page and can fall back to TCP 8444.
+- The direct connection setup for friends uses their own TCP 8444 forward.

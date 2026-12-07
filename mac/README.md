@@ -86,11 +86,16 @@ If Serveo is unavailable, use the `--cloudflare` flag for a Cloudflare Quick Tun
 
 ## Direct mode setup
 
-The only direct-mode setup is [TunnelRunner's one-time setup](../TunnelRunner/README.md#one-time-setup-for-nick) on the Mac. Direct mode uses TunnelRunner's shared HTTPS listener and wildcard DNS. The bridge starts a loopback gateway, waits for TLS to be ready, and prints a random `https://<name>.personal.serverregister.link` URL. Stop removes that session's TunnelRunner route.
+Follow the one-time setup in `~/Projects/TunnelRunner/README.md`. The bridge
+starts a loopback gateway, waits for TunnelRunner's TLS check, and prints
+TunnelRunner's advertised URL. Stop removes that session's route.
 
-In [Nick's shared HTTPS setup](../docs/SHARED-HTTPS.md), the Pi forwards Mac
-connections to the existing Caddy listener on TCP 8443. The Mac command and
-public URL format stay the same.
+In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md), the router sends WAN TCP
+8443 directly to Mac Caddy. Nick's private TunnelRunner `config.json` sets
+`"external_port": 8443`, so `remote --start` and `remote --status` display
+`https://<name>.personal.serverregister.link:8443`. The setting defaults to
+443 on macOS. Start and status can look up the latest advertised URL for an
+existing direct session.
 
 If TunnelRunner is missing, its token or config is missing or invalid, DNS fails its direct-to-home check, or `tunnelrunner up` fails, the launcher prints the reason and automatically tries Serveo. The `--direct` flag is still accepted as an alias for the default.
 
