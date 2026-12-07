@@ -14,7 +14,7 @@ from pre_vnc.video_status import ISSUES
 
 
 @pytest.mark.parametrize("fault", ["authentication", "unavailable"])
-async def test_vnc_failure_survives_reconnect_and_is_visible_in_bridge_state(tmp_path, fault):
+async def test_vnc_failure_survives_reconnect_and_is_visible_in_bridge_state(tmp_path, monkeypatch, fault):
     (tmp_path / "web").mkdir()
     (tmp_path / "web/login.html").write_text("<form>login</form>{{ERROR}}", encoding="utf-8")
 
@@ -35,8 +35,10 @@ async def test_vnc_failure_survives_reconnect_and_is_visible_in_bridge_state(tmp
     backend = await asyncio.start_server(reject, "127.0.0.1", 0)
     port = backend.sockets[0].getsockname()[1]
     if fault == "unavailable":
-        backend.close()
-        await backend.wait_closed()
+        async def refuse_connection(_backend):
+            raise ConnectionRefusedError
+
+        monkeypatch.setattr("pre_vnc.gateway.RfbBackend.connect_and_authenticate", refuse_connection)
     settings = Settings(tmp_path, "fixture", "fixture8", vnc_port=port)
     try:
         async with TestClient(TestServer(create_app(settings))) as client:
