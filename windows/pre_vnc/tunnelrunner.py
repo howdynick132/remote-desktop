@@ -15,6 +15,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from pre_vnc.config import ConfigurationError
 
+PC_ROUTE_PREFIX = "r1-"
+
 
 class TunnelRunnerUnavailable(ConfigurationError):
     """The TunnelRunner route could not become ready."""
@@ -38,7 +40,7 @@ async def _command(script, *args):
         if process.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
-            await process.communicate()
+            await asyncio.wait_for(process.communicate(), timeout=5)
 
     try:
         result = json.loads(output)
@@ -49,10 +51,10 @@ async def _command(script, *args):
     return result
 
 
-def _public_url(route, name, port):
+def _public_url(route, name, port, field="url"):
     hostname = f"{name}.personal.serverregister.link"
     try:
-        url = route["url"]
+        url = route[field]
         parsed = urlsplit(url)
         external_port = parsed.port
         authority = hostname if external_port in (None, 443) else f"{hostname}:{external_port}"
@@ -65,7 +67,7 @@ def _public_url(route, name, port):
     raise TunnelRunnerUnavailable("TunnelRunner returned an invalid public URL")
 
 
-async def _verify(url, port):
+async def _verify(url, port, *, attempts=4):
     async with ClientSession(timeout=ClientTimeout(total=3)) as client:
         try:
             async with client.get(f"http://127.0.0.1:{port}/login", allow_redirects=False) as local:
@@ -74,7 +76,7 @@ async def _verify(url, port):
                     raise TunnelRunnerUnavailable("the local login page did not respond")
         except (ClientError, OSError, asyncio.TimeoutError):
             raise TunnelRunnerUnavailable("the local login page did not respond") from None
-        for attempt in range(4):
+        for attempt in range(attempts):
             try:
                 async with client.get(f"{url}/login", allow_redirects=False) as public:
                     # Bound the public response to the size of the local login page.
@@ -84,9 +86,25 @@ async def _verify(url, port):
                         return
             except (ClientError, OSError, EOFError, asyncio.TimeoutError):
                 pass
-            if attempt < 3:
+            if attempt + 1 < attempts:
                 await asyncio.sleep(1)
     raise TunnelRunnerUnavailable("could not verify the public login page")
+
+
+async def _verified_public_url(route, name, port):
+    url = _public_url(route, name, port)
+    if name.startswith(PC_ROUTE_PREFIX) and urlsplit(url).port is None and "fallback_url" in route:
+        fallback = _public_url(route, name, port, field="fallback_url")
+        if urlsplit(fallback).port is None:
+            raise TunnelRunnerUnavailable("TunnelRunner returned an invalid fallback URL")
+        try:
+            await _verify(url, port, attempts=1)
+        except TunnelRunnerUnavailable:
+            url = fallback
+        else:
+            return url
+    await _verify(url, port)
+    return url
 
 
 def find_tunnelrunner(project_root):
@@ -114,22 +132,24 @@ async def run_tunnelrunner(settings, port, ready):
     if script is None:
         raise TunnelRunnerUnavailable("TunnelRunner checkout was not found next to Remotedesktop")
 
-    name = f"remote-desktop-{secrets.token_hex(8)}"
+    name = f"{PC_ROUTE_PREFIX}{secrets.token_hex(8)}"
     startup = asyncio.create_task(_command(script, "up", str(port), "--name", name))
     announced = False
     try:
         # Let an in-flight route creation finish before removing its route.
         route = await asyncio.shield(startup)
-        url = _public_url(route, name, port)
-        await _verify(url, port)
+        if route.get("created") is False:
+            raise TunnelRunnerUnavailable("TunnelRunner returned a route owned by another session")
+        url = await _verified_public_url(route, name, port)
         ready(url)
         announced = True
         await asyncio.Future()
     finally:
-        await asyncio.gather(startup, return_exceptions=True)
-        try:
-            await _command(script, "down", name)
-        except TunnelRunnerUnavailable as exc:
-            if announced:
-                raise ConfigurationError(f"Could not remove TunnelRunner route {name}. {exc}") from None
-            logging.getLogger("tunnel").warning("TunnelRunner cleanup for %s: %s", name, exc)
+        (result,) = await asyncio.gather(startup, return_exceptions=True)
+        if not isinstance(result, dict) or result.get("created") is not False:
+            try:
+                await _command(script, "down", name)
+            except TunnelRunnerUnavailable as exc:
+                if announced:
+                    raise ConfigurationError(f"Could not remove the TunnelRunner route. {exc}") from None
+                logging.getLogger("tunnel").warning("TunnelRunner cleanup: %s", exc)

@@ -4,6 +4,11 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.19
+
+- Nick's TunnelRunner sessions use standard HTTPS on TCP 443 after the launcher verifies the session's login page. The existing TCP 8444 listener stays available as a fallback.
+- New session names use a reserved routing prefix and a cryptographically random suffix. The shared TCP proxy lets the PC and Mac keep their own TLS certificates.
+
 ### 0.5.18
 
 - Restored `python launch.py` and `launch.cmd` at the Git checkout root. Both use the private Windows Python environment and forward arguments and exit codes.
@@ -212,11 +217,12 @@ Start and Restart use TunnelRunner by default. `--direct` is an alias for that
 mode. If TunnelRunner cannot bring up and verify the public login page, the
 launcher stops with the reason. Use `remote --start --serveo` to select Serveo explicitly.
 
-For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to the
-Remote Desktop folder. Keep the port in its printed HTTPS URL. With the Windows
-defaults, the URL ends in `.personal.serverregister.link:8444`. Forward WAN TCP
-8444 to TCP 8444 on this PC and allow it through the Windows firewall. The launcher
-checks the public URL from this PC, so it must be reachable from this network.
+For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to
+the Remote Desktop folder. Nick's [shared HTTPS setup](../docs/SHARED-HTTPS.md)
+routes new `r1-` sessions over TCP 443. The launcher uses the `:8444` backup
+when the public 443 check fails. Use the printed URL as shown. Keep WAN TCP
+8444 forwarded to TCP 8444 on the PC and allow it through the Windows firewall.
+The launcher checks the public URL from the PC, which requires NAT loopback.
 Serveo needs Windows OpenSSH Client (`ssh` and `ssh-keyscan`). A first visit may
 show Serveo's Continue page before the bridge password prompt.
 

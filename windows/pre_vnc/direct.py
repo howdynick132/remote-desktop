@@ -1,4 +1,7 @@
-"""Direct friend tunnels: local wildcard TLS on port 8444 and a name-service DNS zone."""
+"""Friend tunnels use their own router and wildcard TLS listener on TCP 8444.
+
+Nick's shared 443 listener applies to the separate TunnelRunner provider.
+"""
 from __future__ import annotations
 
 import asyncio

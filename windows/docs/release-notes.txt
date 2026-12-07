@@ -1,8 +1,8 @@
-Windows Remote Desktop 0.5.18
+Windows Remote Desktop 0.5.19
 
-- Git checkouts support python launch.py and launch.cmd at the repository root
-  again. Both use windows\.venv and pass arguments and the exit code through.
-- The Windows instructions use remote --start from any directory, including
-  over SSH and ShellHub. TunnelRunner is the default. Use --serveo to opt in.
-- This repository update also adds a PATH-installable remote command on Mac
-  and restores python3 launch.py at the checkout root.
+- Nick's Windows TunnelRunner sessions use HTTPS without a port number after
+  the launcher confirms that the shared TCP 443 listener reaches their sign-in
+  page. If that check fails, Start verifies and prints the TCP 8444 backup URL.
+- New Windows TunnelRunner links have a reserved routing prefix and a random
+  session suffix. The PC and Mac still present their own wildcard certificates.
+- The direct connection setup for friends still uses their own TCP 8444 forward.
