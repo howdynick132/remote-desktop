@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from threading import Event, Timer
+import time
 import urllib.error
 import urllib.request
 
@@ -136,38 +136,49 @@ def run_setup(root, mode, *, timeout, output=None):
     powershell = system/'WindowsPowerShell/v1.0/powershell.exe'
     command = [str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
                '-ExecutionPolicy', 'Bypass', '-File', str(root/'setup.ps1'), mode]
-    with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE if output else None,
-                          stderr=subprocess.STDOUT if output else None,
-                          text=True, errors='replace') as setup:
-        expired = Event()
-
-        def terminate():
-            if setup.poll() is not None:
-                return
-            expired.set()
+    if output is None:
+        with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL) as setup:
             try:
-                subprocess.run([str(system/'taskkill.exe'), '/PID', str(setup.pid), '/T', '/F'],
-                               timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            finally:
-                if setup.poll() is None:
-                    setup.kill()
+                return setup.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _terminate_setup(setup, system)
+    else:
+        # A file lets the menu show progress without waiting indefinitely for
+        # EOF if a native child inherited PowerShell's output handle.
+        with tempfile.TemporaryDirectory(prefix='remote-setup-') as directory:
+            log = Path(directory)/'setup.log'
+            with log.open('wb') as stdout, log.open(errors='replace') as reader:
+                with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL,
+                                      stdout=stdout, stderr=subprocess.STDOUT) as setup:
+                    deadline = time.monotonic() + timeout
+                    try:
+                        while setup.poll() is None:
+                            for line in reader.readlines(65536):
+                                output(line)
+                            if time.monotonic() >= deadline:
+                                raise subprocess.TimeoutExpired(command, timeout)
+                            time.sleep(0.1)
+                        for line in reader:
+                            output(line)
+                        return setup.returncode
+                    except BaseException as exc:
+                        _terminate_setup(setup, system)
+                        if not isinstance(exc, subprocess.TimeoutExpired):
+                            raise
+    raise RuntimeError('Installation check or repair timed out. Retry when Windows is ready.')
 
-        deadline = Timer(timeout, terminate)
-        deadline.start()
-        try:
-            if output:
-                for line in setup.stdout:
-                    output(line)
-            code = setup.wait(timeout=timeout + 10)
-        finally:
-            deadline.cancel()
-            deadline.join()
-        if expired.is_set():
-            raise RuntimeError('Installation check or repair timed out. Retry when Windows is ready.')
-        return code
+
+def _terminate_setup(setup, system):
+    if setup.poll() is not None:
+        return
+    try:
+        subprocess.run([str(system/'taskkill.exe'), '/PID', str(setup.pid), '/T', '/F'],
+                       timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        if setup.poll() is None:
+            setup.kill()
 
 
 def repair_installation(root, *, active=False):

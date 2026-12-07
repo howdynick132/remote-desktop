@@ -18,14 +18,13 @@ if ($existing) {
     if ($existing.Principal.UserId -notin @($account, $identity.User.Value, ($account -split '\\')[-1])) {
         throw 'The existing console task belongs to a different Windows account. It was not changed.'
     }
-    if ($existing.State -eq 'Disabled') { return }
     if ($relocating -or !$owned[0].Execute -or $owned[0].Execute.Trim('"') -ne $python -or $owned[0].Arguments -ne '-m pre_vnc.console_agent') {
         $updatedAction = New-ScheduledTaskAction -Execute $python -Argument '-m pre_vnc.console_agent' -WorkingDirectory $projectRoot
         if ($existing.State -in @('Running','Queued')) { Stop-ScheduledTask -InputObject $existing }
         Set-ScheduledTask -TaskName $existing.TaskName -TaskPath $existing.TaskPath -Action $updatedAction | Out-Null
         $existing = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
     }
-    if (!$LeaveStopped -and $existing.State -notin @('Running','Queued')) { Start-ScheduledTask -InputObject $existing }
+    if (!$LeaveStopped -and $existing.State -notin @('Disabled','Running','Queued')) { Start-ScheduledTask -InputObject $existing }
     Write-Output 'Existing console agent verified; its account and settings were preserved.'
     return
 }

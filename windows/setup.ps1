@@ -818,6 +818,10 @@ function Repair-InstallHealth([string]$Python, $Health) {
         Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_novnc.ps1')
     }
     if ($Health.FastDesktop -and $Health.Issue) {
+        if ($Health.Issue -eq 'stream_secrets' -and $Health.Task -in @('Running','Queued')) {
+            Stop-UserUpdateAgentIfNeeded
+            $Health.TaskRepair = $true
+        }
         $transaction = Move-OldComponents @('vendor\sunshine','vendor\moonlight-web','vendor\display-helper')
         try {
             Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1') @() @{ProvisionOnly=$true;PreserveLocalState=$true}

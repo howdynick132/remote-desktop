@@ -203,16 +203,15 @@ def test_stdlib_parent_streams_setup_output_before_verification(tmp_path, monkey
     class Setup:
         def __enter__(self): return self
         def __exit__(self, *_): pass
-        stdout = iter(['Checking pins\n', 'Checking packages\n'])
-        def wait(self, timeout):
-            assert timeout <= 460
-            assert events[-1] == 'Checking packages\n'
+        returncode = 0
+        def poll(self):
             record_dependency_install(tmp_path)
-            return 0
+            return self.returncode
     def spawn(command, **options):
         assert '-NonInteractive' in command
         assert options['stdin'] == subprocess.DEVNULL
-        assert options['stdout'] == subprocess.PIPE
+        options['stdout'].write(b'Checking pins\nChecking packages\n')
+        options['stdout'].flush()
         assert options['stderr'] == subprocess.STDOUT
         assert 'creationflags' not in options
         return Setup()
