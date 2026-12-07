@@ -1,6 +1,7 @@
 # Requires Windows PowerShell 5.1, supplied with Windows 11.
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [switch]$RepairStreaming, [int]$WaitForPid = 0,[string]$InstallRoot='', [string]$InvokingUserSid='')
+param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [switch]$RepairStreaming,
+      [switch]$HealthOnly, [switch]$CheckHealth, [int]$WaitForPid = 0,[string]$InstallRoot='', [string]$InvokingUserSid='')
 
 $ErrorActionPreference = 'Stop'
 # setup.cmd can inherit PowerShell 7's module path over SSH. Load the inbox
@@ -778,23 +779,71 @@ function Test-UserPythonPins([string]$Python) {
 function Stop-UserUpdateAgentIfNeeded {
     # Only the previously installed same-user worker can be stopped. Never
     # register/reconfigure a task, change its permissions, or elevate.
-    $task = Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue
+    $taskName = Get-ConsoleTaskName
+    $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
     if (!$task -or $task.State -notin @('Running','Queued')) { return }
-    $actions = @($task.Actions)
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $expected = Join-Path $SetupRoot '.venv\Scripts\pythonw.exe'
-    if ($actions.Count -ne 1 -or !$actions[0].Execute -or $actions[0].Execute.Trim('"') -ne $expected -or
-        $actions[0].Arguments -ne '-m pre_vnc.console_agent' -or
-        $task.Principal.UserId -notin @($identity.Name, $identity.User.Value, ($identity.Name -split '\\')[-1])) {
-        return  # A different installation does not use this private venv.
-    }
+    if (!(Test-ConsoleTaskOwner $task $SetupRoot)) { return }
     Stop-ScheduledTask -InputObject $task
     $deadline = (Get-Date).AddSeconds(12)
-    while ((Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\').State -in @('Running','Queued')) {
+    while ((Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -in @('Running','Queued')) {
         if ((Get-Date) -ge $deadline) { throw 'The idle console worker did not exit. Retry after it closes.' }
         Start-Sleep -Milliseconds 150
     }
-    # The existing launcher starts the existing task on the next Start.
+}
+
+function Get-InstallHealth([string]$Python, [switch]$RefreshStreaming) {
+    $code = 'import os, sys; import aiohttp; from Crypto.Cipher import DES; ' +
+        'sys.path.insert(0, os.getcwd()); from pathlib import Path; from pre_vnc import video_status as v; ' +
+        'root = Path.cwd(); print(v.installation_issue(root) or ''healthy'')'
+    if ($RefreshStreaming) {
+        $code = $code.Replace('print(v.installation_issue(root) or ''healthy'')',
+            'from pre_vnc import updater as u; issue = v.installation_issue(root); ' +
+            'older = u.install_state(root).get(''streaming_digest'') != u.streaming_dependency_digest(root); ' +
+            'print(issue or (''stream_runtime'' if older else ''healthy''))')
+    }
+    $probe = Invoke-SetupPythonProbe $Python $code
+    if (!$probe) { return @{Python = $false; NeedsRepair = $true} }
+    $issue = if ($probe -ne 'healthy') { $probe }
+    $novnc = Test-NoVncFiles (Join-Path $SetupRoot 'vendor\noVNC')
+    $fastDesktop = $issue -notin @('stream_off','stream_config')
+    $task = if ($fastDesktop) { Get-ConsoleTaskState $SetupRoot }
+    $taskRepair = $task -in @('Missing','Needs repair','Ready')
+    return @{Python = $true; NoVnc = $novnc; FastDesktop = $fastDesktop; Issue = $issue; Task = $task;
+        TaskRepair = $taskRepair; NeedsRepair = (!$novnc -or ($fastDesktop -and $issue) -or $taskRepair)}
+}
+
+function Repair-InstallHealth([string]$Python, $Health) {
+    if (!$Health.Python) { throw 'The private Python environment could not load the application dependencies.' }
+    if (!$Health.NoVnc) {
+        Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_novnc.ps1')
+    }
+    if ($Health.FastDesktop -and $Health.Issue) {
+        $transaction = Move-OldComponents @('vendor\sunshine','vendor\moonlight-web','vendor\display-helper')
+        try {
+            Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1') @() @{ProvisionOnly=$true;PreserveLocalState=$true}
+            $probe = Invoke-SetupPythonProbe $Python ('import sys, os; sys.path.insert(0, os.getcwd()); ' +
+                'from pathlib import Path; from pre_vnc.video_status import installation_issue; ' +
+                'assert installation_issue(Path.cwd()) is None; print(''ready'')')
+            if ($probe -ne 'ready') { throw 'Fast desktop files are still incomplete after provisioning.' }
+        }
+        catch { Restore-CleanComponents $transaction; throw }
+        if (Test-Path -LiteralPath $transaction.Backup) {
+            Remove-Item -LiteralPath (Split-Path -Parent $transaction.Backup) -Recurse -Force
+        }
+    }
+    if ($Health.TaskRepair) {
+        try {
+            Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_console_agent.ps1') @() @{PreserveLocalState=$true}
+            $Health.Task = Get-ConsoleTaskState $SetupRoot
+        }
+        catch { $Health.Task = 'Unavailable' }
+    }
+    if ($Health.FastDesktop -and $Health.Task -notin @('Running','Queued')) {
+        Write-Warning ('Console agent task: ' + $Health.Task + '. Check remote --diagnose in the Windows account that uses Remote Desktop.')
+    }
+    if ($Health.Issue -eq 'stream_config') {
+        Write-Warning 'Fast desktop settings are invalid. VNC recovery remains available.'
+    }
 }
 
 function Invoke-RemoteDesktopUserUpdate {
@@ -806,16 +855,12 @@ function Invoke-RemoteDesktopUserUpdate {
         Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -Force
     }
     Assert-SetupPlatform
-    Assert-PackageIntegrity
     $runtime = Join-Path $SetupRoot 'logs\runtime'
     foreach ($name in @('config', 'config\private.txt', 'config\update-state.json','config\streaming.json','config\turn.private.json',
                          'logs\runtime', 'logs\runtime\dependency-update.lock', '.venv', '.venv\Scripts\python.exe',
                          'vendor\installers','vendor\downloads','vendor\noVNC','vendor\tools\cloudflared.exe',
                          'vendor\sunshine','vendor\moonlight-web','vendor\display-helper')) {
         Assert-PlainSetupPath (Join-Path $SetupRoot $name)
-    }
-    if (!(Test-Path -LiteralPath (Join-Path $SetupRoot 'config\private.txt') -PathType Leaf) -and !(Test-VncPasswordSet)) {
-        throw 'Initial setup has not been run. Routine updates cannot install Windows services or drivers.'
     }
     [IO.Directory]::CreateDirectory($runtime) | Out-Null
     try {
@@ -827,8 +872,16 @@ function Invoke-RemoteDesktopUserUpdate {
         $venvDirectory = Join-Path $SetupRoot '.venv'
         $python = Join-Path $venvDirectory 'Scripts\python.exe'
         $healthyVenv = Test-SetupVenv $venvDirectory
+        if ($HealthOnly -and $healthyVenv) {
+            $health = Get-InstallHealth $python
+            if ($health.Python) {
+                Repair-InstallHealth $python $health
+                return
+            }
+        }
+        Assert-PackageIntegrity
         $prefix = $SetupRoot.TrimEnd('\') + '\'
-        $ownedProcess = @(Get-CimInstance Win32_Process | Where-Object {
+        $ownedProcess = @(Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
             $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
             ($_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe') -or
              $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)')
@@ -849,7 +902,6 @@ function Invoke-RemoteDesktopUserUpdate {
             Invoke-SetupCommand $python @('-m','pip','install','--no-input','--disable-pip-version-check','-r',(Join-Path $SetupRoot 'requirements.txt'))
         }
         Invoke-SetupCommand $python @('-m','pip','check','--disable-pip-version-check')
-        Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_novnc.ps1')
         $pins = (Get-Content -LiteralPath (Join-Path $SetupRoot 'config\setup.lock.json') -Raw | ConvertFrom-Json)
         $tunnel = Join-Path $SetupRoot 'vendor\tools\cloudflared.exe'
         if (!(Test-Path -LiteralPath $tunnel -PathType Leaf) -or
@@ -860,48 +912,8 @@ function Invoke-RemoteDesktopUserUpdate {
         }
         Invoke-SetupCommand $tunnel @('--version')
         Install-CaddyTool $pins.caddy (Join-Path $SetupRoot 'vendor\tools')
-        # No double quotes inside the -c text: Windows PowerShell 5.1 drops them when it
-        # starts a native program, which turned this step into a syntax error.
-        if ($env:RD_NO_START -ne '1') {
-            Invoke-SetupCommand $python @('-c', 'from pre_vnc.direct import ensure_firewall, listen_port; error = ensure_firewall(listen_port()); print(error or ''Windows Firewall is ready.'')')
-        }
-        $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
-        $hasStreaming = Test-Path -LiteralPath $streamingPath -PathType Leaf
-        $repairVideo = $RepairStreaming -and $env:RD_NO_START -ne '1'
-        $streamingEnabled = if ($hasStreaming) {
-            try {
-                $enabled = (Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled
-                if ($enabled -isnot [bool]) { throw 'Invalid streaming setting' }
-                $enabled
-            }
-            catch {
-                Write-Warning 'Fast desktop settings are invalid. The VNC recovery path remains available.'
-                $false
-            }
-        } else { $repairVideo }
-        if ($streamingEnabled) {
-            & $python -c 'import sys; from pathlib import Path; from pre_vnc import updater; digest=getattr(updater, ''streaming_dependency_digest'', lambda root: False); p=Path.cwd(); sys.exit(0 if updater.install_state(p).get(''streaming_digest'') == digest(p) else 1)'
-            $current = $LASTEXITCODE -eq 0
-            $required = @('vendor\sunshine\Sunshine\sunshine.exe','vendor\moonlight-web\package\web-server.exe',
-                          'vendor\moonlight-web\package\streamer.exe','vendor\display-helper\DisplayGuardV4.exe',
-                          'vendor\display-helper\DisplayBridge.exe','logs\runtime\engine-secrets.json',
-                          'logs\runtime\moonlight-config.json','logs\runtime\moonlight-data.json',
-                          'logs\runtime\sunshine.conf','logs\runtime\sunshine-apps.json')
-            if (!$current -or ($required | Where-Object { !(Test-Path -LiteralPath (Join-Path $SetupRoot $_) -PathType Leaf) })) {
-                $savedStreaming = if ($hasStreaming) { [IO.File]::ReadAllBytes($streamingPath) }
-                $transaction = Move-OldComponents @('vendor\sunshine','vendor\moonlight-web','vendor\display-helper')
-                try {
-                    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_streaming.ps1') @() @{ProvisionOnly=$true;PreserveLocalState=$true}
-                }
-                catch { Restore-CleanComponents $transaction; throw }
-                finally { if ($hasStreaming) { [IO.File]::WriteAllBytes($streamingPath,[byte[]]$savedStreaming) } }
-            }
-            if ($repairVideo) {
-                try { & (Join-Path $SetupRoot 'scripts\install_console_agent.ps1') -PreserveLocalState }
-                catch { Write-Warning 'Could not start or repair the console agent task. Run remote --diagnose from the Windows account that uses Remote Desktop.' }
-            }
-        }
-        Invoke-SetupCommand $python @('-c','import aiohttp; from Crypto.Cipher import DES')
+        $health = Get-InstallHealth $python -RefreshStreaming
+        Repair-InstallHealth $python $health
         Invoke-SetupCommand $python @('-m','pre_vnc.updater','--record-install')
     }
     finally {
@@ -958,9 +970,20 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         # Also accept the legacy handoff from v0.5.5 and earlier. Those callers
         # used a separate console, but this branch never invokes RunAs or UAC.
-        if ($UpdateOnly -and !$CheckOnly) {
+        if ($CheckHealth) {
+            Push-Location -LiteralPath $SetupRoot
+            try {
+                $venv = Join-Path $SetupRoot '.venv'
+                if (!(Test-SetupVenv $venv) -or (Get-InstallHealth (Join-Path $venv 'Scripts\python.exe')).NeedsRepair) {
+                    exit 3
+                }
+                exit 0
+            }
+            finally { Pop-Location }
+        }
+        if (($UpdateOnly -or $HealthOnly) -and !$CheckOnly) {
             Invoke-RemoteDesktopUserUpdate
-            Write-Host 'Update complete. Preferences were kept.'
+            if ($UpdateOnly) { Write-Host 'Update complete. Preferences were kept.' }
             exit 0
         }
         if (!$CheckOnly -and !(Test-Administrator)) {

@@ -117,7 +117,7 @@ def release(tmp_path, signing_key):
     return root, files, get, envelope, payload, key
 
 
-def test_accountless_release_update_preserves_preferences_and_pairing(release):
+def test_accountless_release_update_preserves_preferences_and_pairing(release, monkeypatch):
     root, files, get, *_ = release
     preserved = {
         n: (root / n).read_bytes()
@@ -128,7 +128,9 @@ def test_accountless_release_update_preserves_preferences_and_pairing(release):
             "logs/runtime/pairing.bin",
         )
     }
-    applied, stages = [], []
+    applied, stages, checked = [], [], []
+    monkeypatch.setattr('pre_vnc.updater.repair_installation',
+                        lambda where, *, active=False: checked.append((where, active)))
     assert "same URL" in releases.update_package(
         root, active=True, apply_live=lambda: applied.append(True), get=get,
         progress=lambda step, label, **details: stages.append((step, details.get("transfer"))),
@@ -140,6 +142,7 @@ def test_accountless_release_update_preserves_preferences_and_pairing(release):
     assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
     assert all((root / n).read_bytes() == data for n, data in preserved.items())
     assert "Already" in releases.update_package(root, get=get)
+    assert checked == [(root, True), (root, False)]
 
 
 def test_release_download_reports_chunks_and_keeps_size_limit(monkeypatch):
@@ -207,7 +210,7 @@ def test_archive_rejects_private_state_and_tamper(release):
         releases.inspect_archive(bytes(data))
 
 
-def test_installed_dependencies_refresh_automatically_after_change(release):
+def test_installed_dependencies_refresh_automatically_after_change(release, monkeypatch):
     root, _, get, *_ = release
     (root / "setup.ps1").write_bytes(b"old installer")
     before = (root / "web/assets/app.js").read_bytes()
@@ -215,16 +218,19 @@ def test_installed_dependencies_refresh_automatically_after_change(release):
         releases.update_package(root, active=True, get=get)
     assert (root / "web/assets/app.js").read_bytes() == before
     called = []
+    monkeypatch.setattr('pre_vnc.updater.repair_installation',
+                        lambda where: called.append(('health', where)))
 
     def install(where):
         assert install_state(where)["pending"]
-        called.append(True)
+        called.append(('dependencies', where))
         record_dependency_install(where)
 
     assert "Dependencies verified" in releases.update_package(
         root, get=get, install_components=install
     )
-    assert called == [True] and not install_state(root)["pending"]
+    assert called == [('dependencies', root), ('health', root)]
+    assert not install_state(root)["pending"]
 
 
 def test_failed_dependency_install_stays_pending_and_retries(release):

@@ -151,7 +151,7 @@ from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
 from pre_vnc.direct import DirectUnavailable, ensure_firewall, listen_port, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
-    DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
+    DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, repair_installation, require_dependencies_ready,
 )
 
 URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
@@ -865,6 +865,7 @@ def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
         return
     require_key(root)
     require_dependencies_ready(root)
+    repair_installation(root)
     print('Starting bridge in background. Getting URL...', flush=True)
     previous = read_state(root).get('instance')
     command = [str(VENV_PYTHON), str(root / 'launch.py'), '--worker']
@@ -990,6 +991,8 @@ def main() -> None:
         elif args.worker or args.foreground:
             if args.foreground:
                 require_key(root)
+                require_dependencies_ready(root)
+                repair_installation(root)
             asyncio.run(worker_main(root, args.skip_ultravnc_preflight, args.tunnel))
         elif args.stop:
             stop_background(root)

@@ -502,6 +502,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         dependency_digest,
         install_dependencies,
         install_state,
+        repair_installation,
         save_install_state,
     )
 
@@ -511,6 +512,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
     state = install_state(root)
     pending = state.get("pending") or state.get("digest") != dependency_digest(root)
     if not info["behind"] and not pending:
+        repair_installation(root, active=active)
         return "Already up to date."
     plain = info.get("download_plain")
     size = (info["manifest"].get("plain_bytes") if plain else None) or info["manifest"]["encrypted_bytes"]
@@ -580,6 +582,8 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         raise RestartRequired(
             "Stop the bridge before this launcher/update-system change. Nothing was replaced."
         )
+    if active:
+        repair_installation(root, active=True)
     if progress:
         progress(2, 'Installing verified program files')
     backup = apply_files(
@@ -606,7 +610,10 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
             "digest"
         ) != dependency_digest(root):
             raise RuntimeError("Dependency verification incomplete; retry Update.")
+        repair_installation(root)
         return f"Release updated to {info['version']}. Dependencies verified automatically; preferences kept."
+    if not active:
+        repair_installation(root)
     if active and apply_live:
         if progress:
             progress(3, 'Applying update to the running bridge')

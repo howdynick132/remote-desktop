@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -176,9 +177,8 @@ def prepare(*, preserve_local_state=False) -> None:
     sunshine_config.write_text(
         "\n".join(f"{key} = {value}" for key, value in values.items()) + "\n", encoding="utf-8"
     )
-    atomic_json(
-        streaming_path,
-        {
+    if not (preserve_local_state and streaming_path.is_file()):
+        atomic_json(streaming_path, {
             "enabled": True,
             "keep_fast_desktop_ready": True,
             "width": 1920,
@@ -186,13 +186,12 @@ def prepare(*, preserve_local_state=False) -> None:
             "fps": 60,
             "bitrate_kbps": 20000,
             "preserve_refresh_rate": True,
-            "agent_port": 6082,
+            "agent_port": int(os.environ.get("PREVNC_AGENT_PORT", "6082")),
             "backend": "http://127.0.0.1:6083",
             "identity": "bridge",
             # Fill new defaults without resetting any older/custom preference.
             **existing,
-        },
-    )
+        })
     print("Prepared local streaming config. No display or service changes.")
 
 

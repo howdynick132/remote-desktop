@@ -59,6 +59,22 @@ def test_update_preserves_private_state_and_checks_github(repository):
     assert 'Already' in update(client)
 
 
+def test_git_update_runs_health_after_dependencies_and_when_already_current(repository, monkeypatch):
+    publisher, client = repository
+    publish(publisher)
+    repaired = []
+
+    def health(root, *, active=False):
+        assert (root/'app.py').read_text() == 'version = 2\n'
+        assert not install_state(root)['pending']
+        repaired.append(root)
+
+    monkeypatch.setattr('pre_vnc.updater.repair_installation', health)
+    update(client, install_components=record_dependency_install)
+    update(client)
+    assert repaired == [client, client]
+
+
 def test_dirty_checkout_resets_tracked_files(repository):
     publisher, client = repository
     publish(publisher)
@@ -160,16 +176,22 @@ def test_stdlib_parent_runs_noninteractive_setup_in_same_terminal(tmp_path, monk
     from pre_vnc.updater import finish_pending_dependency_install
     save_install_state(tmp_path, {'pending':True})
     calls = []
-    def setup(command, **options):
+    class Setup:
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def wait(self, timeout):
+            assert 450 <= timeout <= 460
+            record_dependency_install(tmp_path)
+            return 0
+    def spawn(command, **options):
         assert '-NonInteractive' in command
         assert command[-3:] == ['-File', str(tmp_path/'setup.ps1'), '-UpdateOnly']
         assert '-Verb' not in command and '-WaitForPid' not in command
         assert 'creationflags' not in options
-        assert options == {'cwd': tmp_path, 'stdin': subprocess.DEVNULL, 'check': False}
+        assert options['cwd'] == tmp_path and options['stdin'] == subprocess.DEVNULL
         calls.append(command)
-        record_dependency_install(tmp_path)
-        return subprocess.CompletedProcess(command, 0)
-    monkeypatch.setattr('pre_vnc.updater.subprocess.run', setup)
+        return Setup()
+    monkeypatch.setattr('pre_vnc.updater.subprocess.Popen', spawn)
     finish_pending_dependency_install(tmp_path)
     assert len(calls) == 1 and not install_state(tmp_path)['pending']
 
@@ -182,7 +204,8 @@ def test_stdlib_parent_streams_setup_output_before_verification(tmp_path, monkey
         def __enter__(self): return self
         def __exit__(self, *_): pass
         stdout = iter(['Checking pins\n', 'Checking packages\n'])
-        def wait(self):
+        def wait(self, timeout):
+            assert timeout <= 460
             assert events[-1] == 'Checking packages\n'
             record_dependency_install(tmp_path)
             return 0

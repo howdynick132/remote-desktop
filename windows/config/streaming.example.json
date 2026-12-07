@@ -1,6 +1,6 @@
 {
   "_note": "Copy to streaming.json; false retains PreVNC-only access. Video is 1080p60. host_width/host_height optionally select the desktop size; game_width/game_height optionally select a separate foreground fullscreen size, GPU-scaled to the stream. Physical refresh and DPI are unchanged.",
-  "enabled": false,
+  "enabled": true,
   "keep_fast_desktop_ready": true,
   "width": 1920,
   "height": 1080,

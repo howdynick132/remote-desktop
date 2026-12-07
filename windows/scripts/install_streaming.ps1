@@ -3,9 +3,9 @@ param([switch]$Offline, [switch]$ProvisionOnly, [switch]$PreserveLocalState, [sw
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path $PSScriptRoot -Parent
 $python=Join-Path $projectRoot '.venv\Scripts\python.exe'
-$activeEngines=Get-CimInstance Win32_Process | Where-Object {
+$activeEngines=Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
     $_.Name -in @('sunshine.exe','web-server.exe','streamer.exe') -and
-    $_.ExecutablePath -and $_.ExecutablePath.StartsWith($projectRoot,[StringComparison]::OrdinalIgnoreCase)
+    $_.ExecutablePath -and $_.ExecutablePath.StartsWith(($projectRoot.TrimEnd('\') + '\'),[StringComparison]::OrdinalIgnoreCase)
 }
 if($activeEngines) {throw 'Stop remote gaming before rebuilding its running engine files.'}
 if(!$ProvisionOnly) {

@@ -1,10 +1,9 @@
-Windows Remote Desktop 0.5.16
+Windows Remote Desktop 0.5.17
 
-- The browser waits for a visible VNC desktop before reporting Connected.
-  Video startup, capture, encoder, pairing and UltraVNC errors are visible.
-  A failed fast desktop attempt returns to VNC recovery while it retries.
-- Run remote --diagnose for a shareable GPU, component, console task, service
-  and video-error report. Remote status also shows recent video errors.
-- The Git repair command restores missing fast desktop files and attempts
-  to repair the current user's console task while preserving explicit VNC-only
-  settings and existing credentials.
+- Update checks and repairs the installation after Git and signed ZIP updates,
+  including the dependency setup step reached from the menu or remote --upgrade.
+- Start verifies the private Python environment and repairs missing noVNC,
+  Sunshine, Moonlight Web, display helper and console agent components.
+- A fresh install enables the 1080p60 fast desktop profile, so the viewer can
+  show fast desktop preparation. Repair keeps explicit VNC-only settings,
+  existing access keys, VNC passwords and pairing.

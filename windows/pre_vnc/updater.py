@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from threading import Event, Timer
 import urllib.error
 import urllib.request
 
@@ -130,25 +131,63 @@ def install_dependencies(root):
     raise DependencyUpdateStarted()
 
 
+def run_setup(root, mode, *, timeout, output=None):
+    system = Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32'
+    powershell = system/'WindowsPowerShell/v1.0/powershell.exe'
+    command = [str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
+               '-ExecutionPolicy', 'Bypass', '-File', str(root/'setup.ps1'), mode]
+    with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE if output else None,
+                          stderr=subprocess.STDOUT if output else None,
+                          text=True, errors='replace') as setup:
+        expired = Event()
+
+        def terminate():
+            if setup.poll() is not None:
+                return
+            expired.set()
+            try:
+                subprocess.run([str(system/'taskkill.exe'), '/PID', str(setup.pid), '/T', '/F'],
+                               timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                if setup.poll() is None:
+                    setup.kill()
+
+        deadline = Timer(timeout, terminate)
+        deadline.start()
+        try:
+            if output:
+                for line in setup.stdout:
+                    output(line)
+            code = setup.wait(timeout=timeout + 10)
+        finally:
+            deadline.cancel()
+            deadline.join()
+        if expired.is_set():
+            raise RuntimeError('Installation check or repair timed out. Retry when Windows is ready.')
+        return code
+
+
+def repair_installation(root, *, active=False):
+    if os.name != 'nt' or not (root/'setup.ps1').is_file():
+        return
+    code = run_setup(root, '-CheckHealth' if active else '-HealthOnly',
+                     timeout=30 if active else 450)
+    if active and code == 3:
+        raise RestartRequired('Stop the bridge before repairing missing components.')
+    if code:
+        raise RuntimeError('Installation health check failed. See the setup error and retry.')
+
+
 def finish_pending_dependency_install(root, *, progress=None, output=None):
-    powershell = Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
     if not install_state(root).get('pending'):
         raise RuntimeError('Dependency handoff did not have a pending update.')
-    # Stay in the foreground, including on SSH. Do not create a Windows UI
-    # session, request elevation, or report success before setup ends.
-    command = [str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
-               '-ExecutionPolicy', 'Bypass', '-File', str(root/'setup.ps1'), '-UpdateOnly']
     if progress:
         progress(3, 'Installing dependencies (no administrator prompt)')
-    if output is None:
-        code = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, check=False).returncode
-    else:
-        with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, errors='replace') as setup:
-            for line in setup.stdout:
-                output(line)
-            code = setup.wait()
+    # UpdateOnly verifies and repairs install health before recording success.
+    code = run_setup(root, '-UpdateOnly', timeout=450, output=output)
     if code:
         raise RuntimeError('Dependency update failed. See the error above and retry Update.')
     if progress:
@@ -298,6 +337,7 @@ def _update_git(root, top, *, active=False, install_components=None, progress=No
     dirty = bool(git(top, 'status', '--porcelain', '--untracked-files=no'))
     reset = info['behind'] or info['ahead'] or dirty
     if not reset and not pending:
+        repair_installation(root, active=active)
         return 'Already up to date with GitHub.'
     if active:
         raise RestartRequired('Stop the bridge before installing the Git update.')
@@ -317,6 +357,7 @@ def _update_git(root, top, *, active=False, install_components=None, progress=No
         raise RuntimeError('Dependency installation did not finish. Choose Update again to retry; local settings were kept.') from exc
     if install_state(root).get('pending') or install_state(root).get('digest') != dependency_digest(root):
         raise RuntimeError('Dependency verification is incomplete. Choose Update again to retry.')
+    repair_installation(root)
     return 'Updated from GitHub. Dependencies were installed and verified automatically.'
 
 
