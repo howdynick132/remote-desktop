@@ -418,6 +418,21 @@ def replace_file(source, target):
             time.sleep(0.5)
 
 
+def replace_program_file(source, target):
+    # NTFS keeps a moved file's ACL. Create the replacement beside the target
+    # so it inherits the installation directory's permissions, not staging's.
+    replacement = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".incoming", delete=False) as stream:
+            replacement = Path(stream.name)
+            with source.open("rb") as contents:
+                shutil.copyfileobj(contents, stream)
+        replace_file(replacement, target)
+    finally:
+        if replacement is not None:
+            replacement.unlink(missing_ok=True)
+
+
 def apply_files(root, files, before_write=None, *, initial_access=False, clean_program=False, retire=True):
     """File transaction with a retained, local rollback copy; no config merging."""
     runtime = runtime_directory(root)
@@ -466,7 +481,10 @@ def apply_files(root, files, before_write=None, *, initial_access=False, clean_p
             target.parent.mkdir(parents=True, exist_ok=True)
             changed.append(name)
             if name in files:
-                replace_file(staged / name, target)
+                if name == ACCESS:
+                    replace_file(staged / name, target)
+                else:
+                    replace_program_file(staged / name, target)
             elif target.is_file():
                 target.unlink()
         write_journal(journal, {**state, "phase": "complete"})
