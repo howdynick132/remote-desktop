@@ -788,7 +788,9 @@ function Invoke-RemoteDesktopUserUpdate {
         Install-CaddyTool $pins.caddy (Join-Path $SetupRoot 'vendor\tools')
         # No double quotes inside the -c text: Windows PowerShell 5.1 drops them when it
         # starts a native program, which turned this step into a syntax error.
-        Invoke-SetupCommand $python @('-c', 'from pre_vnc.direct import ensure_firewall, listen_port; error = ensure_firewall(listen_port()); print(error or ''Windows Firewall is ready.'')')
+        if ($env:RD_NO_START -ne '1') {
+            Invoke-SetupCommand $python @('-c', 'from pre_vnc.direct import ensure_firewall, listen_port; error = ensure_firewall(listen_port()); print(error or ''Windows Firewall is ready.'')')
+        }
         $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
         if ((Test-Path -LiteralPath $streamingPath -PathType Leaf) -and
             (Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled) {
@@ -898,11 +900,11 @@ if ($MyInvocation.InvocationName -ne '.') {
             Initialize-CheckoutInstall
         }
         Invoke-RemoteDesktopSetup
-        if ($ElevatedChild -and !$UpdateOnly) { Read-Host 'Press Enter to close setup' | Out-Null }
+        if ($ElevatedChild -and !$UpdateOnly -and !$env:SETUP_NO_PAUSE) { Read-Host 'Press Enter to close setup' | Out-Null }
     }
     catch {
         Write-Host "Setup failed: $($_.Exception.Message)" -ForegroundColor Red
-        if ($ElevatedChild -and !$UpdateOnly) { Read-Host 'Press Enter to close setup' | Out-Null }
+        if ($ElevatedChild -and !$UpdateOnly -and !$env:SETUP_NO_PAUSE) { Read-Host 'Press Enter to close setup' | Out-Null }
         exit 1
     }
 }

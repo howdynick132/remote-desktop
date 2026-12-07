@@ -53,29 +53,20 @@ def test_update_preserves_private_state_and_checks_github(repository):
     publish(publisher)
     assert check_updates(client)['behind'] == 1
     assert (client/'app.py').read_text() == 'version = 1\n'
-    assert 'Updated' in update(client)
+    assert 'Updated' in update(client, install_components=record_dependency_install)
     assert (client/'app.py').read_text() == 'version = 2\n'
     assert private.read_text() == 'disposable-private-setting'
     assert 'Already' in update(client)
 
 
-def offline_feed(monkeypatch):
-    from pre_vnc import release_updates
-    def unreachable(url, limit, **_):
-        raise RuntimeError('Could not reach the update feed.')
-    monkeypatch.setattr(release_updates, 'fetch', unreachable)
-
-
-def test_dirty_checkout_is_never_reset(repository, monkeypatch):
-    # Git refuses to touch edited files; the signed release path takes over and
-    # (with the feed unreachable here) changes nothing at all.
+def test_dirty_checkout_resets_tracked_files(repository):
     publisher, client = repository
     publish(publisher)
     (client/'app.py').write_text('my local edit\n')
-    offline_feed(monkeypatch)
-    with pytest.raises(RuntimeError, match='update feed'):
-        update(client)
-    assert (client/'app.py').read_text() == 'my local edit\n'
+    (client/'logs/keep.txt').write_text('retained')
+    assert 'Updated' in update(client, install_components=record_dependency_install)
+    assert (client/'app.py').read_text() == 'version = 2\n'
+    assert (client/'logs/keep.txt').read_text() == 'retained'
 
 
 def test_dependency_update_keeps_active_stream_untouched(repository):
@@ -86,19 +77,19 @@ def test_dependency_update_keeps_active_stream_untouched(repository):
     assert not (client/'requirements.txt').exists()
 
 
-def test_code_update_applies_at_same_url(repository):
+def test_code_update_also_stops_the_bridge_before_reset(repository):
     publisher, client = repository
     publish(publisher)
-    applied = []
-    assert 'URL is unchanged' in update(client, active=True, apply_live=lambda:applied.append(True))
-    assert applied == [True]
+    with pytest.raises(RuntimeError, match='Stop the bridge'):
+        update(client, active=True, apply_live=lambda: pytest.fail('Applied a Git reset live'))
 
 
-def test_origin_mismatch_never_fetches_from_git(repository, monkeypatch):
+def test_origin_mismatch_never_falls_back_to_release(repository, monkeypatch):
+    from pre_vnc import release_updates
     _, client = repository
     command(client, 'remote', 'set-url', 'origin', 'https://example.invalid/not-this-project')
-    offline_feed(monkeypatch)
-    with pytest.raises(RuntimeError, match='update feed'):
+    monkeypatch.setattr(release_updates, 'latest', lambda _: pytest.fail('Used signed release'))
+    with pytest.raises(RuntimeError, match='origin does not match'):
         check_updates(client)
 
 
@@ -382,7 +373,7 @@ def test_windows_commit_updates_windows_folder(shared_repository):
     publisher, root = shared_repository
     publish(publisher, 'windows/app.py')
     assert check_updates(root)['behind'] == 1
-    assert 'Updated' in update(root)
+    assert 'Updated' in update(root, install_components=record_dependency_install)
     assert (root/'app.py').read_text() == 'version = 2\n'
 
 

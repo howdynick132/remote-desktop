@@ -1,4 +1,4 @@
-"""Authenticated Git fast-forward updates; never reset/stash local work or secrets."""
+"""Update source checkouts and hand off dependency installation."""
 from __future__ import annotations
 
 import json
@@ -163,44 +163,46 @@ class RestartRequired(RuntimeError):
 
 
 class GitUnavailable(RuntimeError):
-    """Git cannot be used for this install; the signed release feed still can."""
+    """No Git executable was found."""
 
 
 def git_binary():
     found = shutil.which('git')
-    fallback = Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'Git/cmd/git.exe'
     if found:
         return found
-    if fallback.is_file():
-        return str(fallback)
+    for base in (os.environ.get('ProgramW6432'), os.environ.get('ProgramFiles'),
+                 os.environ.get('ProgramFiles(x86)'), os.environ.get('LOCALAPPDATA')):
+        if base:
+            for relative in ('Git/cmd/git.exe', 'Programs/Git/cmd/git.exe'):
+                candidate = Path(base) / relative
+                if candidate.is_file():
+                    return str(candidate)
     raise GitUnavailable('Git is missing.')
 
 
 def git(root, *args):
     try:
-        result = subprocess.run([git_binary(), '-C', str(root), *args], text=True,
-            capture_output=True, timeout=90,
-            env={**os.environ, 'GIT_TERMINAL_PROMPT':'0', 'GCM_INTERACTIVE':'never'},
+        result = subprocess.run(
+            [git_binary(), '-c', 'safe.directory=*', '-C', str(root), *args],
+            text=True, encoding='utf-8', errors='replace', capture_output=True, timeout=90,
+            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'never'},
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.TimeoutExpired:
-        raise GitUnavailable('Git update timed out.') from None
+        raise RuntimeError(f'Git {args[0]} timed out. Retry Update.') from None
     except OSError:
-        raise GitUnavailable('Git could not be started.') from None
+        raise RuntimeError('Git could not be started. Check your Git installation.') from None
     if result.returncode:
-        # Avoid echoing credential-helper diagnostics or a credential-bearing URL.
-        raise GitUnavailable('Git update failed.')
+        # Do not echo stderr: it can contain credentials or remote URLs.
+        raise RuntimeError(f'Git {args[0]} failed (exit {result.returncode}). Run the Windows repair command in README.md.')
     return result.stdout.strip()
 
 
 PACKAGE = 'windows'
-# Paths (from the repository top) that count as a Windows update. Mac-only
-# commits in the shared repository never prompt or change a Windows install.
 WATCHED = ('windows/', 'access/')
 
 
 def checkout_top(root):
-    """Git checkout that owns this install: the folder itself or, in the shared
-    mac/ + windows/ repository, its parent. None for ZIP installs."""
+    """Find the .git directory or worktree marker for the Windows install."""
     root = Path(root)
     if (root/'.git').exists():
         return root
@@ -209,113 +211,113 @@ def checkout_top(root):
     return None
 
 
-def _package_changes(root, top, names):
-    if Path(top).resolve() == Path(root).resolve():
-        return names
-    prefix = PACKAGE + '/'
-    return [name[len(prefix):] for name in names if name.startswith(prefix)]
-
-
 def check_updates(root):
-    if checkout_top(root) is None:
-        from .release_updates import latest
-        return latest(root)
+    top = checkout_top(root)
+    if top is not None:
+        try:
+            return _check_git(root, top)
+        except GitUnavailable:
+            pass
+    from .release_updates import latest
+    return latest(root)
+
+
+def _check_git(root, top):
+    resolved = git(top, 'rev-parse', '--show-toplevel')
     try:
-        return _check_git(root)
-    except GitUnavailable:
-        from .release_updates import latest
-        return latest(root)
-
-
-def _check_git(root):
-    top_dir = checkout_top(root)
+        matches = top.samefile(resolved)
+    except OSError:
+        matches = False
+    if not matches:
+        raise RuntimeError('Git reported a different checkout root. Run the Windows repair command in README.md.')
     config = json.loads((root/'project.json').read_text())
-    try:
-        top = git(top_dir, 'rev-parse', '--show-toplevel')
-        if Path(top).resolve() != Path(top_dir).resolve():
-            raise RuntimeError('This folder is not the repository root.')
-    except RuntimeError as exc:
-        raise GitUnavailable('This folder is not a usable Git clone.') from exc
-    remote = git(root, 'remote', 'get-url', 'origin')
+    remote = git(top, 'remote', 'get-url', 'origin')
     expected = config['repository']
-    ssh = 'git@github.com:' + expected.removeprefix('https://github.com/')
-    if remote.rstrip('/') not in {expected, expected.removesuffix('.git'), ssh}:
-        raise GitUnavailable('Origin does not match this software repository.')
-    branch = config['branch']
-    if git(root, 'branch', '--show-current') != branch:
-        raise GitUnavailable('Not on the supported '+branch+' branch.')
-    git(root, 'fetch', '--quiet', 'origin', branch)
-    target = git(root, 'rev-parse', 'FETCH_HEAD')
-    ahead = int(git(top_dir, 'rev-list', '--count', target+'..HEAD'))
-    if Path(top_dir).resolve() == Path(root).resolve():
-        behind = int(git(top_dir, 'rev-list', '--count', 'HEAD..'+target))
+    if expected.startswith('https://github.com/'):
+        name = expected.removeprefix('https://github.com/').removesuffix('.git')
+        allowed = ('https://github.com/' + name, 'git@github.com:' + name,
+                   'ssh://git@github.com/' + name)
+        valid = remote.rstrip('/').removesuffix('.git').casefold() in {
+            url.casefold() for url in allowed}
     else:
-        behind = int(git(top_dir, 'rev-list', '--count', 'HEAD..'+target, '--', *WATCHED))
-    return {'ahead':ahead, 'behind':behind, 'target':target}
+        valid = remote == expected
+    if not valid:
+        raise RuntimeError('Git origin does not match this software repository. Run the Windows repair command in README.md.')
+    branch = config['branch']
+    ref = 'refs/remotes/origin/' + branch
+    git(top, 'fetch', '--quiet', 'origin', f'+refs/heads/{branch}:{ref}')
+    target = git(top, 'rev-parse', ref)
+    ahead = int(git(top, 'rev-list', '--count', target+'..HEAD'))
+    paths = () if top == root else ('--', *WATCHED)
+    behind = int(git(top, 'rev-list', '--count', 'HEAD..'+target, *paths))
+    return {'ahead': ahead, 'behind': behind, 'target': target}
 
 
 def update(root, *, active=False, apply_live=None, install_components=None, progress=None):
-    """Update any install. Git is optional: ZIP installs, copied folders and
-    clones whose git is missing or broken all use the signed release feed."""
-    def from_release():
-        from .release_updates import update_package
-        return update_package(root,active=active,apply_live=apply_live,
-                              install_components=install_components,progress=progress)
-    if checkout_top(root) is None:
-        return from_release()
+    top = checkout_top(root)
+    if top is not None:
+        try:
+            return _update_git(root, top, active=active, install_components=install_components,
+                               progress=progress)
+        except GitUnavailable:
+            pass
+    from .release_updates import update_package
+    return update_package(root, active=active, apply_live=apply_live,
+                          install_components=install_components, progress=progress)
+
+
+def _reset_checkout(root, top, target):
+    config = root/'config'
+    backup = Path(tempfile.mkdtemp(prefix='remote-desktop-config-'))
     try:
-        return _update_git(root, active=active, apply_live=apply_live,
-                           install_components=install_components, progress=progress)
-    except GitUnavailable:
-        return from_release()
+        if config.is_dir():
+            shutil.copytree(config, backup/'config', symlinks=True)
+        git(top, 'reset', '--hard', target)
+        # Keep freshly checked-out defaults and restore missing local files.
+        # reset leaves ignored state alone unless it obstructs a tracked path.
+        saved = backup/'config'
+        if saved.is_dir():
+            for path in saved.rglob('*'):
+                destination = config/path.relative_to(saved)
+                if (path.is_file() and not path.is_symlink() and not destination.exists()
+                        and not destination.is_symlink()):
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, destination)
+    except Exception as exc:
+        raise RuntimeError(f'{exc} Configuration backup directory: {backup}') from exc
+    shutil.rmtree(backup)
 
 
-def _update_git(root, *, active=False, apply_live=None, install_components=None, progress=None):
-    top_dir = checkout_top(root)
+def _update_git(root, top, *, active=False, install_components=None, progress=None):
     if progress:
         progress(0, 'Checking GitHub for updates')
-    info = _check_git(root)
-    if info['ahead']:
-        raise RuntimeError('This checkout has local commits. Push/review them first; automatic update will not rewrite history.')
+    info = _check_git(root, top)
     pending = install_state(root).get('pending') or install_state(root).get('digest') != dependency_digest(root)
-    if not info['behind'] and not pending:
+    # A prior signed updater can leave a clone at the right commit with changed
+    # tracked files. Repair those too, without cleaning ignored runtime files.
+    dirty = bool(git(top, 'status', '--porcelain', '--untracked-files=no'))
+    reset = info['behind'] or info['ahead'] or dirty
+    if not reset and not pending:
         return 'Already up to date with GitHub.'
+    if active:
+        raise RestartRequired('Stop the bridge before installing the Git update.')
     if progress:
-        progress(1, 'Checking local files and update requirements')
-    if git(root, 'status', '--porcelain', '--untracked-files=no'):
-        # Tracked files differ from HEAD (for example after a release update was
-        # applied over this clone). The signed release path keeps a backup.
-        raise GitUnavailable('Tracked files differ from the repository.')
-    changes = _package_changes(root, top_dir, git(top_dir, 'diff', '--name-only', 'HEAD', info['target']).splitlines()) if info['behind'] else []
-    needs_setup = pending or any(name.startswith(('native/', 'scripts/', 'vendor/', 'config/'))
-                      or name in {'requirements.txt','setup.ps1','setup.cmd'} for name in changes)
-    if active and needs_setup:
-        raise RestartRequired('This update changes installed dependencies. Stop the bridge first, then choose Update. The current connection was left running.')
-    if progress:
-        progress(2, 'Installing source changes' if info['behind'] else 'Preparing dependency repair')
-    if info['behind']:
-        git(root, 'merge', '--ff-only', info['target'])
-    if needs_setup:
-        # Persist before handing off so cancellation/failure can be retried even
-        # when the Git checkout is already at the newest commit.
-        save_install_state(root, {**install_state(root), 'pending':True})
-        try:
-            if progress:
-                progress(3, 'Preparing to install dependencies')
-            (install_components or install_dependencies)(root)
-        except DependencyUpdateStarted:
-            raise
-        except Exception as exc:
-            raise RuntimeError('Dependency installation did not finish. Choose Update again to retry; local settings were kept.') from exc
-        if install_state(root).get('pending') or install_state(root).get('digest') != dependency_digest(root):
-            raise RuntimeError('Dependency verification is incomplete. Choose Update again to retry.')
-        return 'Updated from GitHub. Dependencies were installed and verified automatically.'
-    if active and apply_live:
+        progress(1, 'Preparing the local installation')
+        progress(2, 'Installing source changes' if reset else 'Preparing dependency repair')
+    if reset:
+        _reset_checkout(root, top, info['target'])
+    save_install_state(root, {**install_state(root), 'pending': True})
+    try:
         if progress:
-            progress(3, 'Applying update to the running bridge')
-        apply_live()
-        return 'Updated from GitHub and applied. Your URL is unchanged.'
-    return 'Updated from GitHub. Changes take effect on the next launch.'
+            progress(3, 'Preparing to install dependencies')
+        (install_components or install_dependencies)(root)
+    except DependencyUpdateStarted:
+        raise
+    except Exception as exc:
+        raise RuntimeError('Dependency installation did not finish. Choose Update again to retry; local settings were kept.') from exc
+    if install_state(root).get('pending') or install_state(root).get('digest') != dependency_digest(root):
+        raise RuntimeError('Dependency verification is incomplete. Choose Update again to retry.')
+    return 'Updated from GitHub. Dependencies were installed and verified automatically.'
 
 
 if __name__ == '__main__':

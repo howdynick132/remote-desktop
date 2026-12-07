@@ -72,15 +72,15 @@ IP, or turn on UPnP. If Windows asks whether to allow the app to make changes wh
 It never switches to Serveo by itself; run `remote --start --serveo` if
 you want Serveo.
 
-**Updating later:** choose Update in the `remote` menu (or `remote --upgrade`). It needs no git.
+**Updating later:** choose Update in the `remote` menu or run `remote --upgrade`. A Git checkout follows GitHub main. Packaged installs and clones without Git use the signed release feed.
 
-**Fixing an install whose Update is broken (one time):** an install older than 0.5.13 cannot update itself, for example with the message "Automatic source updates require a Git clone". In a normal Command Prompt (no administrator window, no git needed) run:
+**Repairing a Windows install from a normal Command Prompt:** with Git for Windows installed, paste this command.
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; iwr -UseBasicParsing https://raw.githubusercontent.com/howdynick132/remote-desktop/main/windows/scripts/update_now.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 https://raw.githubusercontent.com/howdynick132/remote-desktop/main/windows/scripts/update_now.ps1).Content))"
 ```
 
-It downloads the latest signed release, verifies it, replaces the program files, keeps `config\access-key.txt` and your settings, finishes setup and starts the bridge. After that, only click Update.
+The repair stops the bridge, backs up configuration to your temporary folder, resets tracked files to GitHub main, finishes setup and starts the bridge. It keeps your access key and local settings. A folder without a usable clone is converted to a fresh Git checkout. The reset replaces changes to tracked source files.
 
 ## Access key
 

@@ -1,132 +1,183 @@
-# One-time repair/update for ANY Remote Desktop install: a git clone, a ZIP, a
-# copied folder, a very old version, or no install at all. It needs no git and
-# no administrator window. It downloads the latest signed release, verifies it,
-# replaces the program files, keeps config\ (access key, settings) and the VNC
-# password, finishes setup, and starts the bridge. Afterwards use Update in the
-# menu; this script is only for installs whose own updater is too old to work.
-#
-#   powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/howdynick132/remote-desktop/main/windows/scripts/update_now.ps1 | iex"
-#
-# Optional environment variables: RD_ROOT (install folder), RD_NO_START=1,
-# RD_NO_SETUP=1, RD_FIND_ROOT_ONLY=1 (print the detected folder and stop),
-# REMOTE_DESKTOP_UPDATE_FEED (test feed base URL).
+# Git repair for Windows PowerShell 5.1. RD_ROOT can select a checkout;
+# RD_NO_START=1 leaves the bridge stopped after installing.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$env:GIT_TERMINAL_PROMPT = '0'
+$env:GCM_INTERACTIVE = 'never'
+$env:SETUP_NO_PAUSE = '1'
+$repository = 'https://github.com/howdynick132/remote-desktop.git'
+$powershell = Join-Path $PSHOME 'powershell.exe'
+$cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+$taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
 
-$feed = $env:REMOTE_DESKTOP_UPDATE_FEED
-if ($feed) { $feed = $feed.TrimEnd('/') } else { $feed = 'https://github.com/howdynick132/remote-desktop-updates/releases/latest/download' }
-$keyUrl = 'https://raw.githubusercontent.com/howdynick132/remote-desktop/main/windows/config/update-signing-public.pem'
-$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-
-function Say([string]$text) { Write-Host ('[remote] ' + $text) }
-
-function Invoke-Program([string]$File, [string[]]$Arguments, [string]$WorkDir = '') {
-    # Start-Process does not quote array elements, so quote each one here.
-    $quoted = ($Arguments | ForEach-Object { '"' + ([string]$_ -replace '"', '\"') + '"' }) -join ' '
-    $info = @{ FilePath = $File; ArgumentList = $quoted; Wait = $true; PassThru = $true; NoNewWindow = $true }
-    if ($WorkDir) { $info.WorkingDirectory = $WorkDir }
-    $process = Start-Process @info
-    return $process.ExitCode
+function Quote-NativeArgument([string]$Value) {
+    # Start-Process takes one Windows command line, even with array input.
+    '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
-function Find-InstallRoot {
-    if ($env:RD_ROOT) { return [IO.Path]::GetFullPath($env:RD_ROOT) }
-    # The "remote" command records exactly which folder it runs.
-    $shim = Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'
-    if (Test-Path -LiteralPath $shim) {
+function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Seconds, [switch]$Capture, [switch]$AllowFailure) {
+    $options = @{ FilePath = $File; ArgumentList = (($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' ');
+                  PassThru = $true; NoNewWindow = $true; WorkingDirectory = $root }
+    if ($Capture) {
+        $options.RedirectStandardOutput = Join-Path $work 'stdout'
+        $options.RedirectStandardError = Join-Path $work 'stderr'
+    }
+    $process = Start-Process @options
+    try {
+        if (!$process.WaitForExit($Seconds * 1000)) {
+            & $taskkill /PID $process.Id /T /F | Out-Null
+            throw "$([IO.Path]::GetFileName($File)) timed out."
+        }
+        if ($process.ExitCode -ne 0) {
+            if (!$AllowFailure) { throw "$([IO.Path]::GetFileName($File)) failed (exit $($process.ExitCode))." }
+        }
+        elseif ($Capture) { (Get-Content -LiteralPath $options.RedirectStandardOutput -Raw -Encoding UTF8) }
+    }
+    finally { $process.Dispose() }
+}
+
+function Invoke-Git([string[]]$Arguments, [switch]$AllowFailure) {
+    $result = Invoke-Native $git (@('-c', 'safe.directory=*', '-C', $root) + $Arguments) 90 -Capture -AllowFailure:$AllowFailure
+    if ($result) { $result.Trim() }
+}
+
+function Find-Git {
+    $command = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return $command.Source }
+    foreach ($base in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+        if (!$base) { continue }
+        foreach ($relative in @('Git\cmd\git.exe', 'Programs\Git\cmd\git.exe')) {
+            $candidate = Join-Path $base $relative
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+    throw 'Git for Windows is required for this repair. Install it and run the command again.'
+}
+
+function Get-AppRoot([string]$Folder) {
+    $nested = Join-Path $Folder 'windows'
+    if ((Split-Path -Leaf $Folder) -ine 'windows' -and (Test-Path -LiteralPath (Join-Path $nested 'config'))) {
+        return $nested
+    }
+    return $Folder
+}
+
+function Stop-Install([string]$App) {
+    $python = Join-Path $App '.venv\Scripts\python.exe'
+    $launch = Join-Path $App 'launch.py'
+    if ((Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $launch)) {
+        Invoke-Native $python @($launch, '--stop') 205 -Capture -AllowFailure | Out-Null
+    }
+    $task = Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($task -and $task.State -in @('Running', 'Queued') -and ($task.Actions | Where-Object {
+        $_.WorkingDirectory -and $_.WorkingDirectory.TrimEnd('\') -eq $App
+    })) {
+        Stop-ScheduledTask -InputObject $task
+        $deadline = (Get-Date).AddSeconds(12)
+        while ((Get-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath).State -in @('Running', 'Queued')) {
+            if ((Get-Date) -ge $deadline) { throw 'The console task did not stop.' }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    $escaped = [regex]::Escape($launch)
+    $prefix = $App.TrimEnd('\') + '\'
+    $workers = Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
+        ($_.Name -in @('python.exe', 'pythonw.exe') -and $_.CommandLine -match "$escaped(?=[\s""]|$).*(--worker|--foreground)") -or
+        ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
+         $_.Name -in @('sunshine.exe', 'web-server.exe', 'streamer.exe', 'cloudflared.exe'))
+    }
+    foreach ($worker in $workers) { Stop-Process -Id $worker.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Restore-Config([string]$App) {
+    if (!(Test-Path -LiteralPath $backup -PathType Container)) { return }
+    $config = Join-Path $App 'config'
+    $tracked = @( (Invoke-Git @('ls-files', '--', 'windows/config/')) -split "\r?\n" )
+    foreach ($file in (Get-ChildItem -LiteralPath $backup -File -Force -Recurse)) {
+        $relative = $file.FullName.Substring($backup.Length + 1)
+        if ($tracked -contains ('windows/config/' + $relative.Replace('\', '/'))) { continue }
+        $destination = Join-Path $config $relative
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+        Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
+    }
+}
+
+$git = Find-Git
+$shim = Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'
+$root = $env:RD_ROOT
+if (!$root) {
+    $root = Join-Path $env:USERPROFILE 'remotedesktop'
+    if (Test-Path -LiteralPath $shim -PathType Leaf) {
         $match = [regex]::Match((Get-Content -LiteralPath $shim -Raw), '"([^"\r\n]+)\\launch\.py"')
         if ($match.Success) {
-            $folder = $match.Groups[1].Value.Replace('%USERPROFILE%', $env:USERPROFILE).Replace('%%', '%')
-            if (Test-Path -LiteralPath (Join-Path $folder 'launch.py')) { return $folder }
+            $target = [Environment]::ExpandEnvironmentVariables($match.Groups[1].Value.Replace('%%', '%'))
+            if (Test-Path -LiteralPath (Join-Path $target 'launch.py') -PathType Leaf) { $root = $target }
         }
     }
-    foreach ($folder in @((Join-Path $env:USERPROFILE 'remotedesktop\windows'), (Join-Path $env:USERPROFILE 'remotedesktop'))) {
-        if (Test-Path -LiteralPath (Join-Path $folder 'launch.py')) { return $folder }
-    }
-    return (Join-Path $env:USERPROFILE 'remotedesktop')
 }
-
-function Find-Python([string]$Folder, [string]$Library) {
-    $candidates = @((Join-Path $Folder '.venv\Scripts\python.exe'))
-    foreach ($name in 'py', 'python') {
-        $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($command -and $command.Source -notmatch 'WindowsApps') { $candidates += $command.Source }
-    }
-    foreach ($candidate in $candidates) {
-        if (!(Test-Path -LiteralPath $candidate)) { continue }
-        $extra = if ($candidate -match '\\py\.exe$') { @('-3') } else { @() }
-        if ((Invoke-Program $candidate ($extra + @('-c', 'import sys; assert sys.version_info >= (3, 9)'))) -ne 0) { continue }
-        if ((Invoke-Program $candidate ($extra + @('-c', 'import Crypto'))) -eq 0) { return [pscustomobject]@{ Path = $candidate; Extra = $extra } }
-        Say 'Installing the signature checker (one small package)...'
-        if ((Invoke-Program $candidate ($extra + @('-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', '--target', $Library, 'pycryptodome'))) -eq 0) {
-            $env:PYTHONPATH = $Library
-            return [pscustomobject]@{ Path = $candidate; Extra = $extra }
-        }
-    }
-    throw 'Python 3 was not found. Run setup.cmd from the original folder once, then run this command again.'
-}
-
-$root = Find-InstallRoot
-if ($env:RD_FIND_ROOT_ONLY) { Write-Output $root; return }
-$work = Join-Path $env:TEMP ('remote-update-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $work | Out-Null
+$root = [IO.Path]::GetFullPath($root).TrimEnd('\')
+if ((Split-Path -Leaf $root) -ieq 'windows') { $root = Split-Path -Parent $root }
+if ($root -notmatch '^[a-z]:\\.+') { throw 'Select a Remote Desktop folder below the drive root.' }
+$app = Get-AppRoot $root
+$work = Join-Path $env:TEMP ('remote-repair-' + [Guid]::NewGuid().ToString('N'))
+$backup = Join-Path $work 'config'
+[IO.Directory]::CreateDirectory($root) | Out-Null
+[IO.Directory]::CreateDirectory($work) | Out-Null
+$finished = $false
 try {
-    Say ('Install folder: ' + $root)
-    $zip = Join-Path $work 'RemoteDesktop-update.zip'
-    $envelope = Join-Path $work 'update.json'
-    Say 'Downloading the latest release...'
-    Invoke-WebRequest -UseBasicParsing -Uri ($feed + '/update.json') -OutFile $envelope
-    Invoke-WebRequest -UseBasicParsing -Uri ($feed + '/RemoteDesktop-update.zip') -OutFile $zip
-    $packageDir = Join-Path $work 'package'
-    Expand-Archive -LiteralPath $zip -DestinationPath $packageDir -Force
-    $code = Join-Path $packageDir 'RemoteDesktop'
-    if (!(Test-Path -LiteralPath (Join-Path $code 'pre_vnc\release_updates.py'))) { throw 'The downloaded package is not a Remote Desktop release.' }
+    Write-Host '[remote] Stopping the bridge and backing up settings...'
+    Stop-Install $app
+    $source = Join-Path $app 'config'
+    if (Test-Path -LiteralPath $source -PathType Container) { Copy-Item -LiteralPath $source -Destination $backup -Recurse -Force }
 
-    $found = Find-Python $root (Join-Path $work 'lib')
-    $python = $found.Path
-    $extra = @($found.Extra)
-    $venvPython = Join-Path $root '.venv\Scripts\python.exe'
-    if (Test-Path -LiteralPath (Join-Path $root 'launch.py')) {
-        if (Test-Path -LiteralPath $venvPython) {
-            Say 'Stopping the bridge if it is running...'
-            try { Invoke-Program $venvPython @((Join-Path $root 'launch.py'), '--stop') $root | Out-Null } catch { }
+    $top = Invoke-Git @('rev-parse', '--show-toplevel') -AllowFailure
+    $origin = if ($top -and [IO.Path]::GetFullPath($top).TrimEnd('\') -eq $root) {
+        Invoke-Git @('remote', 'get-url', 'origin') -AllowFailure
+    }
+    if ($origin -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)howdynick132/remote-desktop(?:\.git)?/?$') {
+        Write-Host '[remote] Re-cloning the Git repository...'
+        $stage = Join-Path $root ('.rd-reclone-' + [Guid]::NewGuid().ToString('N'))
+        Invoke-Git @('clone', '--no-checkout', '--branch', 'main', '--', $repository, $stage) | Out-Null
+        $metadata = Join-Path $root '.git'
+        if (Test-Path -LiteralPath $metadata) {
+            Rename-Item -LiteralPath $metadata -NewName ('.git.before-repair-' + [Guid]::NewGuid().ToString('N'))
         }
+        Move-Item -LiteralPath (Join-Path $stage '.git') -Destination $metadata
+        Remove-Item -LiteralPath $stage
     }
 
-    $apply = @('-c', 'import sys; sys.path.insert(0, sys.argv[1]); from pre_vnc.release_updates import cli; cli(sys.argv[2:])',
-        $code, '--root', $root, '--package', $zip, '--envelope', $envelope)
-    if (!(Test-Path -LiteralPath (Join-Path $root 'config\update-signing-public.pem'))) {
-        $key = Join-Path $work 'update-signing-public.pem'
-        Invoke-WebRequest -UseBasicParsing -Uri $keyUrl -OutFile $key
-        $apply += @('--public-key', $key)
+    Write-Host '[remote] Updating to GitHub main...'
+    Invoke-Git @('fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main') | Out-Null
+    Invoke-Git @('reset', '--hard', 'origin/main') | Out-Null
+    $app = Join-Path $root 'windows'
+    Restore-Config $app
+    $manifest = Join-Path $app 'package-manifest.json'
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+        Move-Item -LiteralPath $manifest -Destination (Join-Path $work 'package-manifest.json')
     }
-    Say 'Verifying the signature and installing the new program files (your settings and access key are kept)...'
-    if ((Invoke-Program $python ($extra + $apply)) -ne 0) { throw 'The release could not be verified or installed. Nothing was changed.' }
-
-    if (!$env:RD_NO_SETUP) {
-        $setupOk = $false
-        if (Test-Path -LiteralPath $venvPython) {
-            Say 'Finishing setup (a Windows Firewall prompt may appear: click Yes)...'
-            Invoke-Program $venvPython @((Join-Path $root 'pre_vnc\updater.py'), '--begin-install') $root | Out-Null
-            $setupOk = (Invoke-Program $powershell @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'setup.ps1'), '-UpdateOnly') $root) -eq 0
-        }
-        if (!$setupOk) {
-            Say 'Running full setup (approve the Windows prompt if one appears)...'
-            $env:SETUP_NO_PAUSE = '1'
-            $setupExit = Invoke-Program $env:ComSpec @('/c', (Join-Path $root 'setup.cmd')) $root
-            if ($setupExit -ne 0) { throw 'Setup did not finish. Read the message above, then run this command again.' }
-        }
+    $python = Join-Path $app '.venv\Scripts\python.exe'
+    if (!(Test-Path -LiteralPath $python -PathType Leaf) -and $env:RD_NO_START -eq '1') {
+        throw 'No private Python environment was found. Run setup.cmd to complete the first installation.'
     }
-
-    $version = (Get-Content -LiteralPath (Join-Path $root 'project.json') -Raw | ConvertFrom-Json).version
-    Say ('Remote Desktop ' + $version + ' is installed.')
-    if (!$env:RD_NO_START -and (Test-Path -LiteralPath $venvPython)) {
-        Say 'Starting...'
-        Invoke-Program $venvPython @((Join-Path $root 'launch.py'), '--start') $root | Out-Null
+    if (Test-Path -LiteralPath $python -PathType Leaf) {
+        Invoke-Native $powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'setup.ps1'), '-UpdateOnly') 360
     }
-    Say 'Done. From now on just run remote and choose Update.'
+    else {
+        # cmd /c uses its own quoting rules. The command is relative to $root,
+        # so the argument has no embedded path to quote or expand.
+        Invoke-Native $cmd @('/d', '/c', 'setup.cmd') 900
+    }
+    $version = (Get-Content -LiteralPath (Join-Path $app 'project.json') -Raw | ConvertFrom-Json).version
+    Write-Host "[remote] Remote Desktop $version is installed from GitHub main."
+    $finished = $true
+    if ($env:RD_NO_START -ne '1') {
+        $installer = Join-Path $app 'scripts\install_command.ps1'
+        Invoke-Native $powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer) 30
+        Invoke-Native $python @((Join-Path $app 'launch.py'), '--start') 205
+    }
 }
 finally {
-    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    if ($finished) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    else { Write-Host "[remote] Repair did not finish. Settings backup directory: $work" }
 }

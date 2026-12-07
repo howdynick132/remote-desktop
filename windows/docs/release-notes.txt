@@ -1,10 +1,12 @@
-Windows Remote Desktop 0.5.13
+Windows Remote Desktop 0.5.14
 
-Update now works on every kind of install. You never need git, a ZIP, or an administrator window to update.
-
-- Update downloads the latest signed release from the public update feed, checks its digital signature and checksum, replaces the program files, and keeps everything of yours: your access key, settings and the VNC password. It works for ZIP installs, copied folders, old versions and Git clones, even when git is missing or broken. The old "Automatic source updates require a Git clone" error is gone.
-- If a release changes files that the running bridge is using, Update stops the bridge, installs, and starts it again for you (the URL changes). Before, it told you to stop it by hand.
-- After installing, Update finishes setup automatically (Caddy and the Windows Firewall rule, with the usual one-time "Yes" prompt) and shows the version it installed.
-- Releases are now also published as a plain signed package, so an install that never had the original update key can still update.
-- Start never uses Serveo on its own. Serveo only runs when you ask with remote --start --serveo; there is no saved Serveo setting to migrate.
-- One-time repair for an install whose own Update is too old to work: run the single command shown in README.md ("Fixing an install whose Update is broken"). After that, only click Update.
+- Git installs update directly from GitHub main. Update recognizes the Windows
+  subfolder of a clone and handles Git for Windows installed outside PATH and
+  checkouts created under a different Windows owner.
+- Git Update backs up configuration, resets tracked source files to origin/main,
+  and verifies dependency setup. It preserves your access key, local settings,
+  logs, and installed dependencies. A previously running bridge restarts when
+  setup completes.
+- The one-time Command Prompt repair uses Windows PowerShell 5.1, works with
+  partial older updates, and re-creates missing Git metadata when needed.
+- Packaged installations and clones without Git still use signed releases.

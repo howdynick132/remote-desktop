@@ -452,14 +452,14 @@ def test_plain_release_with_tampered_bytes_installs_nothing(plain_release):
     assert (root / "web/assets/app.js").read_bytes() == before
 
 
-def test_git_clone_uses_release_when_git_is_unusable_and_keeps_repo_files(plain_release, monkeypatch):
+def test_git_clone_uses_release_when_git_is_missing_and_keeps_repo_files(plain_release, monkeypatch):
     from pre_vnc import updater
 
     root, files, get, *_ = plain_release
     (root / ".git").mkdir()
     (root / "scripts").mkdir(exist_ok=True)
     (root / "scripts/dev_only.py").write_text("# a repository-only helper")
-    monkeypatch.setattr(updater, "git", lambda *a, **k: (_ for _ in ()).throw(updater.GitUnavailable("x")))
+    monkeypatch.setattr(updater, "git_binary", lambda: (_ for _ in ()).throw(updater.GitUnavailable("x")))
     monkeypatch.setattr(releases, "fetch", lambda url, limit, on_bytes=None: get(url, limit))
     assert updater.update(root).startswith("Release updated to 0.5.0")
     assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
