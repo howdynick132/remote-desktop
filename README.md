@@ -83,6 +83,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 The repair stops the bridge, backs up configuration to your temporary folder, resets tracked files to GitHub main, finishes setup and starts the bridge. A folder without a usable clone is converted to a fresh Git checkout. The reset replaces changes to tracked source files. If you have more than one install, run the command from the intended folder or set `RD_ROOT` to that folder.
 
+**0.5.21** fixes `remote mac` from the Pi after the repository split. See the [Pi CLI install instructions](mac/README.md#pi-cli) and the [Windows changelog](windows/README.md#0521).
+
 **0.5.20** displays Nick's configured TunnelRunner port in Mac links, including for an existing direct session. The Mac uses TCP 8443. The PC uses TCP 443 with TCP 8444 as a backup. See [Nick's HTTPS setup](docs/SHARED-HTTPS.md) and the [Windows changelog](windows/README.md#0520).
 
 ## Access key

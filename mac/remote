@@ -2,8 +2,7 @@
 # Resolve through a PATH symlink to the mac directory in the checkout.
 project=${0:A:h}
 python="$project/.venv/bin/python"
-if [[ ! -x "$python" ]]; then
-    print -u2 "Remote Desktop's private Python is missing. Follow the setup steps in mac/README.md."
-    exit 1
+if [[ ! -f "$python" || ! -x "$python" ]]; then
+    python=python3
 fi
 exec "$python" "$project/launch.py" "$@"

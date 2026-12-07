@@ -4,6 +4,10 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.21
+
+- The Pi CLI can open the Mac menu after the repository split. See the [Pi CLI install instructions](../mac/README.md#pi-cli).
+
 ### 0.5.20
 
 - Mac Remote Desktop uses TunnelRunner's configured public HTTPS URL when displaying new and existing direct sessions.

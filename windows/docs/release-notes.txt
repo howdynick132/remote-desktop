@@ -1,4 +1,10 @@
-Remote Desktop 0.5.20
+Remote Desktop 0.5.21
+
+- The Pi CLI opens the Mac menu using the private Python in the mac folder.
+- The Mac launchers fall back to python3 when the private Python is missing.
+- See the Pi CLI section of mac/README.md for installation instructions.
+
+Also included from 0.5.20
 
 - Mac Remote Desktop displays TunnelRunner's configured public port when
   starting a session or checking an existing direct session.
