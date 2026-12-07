@@ -54,7 +54,7 @@ function Test-ConsoleTaskOwner($Task, [string]$Root) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     return ($actions.Count -eq 1 -and $actions[0].WorkingDirectory -and
         $actions[0].WorkingDirectory.TrimEnd('\') -eq $Root.TrimEnd('\') -and
-        $Task.Principal.UserId -in @($identity.Name, $identity.User.Value, ($identity.Name -split '\')[-1]) -and
+        $Task.Principal.UserId -in @($identity.Name, $identity.User.Value, $identity.Name.Split([char]'\')[-1]) -and
         $Task.Principal.LogonType -eq 'Interactive' -and $Task.Principal.RunLevel -eq 'Limited')
 }
 
