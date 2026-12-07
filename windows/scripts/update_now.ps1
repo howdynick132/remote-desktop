@@ -12,27 +12,40 @@ $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
 $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
 
 function Quote-NativeArgument([string]$Value) {
-    # Start-Process takes one Windows command line, even with array input.
+    # Windows processes take one command line with backslash and quote escaping.
     '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
 function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Seconds, [switch]$Capture, [switch]$AllowFailure) {
-    $options = @{ FilePath = $File; ArgumentList = (($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' ');
-                  PassThru = $true; NoNewWindow = $true; WorkingDirectory = $root }
-    if ($Capture) {
-        $options.RedirectStandardOutput = Join-Path $work 'stdout'
-        $options.RedirectStandardError = Join-Path $work 'stderr'
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $File
+    $info.WorkingDirectory = $root
+    $info.UseShellExecute = $false
+    $info.Arguments = if ($File -eq $cmd) { '/d /c setup.cmd' } else {
+        ($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
     }
-    $process = Start-Process @options
+    if ($Capture) {
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    }
+    $process = [Diagnostics.Process]::Start($info)
     try {
+        if ($Capture) {
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+        }
         if (!$process.WaitForExit($Seconds * 1000)) {
             & $taskkill /PID $process.Id /T /F | Out-Null
             throw "$([IO.Path]::GetFileName($File)) timed out."
         }
         if ($process.ExitCode -ne 0) {
-            if (!$AllowFailure) { throw "$([IO.Path]::GetFileName($File)) failed (exit $($process.ExitCode))." }
+            if (!$AllowFailure) {
+                $operation = if ($File -eq $git) { ' ' + $Arguments[4] } else { '' }
+                throw "$([IO.Path]::GetFileName($File))$operation failed (exit $($process.ExitCode))."
+            }
         }
-        elseif ($Capture) { (Get-Content -LiteralPath $options.RedirectStandardOutput -Raw -Encoding UTF8) }
+        elseif ($Capture -and $stdout.Wait(3000) -and $stderr.Wait(3000)) { $stdout.Result }
     }
     finally { $process.Dispose() }
 }
