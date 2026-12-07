@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import shutil
+from urllib.parse import urlsplit
 
 from aiohttp import TCPConnector, web
 
@@ -16,6 +17,10 @@ TUNNELRUNNER_TIMEOUT = 80  # TunnelRunner enforces its own 75-second deadline.
 
 class TunnelRunnerError(RuntimeError):
     """TunnelRunner could not make the direct URL ready."""
+
+
+def tunnelrunner_executable():
+    return shutil.which('tunnelrunner') or shutil.which('/opt/homebrew/bin/tunnelrunner')
 
 
 async def tunnelrunner(executable, *args):
@@ -46,23 +51,40 @@ async def tunnelrunner(executable, *args):
     return result
 
 
+async def current_url(url):
+    """Read the advertised URL for an existing direct session without changing its route."""
+    executable = tunnelrunner_executable()
+    if executable is None:
+        return url
+    try:
+        listing = await asyncio.wait_for(tunnelrunner(executable, 'list'), 2)
+        hostname = urlsplit(url).hostname
+        for route in listing['tunnels']:
+            if urlsplit(route['url']).hostname == hostname:
+                return route['url']
+    except (TunnelRunnerError, asyncio.TimeoutError, KeyError, TypeError, ValueError):
+        pass
+    return url
+
+
 async def wait_for_tls(executable, route):
     if route['tls'] == 'ready':
-        return
+        return route['url']
     try:
         async with asyncio.timeout(45):
             while True:
                 await asyncio.sleep(2)
                 status = await tunnelrunner(executable, 'status', route['name'])
-                if status['tunnels'][0]['tls'] == 'ready':
-                    return
+                current = status['tunnels'][0]
+                if current['tls'] == 'ready':
+                    return current['url']
     except asyncio.TimeoutError:
         raise TunnelRunnerError('TunnelRunner TLS is still pending. Check its setup and retry.') from None
 
 
 async def run_direct(root, runtime, password):
     runtime.publish(tunnel='direct')
-    executable = shutil.which('tunnelrunner') or shutil.which('/opt/homebrew/bin/tunnelrunner')
+    executable = tunnelrunner_executable()
     if executable is None:
         raise TunnelRunnerError('TunnelRunner is not installed. See ~/Projects/TunnelRunner/README.md.')
     try:
@@ -90,8 +112,7 @@ async def run_direct(root, runtime, password):
             raise
         if route.get('created') is not True:
             raise TunnelRunnerError(f"TunnelRunner route {route['name']} already belongs to another session.")
-        await wait_for_tls(executable, route)
-        runtime.ready(route['url'])
+        runtime.ready(await wait_for_tls(executable, route))
         await asyncio.Future()
     finally:
         try:

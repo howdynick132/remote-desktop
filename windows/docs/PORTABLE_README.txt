@@ -23,7 +23,7 @@ Microsoft Visual C++ x64 runtime, a local cloudflared executable, UltraVNC as a
 manual Windows service, Sunshine/Moonlight, and the display helper. Third-party
 installers/releases are SHA-256 checked. UltraVNC and signed installers also
 have publisher checks. Friend PCs need TCP 8444 reachable from the Internet.
-Nick's shared TunnelRunner setup can use TCP 443 with TCP 8444 as a backup.
+Nick's TunnelRunner setup can use TCP 443 with TCP 8444 as a backup.
 Setup does not configure SSH or Wake-on-LAN.
 
 The PreVNC-ConsoleAgent scheduled task runs idle at logon for the account that
@@ -45,7 +45,7 @@ Setup uses the old remote command or console task to locate the installation.
 It also recognizes older Remote Desktop batch launchers on PATH. Setup puts
 the repaired command first on your user PATH and backs up known superseded
 launchers in its command directory. It does not delete unrelated commands.
-In a new SSH session, run remote --version: this ZIP should report 0.5.19.
+In a new SSH session, run remote --version: this ZIP should report 0.5.20.
 Plain remote opens the interactive menu; Start shows this run's tunnel URL.
 For routine upgrades, choose Update in the menu. Update and Start check the
 private Python environment, video and VNC files, and your console task. Missing

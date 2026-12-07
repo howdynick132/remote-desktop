@@ -4,6 +4,11 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.20
+
+- Mac Remote Desktop uses TunnelRunner's configured public HTTPS URL when displaying new and existing direct sessions.
+- Nick's router sends TCP 443 and TCP 8444 directly to the PC and TCP 8443 directly to the Mac. The PC uses the 443 probe and 8444 fallback from 0.5.19.
+
 ### 0.5.19
 
 - Nick's TunnelRunner sessions use standard HTTPS on TCP 443 after the launcher verifies the session's login page. The existing TCP 8444 listener stays available as a fallback.
@@ -218,10 +223,10 @@ mode. If TunnelRunner cannot bring up and verify the public login page, the
 launcher stops with the reason. Use `remote --start --serveo` to select Serveo explicitly.
 
 For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to
-the Remote Desktop folder. Nick's [shared HTTPS setup](../docs/SHARED-HTTPS.md)
-routes new `r1-` sessions over TCP 443. The launcher uses the `:8444` backup
-when the public 443 check fails. Use the printed URL as shown. Keep WAN TCP
-8444 forwarded to TCP 8444 on the PC and allow it through the Windows firewall.
+the Remote Desktop folder. In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md),
+the router sends WAN TCP 443 and 8444 to PC Caddy on TCP 8444. The launcher
+uses the `:8444` backup when the public 443 check fails. Use the printed URL
+as shown and allow Caddy through the Windows firewall.
 The launcher checks the public URL from the PC, which requires NAT loopback.
 Serveo needs Windows OpenSSH Client (`ssh` and `ssh-keyscan`). A first visit may
 show Serveo's Continue page before the bridge password prompt.

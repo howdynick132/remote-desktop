@@ -91,6 +91,17 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(response.cookies['__Host-mac-remote']['secure'])
     async def test_origin(self):
         self.assertEqual((await self.login(origin='https://attacker.invalid')).status, 403)
+    async def test_direct_origin_includes_the_port(self):
+        hostname = 'desktop.personal.serverregister.link'
+        host = hostname + ':8443'
+        app = create_app(ROOT, 'abcdefgh', backend=Backend, tunnel='direct')
+        async with TestClient(TestServer(app)) as client:
+            for origin, expected in ((f'https://{hostname}', 403),
+                                     (f'https://{host}', 302)):
+                response = await client.post('/login', data={'password': 'abcdefgh'},
+                    headers={'Host': host, 'Origin': origin}, allow_redirects=False)
+                self.assertEqual(response.status, expected)
+            self.assertTrue(response.cookies['__Host-mac-remote']['secure'])
     async def test_auth_and_permissions(self):
         response = await self.login()
         self.assertEqual(response.status, 302)

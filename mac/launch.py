@@ -22,7 +22,7 @@ import time
 from aiohttp import web, TCPConnector
 from mac_remote import access, updater
 from mac_remote.background import BridgeRuntime, control, read_state, spawn_detached, wait_ready
-from mac_remote.direct import TUNNELRUNNER_TIMEOUT, TunnelRunnerError, run_direct
+from mac_remote.direct import TUNNELRUNNER_TIMEOUT, TunnelRunnerError, current_url, run_direct
 from mac_remote.gateway import create_app
 from mac_remote.native import ensure_host, status as native_status
 from mac_remote.resolver import TunnelResolver, wait_for_login
@@ -188,7 +188,14 @@ async def worker(tunnel, verbose=False):
     if error:
         raise RuntimeError(error)
 
+def refresh_direct_url(status):
+    if status.get('tunnel') == 'direct' and status.get('url'):
+        return {**status, 'url': asyncio.run(current_url(status['url']))}
+    return status
+
+
 def show(status):
+    status = refresh_direct_url(status)
     try:
         status = {**status, 'host': asyncio.run(native_status(ROOT))}
     except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
@@ -243,7 +250,10 @@ def start_background(tunnel=DEFAULT_TUNNEL):
     show(current)
 
 def menu_status():
-    return control(ROOT) or {'phase': 'stopped', 'error': read_state(ROOT).get('error')}
+    current = control(ROOT)
+    if current:
+        return refresh_direct_url(current)
+    return {'phase': 'stopped', 'error': read_state(ROOT).get('error')}
 
 def main():
     parser = argparse.ArgumentParser(

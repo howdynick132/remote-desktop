@@ -33,6 +33,22 @@ class LaunchMenuTests(unittest.TestCase):
             self.assertEqual(launch.main(), 0)
             start.assert_called_once_with('direct')
 
+    def test_running_direct_session_displays_the_current_url(self):
+        saved = 'https://desktop.personal.serverregister.link'
+        advertised = saved + ':8443'
+        state = {'phase': 'running', 'tunnel': 'direct', 'url': saved}
+        for args in ('--start', '--status'):
+            with self.subTest(args=args), patch('sys.argv', ['launch.py', args]), \
+                    patch.object(launch, 'control', return_value=state), \
+                    patch.object(launch, 'current_url', new_callable=AsyncMock, return_value=advertised) as lookup, \
+                    patch.object(launch, 'native_status', new_callable=AsyncMock, return_value={'ready': True}), \
+                    patch.object(launch, 'spawn_detached') as spawn, redirect_stdout(StringIO()) as output:
+                self.assertEqual(launch.main(), 0)
+                lookup.assert_awaited_once_with(saved)
+                self.assertIn(f'Url: {advertised}\n', output.getvalue())
+                spawn.assert_not_called()
+        self.assertEqual(state['url'], saved)
+
     def test_explicit_serveo_start(self):
         with patch('sys.argv', ['launch.py', '--start', '--serveo']), \
                 patch.object(launch, 'start_background') as start:
