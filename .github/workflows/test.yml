@@ -32,6 +32,8 @@ jobs:
       - name: Tests
         shell: powershell
         run: |
+          .\.venv\Scripts\python.exe -m unittest discover -s ../tests -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp="$env:RUNNER_TEMP\remote-tests"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\.venv\Scripts\python.exe -m ruff check pre_vnc/updater.py pre_vnc/terminal.py launch.py tests/test_updater.py
@@ -52,6 +54,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m unittest discover -s ../tests -v
           .venv/bin/python -m unittest discover -s Tests -v
       - uses: actions/setup-node@v4
         with:

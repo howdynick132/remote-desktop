@@ -11,6 +11,11 @@ Screen Recording and Accessibility were approved for the signed `Mac Remote Desk
 Actual Mac pixels, keyboard/mouse control, system audio, and Space switching still require live viewer verification.
 Synthetic codec/browser tests are explicitly not evidence of live desktop control or WAN latency.
 
+### Repository 0.5.18
+
+- `python3 launch.py` works at the checkout root again. The shim selects the Mac launcher and its private Python.
+- The `remote` helper runs from any directory after a one-time PATH install. TunnelRunner remains the first choice for `remote --start`.
+
 ## Side-by-side setup and cutover
 
 1. Keep the original bridge open as your fallback. In System Settings → Privacy & Security → Screen & System Audio Recording (or Screen Recording), add/enable `Mac Remote Desktop Next.app` from this project's `dist` folder.
@@ -22,20 +27,33 @@ Synthetic codec/browser tests are explicitly not evidence of live desktop contro
 
 Rebuilding the ad-hoc-signed app can invalidate a privacy grant. Approve the final bundle at its fixed path, not the CLI codec probe or an arbitrary Python executable.
 
-## Daily use
+## Install the `remote` command
+
+After the [build and setup steps](#build-and-tests), link `mac/remote` into a writable directory on your PATH. From the repository root, for example:
 
 ```sh
-cd ~/Projects/Remotedesktop
-python3 launch.py           # Open the arrow-key menu or print status
-python3 launch.py --start   # Try TunnelRunner first, or show the current URL
-python3 launch.py --restart # Stop cleanly, then try TunnelRunner for a fresh URL
-python3 launch.py --status
-python3 launch.py --stop
-python3 launch.py --start --serveo       # Force Serveo for a new session
-python3 launch.py --restart --serveo     # Switch a running bridge to Serveo
-python3 launch.py --start --cloudflare   # Force Cloudflare for a new session
-python3 launch.py --restart --cloudflare # Switch a running bridge to Cloudflare
+mkdir -p "$HOME/bin"
+ln -s "$PWD/mac/remote" "$HOME/bin/remote"
+export PATH="$HOME/bin:$PATH"
 ```
+
+If you use `~/bin`, add the `export` line to `~/.zprofile` for future login shells, including interactive SSH sessions. You can instead link into an existing writable PATH directory such as `/opt/homebrew/bin`. Recreate the link if you move the checkout.
+
+## Daily use
+
+Run these commands from any directory in your terminal, SSH, or ShellHub:
+
+```sh
+remote                   # Open the arrow-key menu or print status
+remote --start           # Try TunnelRunner first, or show the current URL
+remote --restart         # Stop cleanly, then try TunnelRunner for a fresh URL
+remote --status
+remote --stop
+remote --start --serveo  # Force Serveo for a new session
+remote --restart --serveo # Switch a running bridge to Serveo
+```
+
+From the repository root, `python3 launch.py` and `python3 launch.py --start` also work.
 
 The menu displays Active/Inactive and the current URL, refreshing automatically.
 Inactive: Start / Restart / Close. Active: Stop / Restart / Close. Close (also Esc/Q/Ctrl+C)
@@ -117,10 +135,10 @@ An idle native capture app can remain after `--stop`; capture stops when its soc
 
 Starting needs a personal access key from Nick; without one it prints
 `Missing key. Ask Nick for an access key.` Paste the key with
-`python3 launch.py --set-key`. See [../docs/ACCESS-KEYS.md](../docs/ACCESS-KEYS.md).
+`remote --set-key`. See [../docs/ACCESS-KEYS.md](../docs/ACCESS-KEYS.md).
 
 This folder shares a repository with the Windows version (`../windows`). From a
-clone, `python3 launch.py --check-updates` and `python3 launch.py --upgrade`
+clone, `remote --check-updates` and `remote --upgrade`
 fast-forward `main` only when `mac/` (or the shared `access/` list) changed.
 Upgrade refuses local commits, uncommitted changes and a running bridge.
 

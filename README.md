@@ -4,16 +4,17 @@ Browser remote desktop for Nick's computers, in two separate versions:
 
 | Folder | Version | Start | Update |
 | --- | --- | --- | --- |
-| [`windows/`](windows/README.md) | Windows 11 PC (UltraVNC + hardware video) | `remote` | `remote --upgrade` (menu: Update) |
-| [`mac/`](mac/README.md) | macOS (ScreenCaptureKit + VideoToolbox) | `python3 launch.py` | `python3 launch.py --upgrade` |
+| [`windows/`](windows/README.md) | Windows 11 PC (UltraVNC + hardware video) | `remote --start` | `remote --upgrade` (menu: Update) |
+| [`mac/`](mac/README.md) | macOS (ScreenCaptureKit + VideoToolbox) | `remote --start` | `remote --upgrade` |
+
+After [Windows setup](#windows-quick-start-friends) or [installing the Mac command](mac/README.md#install-the-remote-command), run `remote --start` from any directory, including in an SSH or ShellHub terminal. From the repository root, `python launch.py --start` (Windows), `launch.cmd --start` (Windows CMD), and `python3 launch.py --start` (Mac) also work. Run `remote` on its own to open the menu in an interactive terminal.
 
 Each version's update command only follows changes in its own folder (plus the
 shared revocation list in `access/`). A Mac-only change never prompts or changes
 a Windows install, and the reverse.
 
-Both versions use **TunnelRunner** (a direct-to-home `https://<random>.personal.serverregister.link`
-URL, DNS-only, no Cloudflare proxy) by default. Serveo is opt-in only
-(`--serveo`); it is never used automatically. Viewers only need a browser.
+Both versions try **TunnelRunner** first. Its HTTPS URL is direct-to-home and DNS-only.
+On Windows, Serveo requires `--serveo`. On Mac, the launcher can try Serveo if TunnelRunner is unavailable. Viewers only need a browser.
 
 ## Windows quick start (friends)
 
@@ -82,7 +83,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 The repair stops the bridge, backs up configuration to your temporary folder, resets tracked files to GitHub main, finishes setup and starts the bridge. A folder without a usable clone is converted to a fresh Git checkout. The reset replaces changes to tracked source files. If you have more than one install, run the command from the intended folder or set `RD_ROOT` to that folder.
 
-**Windows 0.5.17** checks and repairs missing fast desktop components on Update and Start. Fresh installs enable fast desktop at 1080p60. Existing VNC-only preferences are kept. See the [Windows changelog](windows/README.md).
+**0.5.18** restores the repository-root launch commands and adds a Mac `remote` command for use from any directory. See the [Windows changelog](windows/README.md#0518) and [Mac changelog](mac/README.md#repository-0518).
 
 ## Access key
 
@@ -92,8 +93,7 @@ Both versions refuse to start without an access key from Nick:
 Missing key. Ask Nick for an access key. When you have one, run this app with --set-key and paste it, or pass it on the same line.
 ```
 
-Got a key? Run `remote --set-key` (Windows) or `python3 launch.py --set-key` (Mac)
-and paste it, or pass the key on the same line. Keys are personal; don't share them. See
+Got a key? Run `remote --set-key` and paste it, or pass the key on the same line. Keys are personal; don't share them. See
 [docs/ACCESS-KEYS.md](docs/ACCESS-KEYS.md) for how keys work, how Nick issues and
 revokes them, and the planned tunnel broker.
 

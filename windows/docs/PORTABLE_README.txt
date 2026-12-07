@@ -7,9 +7,9 @@ REMOTE DESKTOP - WINDOWS 11 SETUP
 3. Choose and confirm a NEW bridge password when asked. Input is hidden.
    Setup downloads and installs the needed dependencies; Internet is required.
    If Windows requests a restart, restart before testing remote access.
-4. Open a NEW terminal or SSH connection and run remote from any directory.
+4. Open a NEW terminal or SSH connection and run remote --start from any directory.
    Double-clicking launch.cmd or running python launch.py still works too.
-   Select Start, then open the printed https://...trycloudflare.com URL.
+   Open the printed HTTPS URL. Use remote --start --serveo to select Serveo.
    Enter your new bridge password. Windows sign-in uses this PC's own account.
 
 Requires x64 Windows 11, administrator access, and Internet access for setup
@@ -22,9 +22,8 @@ Setup installs Python 3.12 x64 if needed, a private .venv and Python packages,
 Microsoft Visual C++ x64 runtime, a local cloudflared executable, UltraVNC as a
 manual Windows service, Sunshine/Moonlight, and the display helper. Third-party
 installers/releases are SHA-256 checked. UltraVNC and signed installers also
-have publisher checks. No Cloudflare account or saved tunnel credentials are
-needed. No router port forwarding, Windows password collection, SSH server,
-or Wake-on-LAN setup is performed.
+have publisher checks. The default direct connection needs TCP 8444 reachable
+from the Internet. Setup does not configure SSH or Wake-on-LAN.
 
 The PreVNC-ConsoleAgent scheduled task runs idle at logon for the account that
 runs setup. Starting the bridge prepares the unlocked fast desktop and keeps
@@ -45,7 +44,7 @@ Setup uses the old remote command or console task to locate the installation.
 It also recognizes older Remote Desktop batch launchers on PATH. Setup puts
 the repaired command first on your user PATH and backs up known superseded
 launchers in its command directory. It does not delete unrelated commands.
-In a new SSH session, run remote --version: this ZIP should report 0.5.17.
+In a new SSH session, run remote --version: this ZIP should report 0.5.18.
 Plain remote opens the interactive menu; Start shows this run's tunnel URL.
 For routine upgrades, choose Update in the menu. Update and Start check the
 private Python environment, video and VNC files, and your console task. Missing
