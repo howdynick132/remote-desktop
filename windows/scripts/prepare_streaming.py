@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+STREAMING_DEFAULTS = ROOT / "config" / "streaming.example.json"
 sys.path.insert(0, str(ROOT))
 from pre_vnc.display import atomic_json  # noqa: E402
 
@@ -176,23 +178,12 @@ def prepare(*, preserve_local_state=False) -> None:
     sunshine_config.write_text(
         "\n".join(f"{key} = {value}" for key, value in values.items()) + "\n", encoding="utf-8"
     )
-    atomic_json(
-        streaming_path,
-        {
-            "enabled": True,
-            "keep_fast_desktop_ready": True,
-            "width": 1920,
-            "height": 1080,
-            "fps": 60,
-            "bitrate_kbps": 20000,
-            "preserve_refresh_rate": True,
-            "agent_port": 6082,
-            "backend": "http://127.0.0.1:6083",
-            "identity": "bridge",
-            # Fill new defaults without resetting any older/custom preference.
-            **existing,
-        },
-    )
+    if not (preserve_local_state and streaming_path.is_file()):
+        defaults = json.loads(STREAMING_DEFAULTS.read_text(encoding="utf-8-sig"))
+        defaults.pop("_note", None)
+        if port := os.environ.get("PREVNC_AGENT_PORT"):
+            defaults["agent_port"] = int(port)
+        atomic_json(streaming_path, {**defaults, **existing})
     print("Prepared local streaming config. No display or service changes.")
 
 

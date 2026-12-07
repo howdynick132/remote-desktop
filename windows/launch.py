@@ -27,6 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
 LAUNCH_CHILD = "PREVNC_LAUNCH_CHILD"
 UPDATE_COMPLETED = "PREVNC_MENU_UPDATE_COMPLETED"
+HANDOFF_COMMANDS = ([], ["--upgrade"], ["--start"])
 
 if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
     print("Remote Desktop " + json.loads((PROJECT_ROOT / "project.json").read_text())["version"])
@@ -92,6 +93,9 @@ def forward_to_project_python() -> int:
             subprocess.run([str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), "--resume-bridge"],
                            env={**os.environ, LAUNCH_CHILD: "1"})
         if sys.argv[1:]:
+            if sys.argv[1:] == ["--start"]:
+                updated = True
+                continue
             print(update_bar(4, 'Update complete. Dependencies verified; preferences kept.'), flush=True)
             return 0
         updated = True
@@ -99,7 +103,7 @@ def forward_to_project_python() -> int:
 
 if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
         and os.environ.get(LAUNCH_CHILD) != "1"
-        and (sys.argv[1:] in ([], ["--upgrade"])
+        and (sys.argv[1:] in HANDOFF_COMMANDS
              or Path(sys.executable).resolve() != VENV_PYTHON.resolve())):
     raise SystemExit(forward_to_project_python())
 
@@ -123,7 +127,7 @@ def resume_pending_dependency_install(root):
     return True
 
 
-if __name__ == '__main__' and sys.argv[1:] in ([], ['--upgrade']):
+if __name__ == '__main__' and sys.argv[1:] in HANDOFF_COMMANDS:
     if resume_pending_dependency_install(PROJECT_ROOT):
         from pre_vnc.updater import DEPENDENCY_HANDOFF_EXIT
         raise SystemExit(DEPENDENCY_HANDOFF_EXIT)
@@ -138,7 +142,16 @@ if __name__ == '__main__' and sys.argv[1:] == ['--update']:
         raise SystemExit(f'Bridge update failed: {exc}') from exc
     raise SystemExit(0)
 
-from aiohttp import web  # noqa: E402
+try:
+    from aiohttp import web
+except ImportError:
+    if (__name__ != "__main__" or os.name != "nt" or sys.argv[1:] not in HANDOFF_COMMANDS
+            or os.environ.get(UPDATE_COMPLETED) == "1"):
+        raise
+    from pre_vnc.updater import DEPENDENCY_HANDOFF_EXIT, install_state, save_install_state
+
+    save_install_state(PROJECT_ROOT, {**install_state(PROJECT_ROOT), "pending": True})
+    raise SystemExit(DEPENDENCY_HANDOFF_EXIT) from None
 
 from pre_vnc.config import ConfigurationError, Settings, load_settings  # noqa: E402
 from pre_vnc.gateway import create_app, STREAMING_KEY  # noqa: E402
@@ -151,7 +164,7 @@ from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
 from pre_vnc.direct import DirectUnavailable, ensure_firewall, listen_port, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
 from pre_vnc.updater import (  # noqa: E402
-    DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, require_dependencies_ready,
+    DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, repair_installation, require_dependencies_ready,
 )
 
 URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
@@ -865,6 +878,7 @@ def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
         return
     require_key(root)
     require_dependencies_ready(root)
+    repair_installation(root)
     print('Starting bridge in background. Getting URL...', flush=True)
     previous = read_state(root).get('instance')
     command = [str(VENV_PYTHON), str(root / 'launch.py'), '--worker']
@@ -990,6 +1004,8 @@ def main() -> None:
         elif args.worker or args.foreground:
             if args.foreground:
                 require_key(root)
+                require_dependencies_ready(root)
+                repair_installation(root)
             asyncio.run(worker_main(root, args.skip_ultravnc_preflight, args.tunnel))
         elif args.stop:
             stop_background(root)

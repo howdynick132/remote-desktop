@@ -163,16 +163,9 @@ _TASK_STATE = r"""
 $ErrorActionPreference = 'Stop'
 $taskState = 'Unavailable'
 try {
-    $task = Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\'
-    $actions = @($task.Actions)
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $expected = Join-Path $env:REMOTE_DIAG_ROOT '.venv\Scripts\pythonw.exe'
-    if ($actions.Count -ne 1 -or !$actions[0].Execute -or $actions[0].Execute.Trim('"') -ne $expected -or
-        $actions[0].Arguments -ne '-m pre_vnc.console_agent' -or
-        $task.Principal.UserId -notin @($identity.Name, $identity.User.Value, ($identity.Name -split '\\')[-1])) {
-        $taskState = 'Different installation or user'
-    } else { $taskState = [string]$task.State }
-} catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { $taskState = 'Missing' } }
+    . (Join-Path $env:REMOTE_DIAG_ROOT 'scripts\remote_paths.ps1')
+    $taskState = Get-ConsoleTaskState $env:REMOTE_DIAG_ROOT
+} catch {}
 """
 _WINDOWS_STATE = _TASK_STATE + r"""
 $serviceState = 'Unavailable'

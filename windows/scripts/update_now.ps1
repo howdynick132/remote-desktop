@@ -5,10 +5,8 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $env:GIT_TERMINAL_PROMPT = '0'
 $env:GCM_INTERACTIVE = 'never'
-$env:SETUP_NO_PAUSE = '1'
 $repository = 'https://github.com/howdynick132/remote-desktop.git'
 $powershell = Join-Path $PSHOME 'powershell.exe'
-$cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
 $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
 
 function Quote-NativeArgument([string]$Value) {
@@ -21,9 +19,7 @@ function Invoke-Native([string]$File, [string[]]$Arguments, [int]$Seconds, [swit
     $info.FileName = $File
     $info.WorkingDirectory = $root
     $info.UseShellExecute = $false
-    $info.Arguments = if ($File -eq $cmd) { '/d /c setup.cmd' } else {
-        ($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
-    }
+    $info.Arguments = ($Arguments | ForEach-Object { Quote-NativeArgument $_ }) -join ' '
     if ($Capture) {
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
@@ -233,15 +229,7 @@ try {
         Move-Item -LiteralPath $manifest -Destination (Join-Path $work 'package-manifest.json')
     }
     $python = Join-Path $app '.venv\Scripts\python.exe'
-    if ($env:RD_NO_START -eq '1' -or (Test-Path -LiteralPath (Join-Path $app '.venv')) -or
-        (Test-Path -LiteralPath (Join-Path $app 'config\access-key.txt') -PathType Leaf)) {
-        Invoke-Native $powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'setup.ps1'), '-UpdateOnly', '-RepairStreaming') 360
-    }
-    else {
-        # cmd /c uses its own quoting rules. The command is relative to $root,
-        # so the argument has no embedded path to quote or expand.
-        Invoke-Native $cmd @('/d', '/c', 'setup.cmd') 900
-    }
+    Invoke-Native $powershell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'setup.ps1'), '-UpdateOnly') 450
     $version = (Get-Content -LiteralPath (Join-Path $app 'project.json') -Raw | ConvertFrom-Json).version
     if ($env:RD_NO_START -ne '1') {
         $installer = Join-Path $app 'scripts\install_command.ps1'

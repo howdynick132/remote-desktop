@@ -40,3 +40,41 @@ function Test-RelocationTask($Task, [string]$Previous) {
     $me = [Security.Principal.WindowsIdentity]::GetCurrent()
     return ($Task.Principal.UserId -in @($me.Name,$me.User.Value))
 }
+
+function Get-ConsoleTaskName {
+    if (!$env:PREVNC_CONSOLE_TASK) { return 'PreVNC-ConsoleAgent' }
+    if ($env:PREVNC_CONSOLE_TASK -notmatch '^PreVNC-ConsoleAgent-[a-zA-Z0-9-]{1,40}$') {
+        throw 'Invalid console agent task name.'
+    }
+    return $env:PREVNC_CONSOLE_TASK
+}
+
+function Test-ConsoleTaskOwner($Task, [string]$Root) {
+    $actions = @($Task.Actions)
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    return ($actions.Count -eq 1 -and $actions[0].WorkingDirectory -and
+        $actions[0].WorkingDirectory.TrimEnd('\') -eq $Root.TrimEnd('\') -and
+        $Task.Principal.UserId -in @($identity.Name, $identity.User.Value, $identity.Name.Split([char]'\')[-1]) -and
+        $Task.Principal.LogonType -eq 'Interactive' -and $Task.Principal.RunLevel -eq 'Limited')
+}
+
+function Get-ConsoleTaskState([string]$Root) {
+    try { $task = Get-ScheduledTask -TaskName (Get-ConsoleTaskName) -TaskPath '\' -ErrorAction Stop }
+    catch {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return 'Missing' }
+        return 'Unavailable'
+    }
+    if (!(Test-ConsoleTaskOwner $task $Root)) { return 'Different installation or user' }
+    if ($task.State -eq 'Disabled') { return 'Disabled' }
+    $action = @($task.Actions)[0]
+    if (!$action.Execute -or $action.Execute.Trim('"') -ne (Join-Path $Root '.venv\Scripts\pythonw.exe') -or
+        $action.Arguments -ne '-m pre_vnc.console_agent') { return 'Needs repair' }
+    return [string]$task.State
+}
+
+function Test-NoVncFiles([string]$Root) {
+    foreach ($relative in @('core\rfb.js','core\websock.js','vendor\pako\lib\zlib\inflate.js')) {
+        if (!(Test-Path -LiteralPath (Join-Path $Root $relative) -PathType Leaf)) { return $false }
+    }
+    return $true
+}

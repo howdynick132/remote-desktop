@@ -4,6 +4,12 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.17
+
+- Update verifies and repairs the Windows installation for Git checkouts and signed releases. Start checks the installation and provisions missing components before opening the bridge.
+- Fresh installations get fast desktop enabled with the 1080p60 profile. The viewer shows fast desktop preparation when the engine is available.
+- Repairs keep explicit VNC-only settings, access keys, passwords and pairing. Update checks that the interactive console task belongs to the current Windows account and installation.
+
 ### 0.5.16
 
 - The viewer waits for a visible VNC image before showing Connected. It displays capture, encoder, pairing, and UltraVNC errors or a first-frame timeout when video fails, and falls back to VNC when fast video fails.

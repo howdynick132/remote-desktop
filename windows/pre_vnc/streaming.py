@@ -465,9 +465,10 @@ class StreamingController:
             return
 
         def start_task():
-            commands = [["schtasks.exe", "/Run", "/TN", "PreVNC-ConsoleAgent"]]
+            task_name = os.environ.get("PREVNC_CONSOLE_TASK") or "PreVNC-ConsoleAgent"
+            commands = [["schtasks.exe", "/Run", "/TN", task_name]]
             if restart:
-                commands.insert(0, ["schtasks.exe", "/End", "/TN", "PreVNC-ConsoleAgent"])
+                commands.insert(0, ["schtasks.exe", "/End", "/TN", task_name])
             for command in commands:
                 subprocess.run(
                     command,

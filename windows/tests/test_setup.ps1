@@ -268,9 +268,12 @@ function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @(), [
     if ($CommandArguments -contains 'pre_vnc.updater') {
         Assert ((Get-Location).Path -eq $SetupRoot) 'receipt command uses the installed target as working directory'
     }
-    if ([IO.Path]::GetFileName($File) -eq 'install_streaming.ps1' -and $script:simulateStreamingFailure) {
-        [IO.File]::WriteAllText((Join-Path $SetupRoot 'config\streaming.json'), '{"enabled":true,"fps":1}')
-        throw 'simulated streaming installer failure'
+    if ([IO.Path]::GetFileName($File) -eq 'install_streaming.ps1') {
+        if ($script:simulateStreamingFailure) { throw 'simulated streaming installer failure' }
+        if ($streamingPath -and !(Test-Path -LiteralPath $streamingPath)) {
+            [IO.File]::WriteAllText($streamingPath, '{"enabled":true}')
+        }
+        $script:provisioned = $true
     }
     if ($CommandArguments -contains 'venv') {
         $directory = Join-Path $SetupRoot '.venv\Scripts'
@@ -300,6 +303,20 @@ $streamingPath = Join-Path $sandbox 'config\streaming.json'
 $customStreaming = [Text.UTF8Encoding]::new($false).GetBytes("{`"enabled`":true,`"fps`":120,`"bitrate_kbps`":40000,`"custom`":`"keep exact bytes`"}`r`n")
 [IO.File]::WriteAllBytes($streamingPath, $customStreaming)
 $privateAcl = (Get-Acl -LiteralPath $secretPath).Sddl
+$script:provisioned = $false
+$script:taskState = 'Missing'
+function Get-ConsoleTaskState($Root) { $script:taskState }
+function Invoke-SetupPythonProbe([string]$File, [string]$Code) {
+    if ($Code.Contains("print('ready')")) {
+        if ($script:provisioned) { return 'ready' }
+        return
+    }
+    if (!(Test-Path -LiteralPath $streamingPath)) { return 'stream_unconfigured' }
+    if (!(Get-Content $streamingPath -Raw | ConvertFrom-Json).enabled) { return 'stream_off' }
+    if ($Code.Contains('streaming_digest') -or !$script:provisioned) { return 'sunshine_missing' }
+    return 'healthy'
+}
+
 Remove-Item -LiteralPath (Join-Path $sandbox 'vendor\tools\caddy.exe'), (Join-Path $sandbox 'vendor\tools\caddy.sha256') -Force -ErrorAction SilentlyContinue
 $script:events.Clear()
 Invoke-RemoteDesktopSetup
@@ -340,6 +357,25 @@ Assert ($script:events.Count -eq 0) 'concurrent installer did not reach pip or c
 $UpdateOnly = $false
 $PreVncOnly = $false
 Write-Host 'PASS: automatic dependency updates, settings/ACL preservation, disabled-streaming preference and interrupted-install safety (external installers mocked).'
+
+# Start uses HealthOnly and exercises the same inspection and provisioning as UpdateOnly.
+$HealthOnly = $true
+$UpdateOnly = $false
+Remove-Item -LiteralPath $streamingPath
+$script:provisioned = $false
+$script:taskState = 'Missing'
+$script:events.Clear()
+Invoke-RemoteDesktopUserUpdate
+Assert ((Get-Content -LiteralPath $streamingPath -Raw | ConvertFrom-Json).enabled) 'Start enables fast desktop on a fresh clone'
+Assert (($script:events -join "`n").Contains('install_streaming.ps1')) 'Start provisions missing vendor engines'
+Assert (($script:events -join "`n").Contains('install_console_agent.ps1')) 'Start repairs the missing console task'
+$script:taskState = 'Running'
+function Test-NoVncFiles($Root) { return $true }
+$script:events.Clear()
+Invoke-RemoteDesktopUserUpdate
+Assert ($script:events.Count -eq 0) 'healthy Start performs no installation'
+$HealthOnly = $false
+
 
 # Plain setup.cmd must upgrade installations from BEFORE receipt-based Update.
 Set-Item -Path Function:\Test-ExistingInstallation -Value $detectExistingInstallation

@@ -323,10 +323,14 @@ def serve(root: Path):
     # Reserve IPC BEFORE app startup/recover(). A duplicate scheduled worker
     # must never restore another live worker's display journal before failing
     # to bind its port.
+    from .video_status import streaming_settings
+
+    config, _ = streaming_settings(root)
+    port = config.get("agent_port", 6082)
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
     try:
-        listener.bind(("127.0.0.1", 6082))
+        listener.bind(("127.0.0.1", port))
     except OSError as exc:
         listener.close()
         logging.info("Console worker already running or IPC port unavailable: %s", exc)
