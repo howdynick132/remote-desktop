@@ -26,6 +26,7 @@ from .display import DisplayLease
 from .engines import Engines
 from .cursor_state import CursorSampler
 from .microphone_channel import agent_microphone
+from .video_status import ISSUES, VideoError, record_issue
 
 
 class OwnerHandle:
@@ -70,6 +71,7 @@ class ConsoleAgent:
         self.lock = asyncio.Lock()
         self.session = {}
         self.error: str | None = None
+        self.video_issue: str | None = None
         self.preparing = False
         self.prepare_started = 0.0
         self.microphone_socket = None
@@ -85,6 +87,7 @@ class ConsoleAgent:
                 "preparing": self.preparing,
                 "engine_alive": self.engines.alive(),
                 "error": self.error,
+                "video_issue": self.video_issue,
                 "host_id": self.engines.host_id,
                 "app_id": self.engines.app_id,
                 "cursor_protocol": 1,
@@ -122,21 +125,31 @@ class ConsoleAgent:
         async with self.lock:
             if self.owner:
                 raise web.HTTPConflict(text="A stream already owns the console")
-            session = await asyncio.to_thread(self.display.session)
+            try:
+                session = await asyncio.to_thread(self.display.session)
+            except Exception as exc:
+                record_issue("display_probe")
+                raise web.HTTPServiceUnavailable(text=ISSUES["display_probe"]) from exc
+            if session.get("worker_session", session.get("session_id")) != session.get("session_id"):
+                raise web.HTTPServiceUnavailable(text=ISSUES["agent_session"])
             if not session.get("unlocked"):
-                raise web.HTTPConflict(text="Windows console is locked")
+                raise web.HTTPConflict(text=ISSUES["desktop_locked"])
             self.owner_nonce = body["nonce"]
             self.last_ping = time.monotonic()
             self.preparing = True
             self.prepare_started = time.monotonic()
             self.error = None
+            self.video_issue = None
+            stage = "stream_prepare"
             try:
                 self.owner = OwnerHandle(int(body["owner_pid"]))
                 # Pairing/encoder preflight can fail transiently. Complete it
                 # before touching the display, not once per failed mode cycle.
                 engine_started = time.monotonic()
+                stage = "native_timeout"
                 engine = await asyncio.wait_for(self.engines.start(), timeout=45)
                 engine_ready = time.monotonic()
+                stage = "display_mode"
                 game_options = {}
                 if body.get("game_width") and body.get("game_height"):
                     game_options = {"game_width": int(body["game_width"]), "game_height": int(body["game_height"])}
@@ -164,9 +177,17 @@ class ConsoleAgent:
                      }}
                 )
             except Exception as exc:
-                self.error = str(exc) or type(exc).__name__
-                await self._release()
-                raise web.HTTPServiceUnavailable(text=self.error) from exc
+                self.video_issue = exc.code if isinstance(exc, VideoError) else (
+                    "stream_prepare" if stage == "native_timeout" and not isinstance(exc, TimeoutError) else stage
+                )
+                if stage == "display_mode" and "no active" in str(exc).lower():
+                    self.video_issue = "display_inactive"
+                self.error = ISSUES[self.video_issue]
+                record_issue(self.video_issue)
+                try:
+                    await self._release()
+                finally:
+                    raise web.HTTPServiceUnavailable(text=self.error) from exc
             finally:
                 self.preparing = False
 
@@ -222,7 +243,16 @@ class ConsoleAgent:
     async def watch(self):
         while True:
             try:
-                self.session = await asyncio.to_thread(self.display.session)
+                try:
+                    self.session = await asyncio.to_thread(self.display.session)
+                except Exception:
+                    self.session = {"unlocked": False}
+                    if self.video_issue != "display_probe":
+                        record_issue("display_probe")
+                    self.video_issue = "display_probe"
+                    raise
+                if self.video_issue == "display_probe":
+                    self.video_issue = self.error = None
                 if self.owner:
                     reason = None
                     if not self.owner.alive():
@@ -243,8 +273,9 @@ class ConsoleAgent:
                             await self._release()
                     elif not invalid:
                         await asyncio.to_thread(self.display.heartbeat)
-            except Exception as exc:
-                self.error = str(exc)
+            except Exception:
+                self.video_issue = self.video_issue or "display_mode"
+                self.error = ISSUES[self.video_issue]
                 # Never renew a broken guard. It will restore independently.
                 if self.owner and not self.lock.locked():
                     async with self.lock:

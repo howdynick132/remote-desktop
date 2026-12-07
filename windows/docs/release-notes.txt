@@ -1,9 +1,10 @@
-Windows Remote Desktop 0.5.15
+Windows Remote Desktop 0.5.16
 
-- Setup and Git repair rebuild a missing or broken private Python environment,
-  including environments that failed with "No pyvenv.cfg file". They use a
-  base Python 3.12 x64 installation and provision the pinned Python when needed.
-- Repair preserves an existing access key and recovers missing settings from
-  the newest previous repair backup that contains a key.
-- Moving an installation carries its access key forward. Repair recognizes the
-  current install folder and surfaces bridge startup failures.
+- The browser waits for a visible VNC desktop before reporting Connected.
+  Video startup, capture, encoder, pairing and UltraVNC errors are visible.
+  A failed fast desktop attempt returns to VNC recovery while it retries.
+- Run remote --diagnose for a shareable GPU, component, console task, service
+  and video-error report. Remote status also shows recent video errors.
+- The Git repair command restores missing fast desktop files and attempts
+  to repair the current user's console task while preserving explicit VNC-only
+  settings and existing credentials.

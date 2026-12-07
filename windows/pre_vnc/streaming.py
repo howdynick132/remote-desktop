@@ -17,6 +17,7 @@ import aiohttp
 
 from .performance import sanitize_health
 from .display import atomic_json
+from .video_status import ISSUES, VideoError, console_task_state, engine_install_issue, record_issue, streaming_settings
 
 LOG = logging.getLogger(__name__)
 BROWSER_LEASE_SECONDS = 30
@@ -27,10 +28,7 @@ IPC_GRACE_SECONDS = 10
 class StreamingController:
     def __init__(self, root: Path):
         self.root = root
-        path = root / "config" / "streaming.json"
-        self.config = (
-            json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"enabled": False}
-        )
+        self.config, self.issue = streaming_settings(root)
         self.enabled = self.config.get("enabled", False)
         self.client: aiohttp.ClientSession | None = None
         self.task: asyncio.Task | None = None
@@ -38,7 +36,7 @@ class StreamingController:
         self.owner_session: str | None = None
         self.last_browser_ping = 0.0
         self.phase = "recovery"
-        self.reason = "Gaming is disabled" if not self.enabled else "Waiting for console agent"
+        self.reason = ISSUES[self.issue] if self.issue else "Waiting for capture agent"
         self.status: dict = {}
         self.stream_info: dict = {}
         self.lock = asyncio.Lock()
@@ -77,20 +75,36 @@ class StreamingController:
     async def start(self):
         if not self.enabled:
             return
+        issue = engine_install_issue(self.root)
+        if issue:
+            self.enabled = False
+            self.set_issue(issue)
+            return
         try:
             secret = json.loads(
-                (self.root / "logs" / "runtime" / "engine-secrets.json").read_text(encoding="utf-8")
+                (self.root / "logs" / "runtime" / "engine-secrets.json").read_text(encoding="utf-8-sig")
             )
-        except (OSError, ValueError):
+            token = secret["agent_token"]
+            if not isinstance(token, str) or not token or not token.isascii() or not all(
+                char.isalnum() or char in "-_" for char in token
+            ):
+                raise ValueError("Invalid console agent credentials")
+        except (OSError, ValueError, KeyError, TypeError):
             # An optional gaming setup issue must never strand Winlogon access.
             self.enabled = False
-            self.reason = "Gaming setup unavailable; PreVNC remains available"
+            self.set_issue("stream_secrets")
             return
         self.client = aiohttp.ClientSession(
-            headers={"Authorization": "Bearer " + secret["agent_token"]},
+            headers={"Authorization": "Bearer " + token},
             timeout=aiohttp.ClientTimeout(total=45),
         )
         self.task = asyncio.create_task(self._watch())
+
+    def set_issue(self, code):
+        if code != self.issue:
+            record_issue(code)
+        self.issue = code
+        self.reason = ISSUES[code]
 
     async def agent(self, method, path, body=None):
         assert self.client
@@ -101,8 +115,19 @@ class StreamingController:
             json=body,
             timeout=aiohttp.ClientTimeout(total=65 if path == "/prepare" else 3),
         ) as response:
+            if response.status == 403:
+                raise VideoError("agent_auth")
             if response.status >= 400:
-                raise RuntimeError((await response.text())[:300])
+                reason = (await response.text())[:300]
+                code = next((code for code, text in ISSUES.items() if text == reason), None)
+                if code:
+                    raise VideoError(code)
+                if path == "/prepare":
+                    raise RuntimeError(
+                        "The capture agent is busy" if response.status == 409 else
+                        "The capture agent could not prepare video"
+                    )
+                raise RuntimeError("The capture agent rejected the request")
             return await response.json()
 
     def public_state(self):
@@ -116,7 +141,8 @@ class StreamingController:
             "client_health": ({**self.client_health,
                 'ageMs': round((time.monotonic() - self.client_health_at) * 1000)}
                 if self.client_health else None),
-            "reason": self.reason,
+            "reason": ISSUES[self.issue] if self.issue else self.reason,
+            "video_issue": ISSUES[self.issue] if self.issue else None,
             "unlocked": self.status.get("session", {}).get("unlocked", False),
             # An agent HTTP response is not yet a console-state observation.
             # Startup session={} must not flash a Winlogon/recovery renderer.
@@ -136,7 +162,7 @@ class StreamingController:
 
     async def prepare(self, session: str, client_id=None):
         if not self.enabled:
-            raise RuntimeError("Gaming is disabled")
+            raise VideoError(self.issue or "stream_off")
         async with self.lock:
             if self.closing or self.warmup_suspended:
                 raise RuntimeError('Fast desktop is activating or stopping')
@@ -184,13 +210,22 @@ class StreamingController:
         self.nonce = secrets.token_hex(24)
         self.phase = 'preparing'
         self.reason = 'Preparing fast desktop in the background'
-        self.stream_info = await self.agent('POST', '/prepare', {
-            'owner_pid': self.owner_pid, 'nonce': self.nonce,
-            'width': self.config.get('host_width', self.config.get('width', 1920)),
-            'height': self.config.get('host_height', self.config.get('height', 1080)),
-            'game_width': self.config.get('game_width', 0),
-            'game_height': self.config.get('game_height', 0),
-        })
+        try:
+            self.stream_info = await self.agent('POST', '/prepare', {
+                'owner_pid': self.owner_pid, 'nonce': self.nonce,
+                'width': self.config.get('host_width', self.config.get('width', 1920)),
+                'height': self.config.get('host_height', self.config.get('height', 1080)),
+                'game_width': self.config.get('game_width', 0),
+                'game_height': self.config.get('game_height', 0),
+            })
+        except (OSError, asyncio.TimeoutError) as exc:
+            failure = VideoError("native_timeout" if isinstance(exc, asyncio.TimeoutError) else "agent_unavailable")
+            self.set_issue(failure.code)
+            raise failure from exc
+        except VideoError as exc:
+            self.set_issue(exc.code)
+            raise
+        self.issue = None
         timings = self.stream_info.get('prepare_timings_ms', {})
         LOG.info('Native fast desktop ready; viewer_present=%s engine_ms=%s display_ms=%s',
                  bool(self.owner_session), timings.get('engine'), timings.get('display'))
@@ -333,8 +368,15 @@ class StreamingController:
                     await self.restore(reason="Windows console session changed")
                 await self.ensure_console_agent(restart=True)
                 self.status = {}
-                self.reason = "Moving console worker to the active Windows session"
+                self.set_issue("agent_session")
                 return
+            native_issue = status.get("video_issue")
+            if native_issue not in ISSUES:
+                native_issue = None
+            if session.get("unlocked") is False and not self.nonce:
+                self.set_issue(native_issue or "desktop_locked")
+            elif self.issue and (self.issue.startswith("agent_") or self.issue in {"desktop_locked", "display_probe"}):
+                self.issue = None
             if self.nonce:
                 reason = None
                 if not session.get('unlocked'):
@@ -342,6 +384,8 @@ class StreamingController:
                 elif status.get('engine_alive') is False or status.get('active') is False:
                     reason = status.get('error') or 'Native video engine exited'
                 if reason and not self.lock.locked():
+                    self.set_issue("desktop_locked" if not session.get("unlocked") else
+                                   native_issue or "native_exit")
                     await self.restore(reason=reason)
                     self.next_warm_attempt = time.monotonic() + 2
                     return
@@ -386,10 +430,10 @@ class StreamingController:
                 # Cold unlocked startup should not wait out the active-stream
                 # grace period before starting its missing interactive task.
                 self.status = {}
-                await self.ensure_console_agent()
-            if now - self.ipc_failed_at >= IPC_GRACE_SECONDS:
+            if not self.nonce or now - self.ipc_failed_at >= IPC_GRACE_SECONDS:
                 self.status = {}
-                self.reason = "Console agent unavailable: " + str(exc)[:200]
+                if self.issue not in {"agent_task_missing", "agent_task_disabled", "agent_task_other"}:
+                    self.set_issue(exc.code if isinstance(exc, VideoError) else "agent_unavailable")
                 if self.nonce and not self.lock.locked():
                     with contextlib.suppress(Exception):
                         await self.restore(reason=self.reason)
@@ -410,6 +454,15 @@ class StreamingController:
         if os.name != "nt" or now - self.last_agent_restart < 15:
             return
         self.last_agent_restart = now
+
+        task = await asyncio.to_thread(console_task_state, self.root)
+        issue = {"Missing": "agent_task_missing", "Disabled": "agent_task_disabled",
+                 "Different installation or user": "agent_task_other"}.get(task)
+        if issue:
+            self.set_issue(issue)
+            return
+        if task not in {"Ready", "Running", "Queued"}:
+            return
 
         def start_task():
             commands = [["schtasks.exe", "/Run", "/TN", "PreVNC-ConsoleAgent"]]

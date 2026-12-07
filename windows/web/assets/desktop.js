@@ -1,4 +1,3 @@
-import RFB from "/novnc/core/rfb.js";
 import { createGaming, preloadGaming } from './gaming.js';
 import { SessionPolicy } from './session-policy.js';
 import { setupCursorSettings } from './cursor-toggle.js';
@@ -6,6 +5,7 @@ import { setupMicrophone } from './microphone.js';
 import { TopEdge } from './top-edge.js';
 
 const screen=document.getElementById('screen'), status=document.getElementById('status');
+const videoNotice=document.getElementById('video-notice');
 const modeLabel=document.getElementById('connection-mode');
 const retryButton=document.getElementById('reconnect'), cadButton=document.getElementById('cad');
 const fullscreenButton=document.getElementById('fullscreen'), fullscreenHint=document.getElementById('fullscreen-hint');
@@ -17,6 +17,9 @@ document.querySelector('header .controls').prepend(controllerLabel);
 const policy=new SessionPolicy();
 const videoOnly=new URLSearchParams(location.search).has('video-only');
 let hintTimer, fullscreenBusy=false, rfb, retries=0, reconnectTimer;
+let loadingVnc=false, vncLoadFailed=false, vncStartedAt=0, vncConnectedAt=0, vncVisible=false;
+let vncProblem='', fastProblem='', stateProblem='';
+let fastImageSeen=false, fastBlackSince=0;
 let lastInputAt=0, lastFrameHash='', lastFrameChangeAt=0, staleReported=false;
 let gaming, gamingLayer, preparing=false, gamingEpoch=0, lastGamingInput=0;
 let stopping, polling=false, latestState={}, pendingCad=false;
@@ -62,30 +65,61 @@ async function requestJson(url,options={},timeout=4000){
     if(response.redirected && new URL(response.url).pathname==='/login'){
       location.assign('/login');throw new Error('Bridge password session expired');
     }
-    if(!response.ok)throw new Error((await response.text()).slice(0,200));
+    if(!response.ok){
+      const message=(await response.text()).slice(0,200);
+      const error=new Error(message);
+      if(url==='/api/bridge/start'&&response.status===503)error.bridgeMessage=message;
+      throw error;
+    }
     return await response.json();
   }finally{clearTimeout(timer);}
 }
 
 function endpoint(){return `${location.protocol==='https:'?'wss':'ws'}://${location.host}/websockify`;}
 function setStatus(text,state){status.textContent=text; status.dataset.state=state;}
+function showVideoNotice(){
+  const issues=[latestState.video_issue || fastProblem, latestState.vnc_issue || vncProblem, stateProblem];
+  videoNotice.textContent=issues.filter(Boolean).join(' · ');
+  videoNotice.hidden=!videoNotice.textContent||!!gaming?.frames;
+}
+function reportVideoIssue(code){
+  fetch('/api/diagnostic',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({code})}).catch(()=>{});
+}
 function controls(active){for(const id of ['mouse','audio','stats-toggle'])document.getElementById(id).hidden=!active;controllerLabel.hidden=!active;microphone.setAvailable(active);taskViewButton.disabled=!active;topEdge.setEnabled(active);}
 function needsRecovery(state=latestState){
   // Skip the slower renderer during a normal warm reconnect, but retain it
-  // for protected desktops, real host loss, or repeated media incompatibility.
-  return !state.host_ready||!state.unlocked||policy.pauseUntil>Date.now()||policy.failures>=2;
+  // for protected desktops, real host loss, or media incompatibility.
+  return !state.host_ready||!state.unlocked||policy.pauseUntil>Date.now()||policy.failures>0;
 }
-function connect(){
-  if(gaming || preparing || videoOnly || document.hidden)return;
+async function connect(){
+  if(gaming || preparing || loadingVnc || vncLoadFailed || videoOnly || document.hidden)return;
   clearTimeout(reconnectTimer);
   const previous=rfb;rfb=null;previous?.disconnect();
+  vncConnectedAt=0;vncVisible=false;lastFrameHash='';lastInputAt=0;
+  loadingVnc=true;
+  try{
+    const {default:RFB}=await import('/novnc/core/rfb.js');
+    if(gaming || preparing || document.hidden)return;
+    connectVnc(RFB);
+  }catch{
+    vncLoadFailed=true;vncProblem='VNC viewer failed to load. Check the noVNC installation.';
+    reportVideoIssue('vnc_assets');
+    if(!gaming&&!preparing)setStatus('VNC viewer unavailable','error');
+    showVideoNotice();
+  }finally{loadingVnc=false;}
+}
+function connectVnc(RFB){
   modeLabel.textContent='Login / recovery';
-  setStatus('Connecting','connecting');
+  setStatus('Connecting to VNC','connecting');
+  vncStartedAt=Date.now();
   const instance=new RFB(screen,endpoint());rfb=instance;
   instance.scaleViewport=true;instance.resizeSession=false;instance.focusOnClick=true;
   instance.addEventListener('connect',()=>{
+    if(rfb!==instance)return;
     retries=0;
-    if(!gaming && !preparing){setStatus('Connected','connected');instance.focus();}
+    vncConnectedAt=Date.now();
+    if(!gaming && !preparing){setStatus('Waiting for VNC image','connecting');instance.focus();}
     if(pendingCad){pendingCad=false;instance.sendCtrlAltDel();instance.focus();}
   });
   instance.addEventListener('disconnect',()=>{
@@ -93,7 +127,9 @@ function connect(){
     rfb=null;
     // Login can take arbitrarily long; never permanently abandon recovery.
     if(!gaming && !preparing){
-      setStatus('Reconnecting','connecting');
+      vncProblem='VNC browser connection closed; retrying.';
+      showVideoNotice();
+      setStatus('Reconnecting to VNC','connecting');
       reconnectTimer=setTimeout(connect,Math.min(5000,1000+retries++*250));
     }
   });
@@ -110,7 +146,7 @@ async function stopGaming(reason,failed=false,release=true){
   recoveries.push({at:Date.now(),reason,release});
   if(recoveries.length>20)recoveries.shift();
   gamingEpoch++;
-  if(failed)policy.failed();
+  if(failed){policy.failed();fastProblem=reason;showVideoNotice();}
   lastInputAt=0;lastFrameHash='';staleReported=false;
   const old=gaming;gaming=null;
   // Mark preparing until cleanup completes, so another start cannot overlap.
@@ -125,8 +161,10 @@ async function stopGaming(reason,failed=false,release=true){
       if(release)await action('stop').catch(()=>{});
     }finally{
       preparing=false;controls(false);statsPanel.hidden=true;
-      status.title=reason;setStatus(reason,'connecting');
-      if(!videoOnly&&needsRecovery())connect();
+      setStatus(reason,failed?'error':'connecting');
+      // Keep an existing recovery canvas visible while retrying fast video.
+      if(vncVisible&&rfb)setStatus('Connected · VNC','connected');
+      if(!rfb&&!videoOnly&&needsRecovery())void connect();
     }
   })();
   try{await stopping;}finally{stopping=null;}
@@ -134,8 +172,9 @@ async function stopGaming(reason,failed=false,release=true){
 async function startGaming(){
   if(gaming || preparing || stopping || document.hidden)return;
   const epoch=++gamingEpoch;
+  fastImageSeen=false;fastBlackSince=0;
   preparing=true;modeLabel.textContent='Fast desktop';
-  setStatus(latestState.host_ready?'Connecting to ready desktop':'Preparing 1080p60','connecting');
+  setStatus(latestState.host_ready?'Connecting to ready desktop':'Preparing 1080p 60','connecting');
   // Fetch/parse media modules while the native display/encoder prepares.
   // Catch here as well so a failed preload cannot create an unhandled rejection.
   preloadGaming().catch(()=>{});
@@ -157,20 +196,32 @@ async function startGaming(){
         if(epoch!==gamingEpoch || !gamingLayer)return;
         layer.style.visibility='visible';clearTimeout(reconnectTimer);
         const previous=rfb;rfb=null;previous?.disconnect();
+        vncVisible=false;fastProblem='';showVideoNotice();
         layer.focus({preventScroll:true});
         preparing=false;policy.succeeded();
         modeLabel.textContent='Fast desktop';setStatus('Connected · 1080p','connected');
         status.title='';controls(true);
       },
       status(text){if(epoch===gamingEpoch && !gaming?.frames)setStatus(text.replace('Using transport:','Connecting'),'connecting');},
-      error(reason){if(epoch===gamingEpoch && !stopping)void stopGaming(reason,true,false);}
+      error(_reason,code='fast_decode'){
+        if(epoch!==gamingEpoch || stopping)return;
+        reportVideoIssue(code);
+        void stopGaming(code==='fast_signal'?'Fast desktop signaling disconnected':
+          'Fast desktop video transport or browser decoding failed',true,false);
+      }
     });
     if(epoch!==gamingEpoch){await candidate.stop();return;}
     gaming=candidate;lastGamingInput=0;
     try{candidate.setHostCursorHidden(cursorSettings.mode==='host');}
     catch{await cursorSettings.select('none');}
     preparedAt=Date.now();
-  }catch(error){if(epoch===gamingEpoch)await stopGaming('Fast desktop retry: '+error.message,true,false);}
+  }catch(error){
+    if(epoch!==gamingEpoch)return;
+    const reason=error.bridgeMessage || (error.code==='fast_assets'?
+      'Fast desktop browser assets failed to load':'Fast desktop could not start');
+    if(error.code==='fast_assets')reportVideoIssue(error.code);
+    await stopGaming(reason,true,false);
+  }
 }
 window.bridgeDiagnostics=()=>({revision:bridgeRevision,microphone:microphone.active,frames:gaming?.frames || 0,presentedFps:gaming?.fps || 0,stats:gaming?.stats(),mouse:gaming?.mouseState(),cursor:gaming?.cursorState?.(),controller:gaming?.controllerState?.(),
   mode:gaming?.frames?'fast':preparing?'preparing':'recovery',failures:policy.failures,
@@ -181,6 +232,7 @@ async function poll(){
   polling=true;
   try{
     const state=await requestJson('/api/bridge/state',{cache:'no-store'});latestState=state;policy.observe(state);
+    stateProblem='';showVideoNotice();
     if((gaming || preparing) && state.available && !state.unlocked && !stopping)
       await stopGaming('Windows login / protected desktop');
     if((gaming || preparing) && !stopping){
@@ -195,13 +247,13 @@ async function poll(){
       void startGaming();
     }else if(!rfb && !videoOnly && !document.hidden && needsRecovery(state) &&
       (state.available || !state.enabled || Date.now()-openedAt>3000)){
-      connect();status.title=state.reason || '';
+      void connect();
     }
-  }catch(error){
+  }catch{
     // A failed control request does not imply a failed video connection.
     // Heartbeats and renderer recovery run independently of this status poll.
-    if(!gaming && !preparing && !rfb && !videoOnly && Date.now()-openedAt>3000)connect();
-    status.title=error.message;
+    if(!gaming && !preparing && !rfb && !videoOnly && Date.now()-openedAt>3000)void connect();
+    stateProblem='Could not check the host video state.';showVideoNotice();
   }finally{polling=false;}
 }
 async function heartbeat(){
@@ -220,10 +272,23 @@ async function heartbeat(){
 setInterval(()=>{
   void heartbeat();
   if(gaming && !stopping && !document.hidden && Date.now()>=nextVideoRetry){
-    const age=Date.now()-(gaming.lastFrame || preparedAt);
-    if(age>(gaming.frames?12000:60000)){
-      nextVideoRetry=Date.now()+2000;
-      void stopGaming('Video stalled; reconnecting',true,false);
+    const now=Date.now(),age=now-(gaming.lastFrame || preparedAt);
+    if(age>(gaming.frames?12000:25000)){
+      nextVideoRetry=now+2000;
+      reportVideoIssue(gaming.frames?'fast_stalled':'fast_no_frame');
+      void stopGaming(gaming.frames?'Fast desktop video stopped delivering frames':
+        'Fast desktop timed out waiting for its first video frame',true,false);
+    }else if(gaming.frames && !fastImageSeen && age<2000){
+      const surface=gamingLayer?.querySelector('.video-stream, video, canvas');
+      const frame=probeFrame(surface);
+      if(frame?.visible)fastImageSeen=true;
+      else if(frame){
+        fastBlackSince ||= now;
+        if(now-fastBlackSince>8000){
+          reportVideoIssue('fast_black');
+          void stopGaming('Fast desktop is receiving only black frames',true,false);
+        }
+      }
     }
   }
 },500);
@@ -236,6 +301,7 @@ cadButton.addEventListener('click',async()=>{
   else{pendingCad=true;connect();}
 });
 retryButton.addEventListener('click',async()=>{
+  if(vncLoadFailed){location.reload();return;}
   if(gaming || preparing)await stopGaming('Reconnecting',false,false);
   else{
     clearTimeout(reconnectTimer);
@@ -302,25 +368,47 @@ document.addEventListener("fullscreenchange", () => {
 });
 ["keydown", "mousedown", "touchstart"].forEach(type => screen.addEventListener(type, () => { if(!gaming && !preparing) {lastInputAt = Date.now(); staleReported = false;} }));
 
-function frameHash() {
-  const canvas = screen.querySelector("canvas");
-  if (!canvas || !canvas.width || !canvas.height) return "";
-  // Sample the whole image, not just the usually-static top-left corner.
-  // Read back only a tiny dedicated canvas; don't change noVNC's GPU canvas.
-  probeContext.drawImage(canvas, 0, 0, probe.width, probe.height);
-  const pixels = probeContext.getImageData(0, 0, probe.width, probe.height).data;
+function probeFrame(surface) {
+  if(!surface || !(surface.videoWidth || surface.width) || !(surface.videoHeight || surface.height))return;
+  // Read back a small whole-image sample from a separate canvas.
+  let pixels;
+  try{
+    probeContext.clearRect(0,0,probe.width,probe.height);
+    probeContext.drawImage(surface,0,0,probe.width,probe.height);
+    pixels=probeContext.getImageData(0,0,probe.width,probe.height).data;
+  }catch{return;}
   let hash = 2166136261;
+  let visible=false;
+  for(let pixel=0;pixel<pixels.length;pixel+=4){
+    if(pixels[pixel+3] && (pixels[pixel] || pixels[pixel+1] || pixels[pixel+2])){visible=true;break;}
+  }
   for (const byte of pixels) hash = Math.imul(hash ^ byte, 16777619);
-  return String(hash >>> 0);
+  return {hash:String(hash >>> 0),visible};
 }
 const probe = document.createElement("canvas");
 probe.width = 32;
 probe.height = 18;
 const probeContext = probe.getContext("2d", { willReadFrequently: true });
 setInterval(() => {
-  if(gaming || preparing || videoOnly)return;
+  if(gaming || preparing || videoOnly || !rfb || document.hidden)return;
   const now = Date.now();
-  const current = frameHash();
+  if(!vncConnectedAt){
+    if(now-vncStartedAt>12000){
+      reportVideoIssue('vnc_socket');rfb.disconnect();
+    }
+    return;
+  }
+  const frame=probeFrame(screen.querySelector('canvas'));
+  if(frame?.visible && !vncVisible){
+    vncVisible=true;vncProblem='';showVideoNotice();
+    setStatus('Connected · VNC','connected');
+  }else if(!vncVisible && now-vncConnectedAt>8000 && vncProblem!=='VNC has no visible desktop image.'){
+    vncProblem='VNC has no visible desktop image.';
+    reportVideoIssue('vnc_no_frame');
+    setStatus('No VNC image · check the Windows display','error');
+    showVideoNotice();
+  }
+  const current = frame?.hash;
   if (current && current !== lastFrameHash) {
     lastFrameHash = current;
     lastFrameChangeAt = now;
@@ -328,6 +416,6 @@ setInterval(() => {
   }
   if (!staleReported && lastInputAt && now - lastInputAt > 5000 && lastFrameChangeAt < lastInputAt) {
     staleReported = true;
-    fetch("/api/diagnostic", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({reason:"no canvas change five seconds after input"}) }).catch(() => {});
+    reportVideoIssue('vnc_unchanged');
   }
 }, 500);

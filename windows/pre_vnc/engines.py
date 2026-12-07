@@ -13,6 +13,7 @@ from pathlib import Path
 import aiohttp
 
 from .processes import OwnedJob
+from .video_status import VideoError, engine_install_issue, log_tail, native_issue
 
 
 def configure_gamepads(path: Path) -> None:
@@ -77,6 +78,9 @@ class Engines:
         if self.alive() and self.host_id is not None:
             return {"host_id": self.host_id, "app_id": self.app_id, "cursor_epoch": self.cursor_epoch}
         await self.stop()
+        issue = engine_install_issue(self.root)
+        if issue:
+            raise VideoError(issue)
         secrets = json.loads((self.runtime / "engine-secrets.json").read_text(encoding="utf-8"))
         conf = self.runtime / "sunshine.conf"
         configure_gamepads(conf)
@@ -97,44 +101,56 @@ class Engines:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if result.returncode:
-                raise RuntimeError("Could not initialize local Sunshine credentials")
+                raise VideoError("stream_secrets")
+        native_logs = {}
+        for name in ("sunshine.log", "sunshine-process.log"):
+            path = self.root / "logs" / name
+            native_logs[path] = path.stat().st_size if path.is_file() else 0
         self.job = OwnedJob()
         try:
-            self._spawn(
-                [str(self.sunshine), str(conf)], self.sunshine.parent, "sunshine-process.log"
-            )
+            try:
+                self._spawn([str(self.sunshine), str(conf)], self.sunshine.parent, "sunshine-process.log")
+            except OSError as exc:
+                raise VideoError("sunshine_start") from exc
             self.cursor_epoch = random_secrets.token_hex(12)
-            self._spawn(
-                [
-                    str(self.web_root / "web-server.exe"),
-                    "--config-path",
-                    str(self.runtime / "moonlight-config.json"),
-                ],
-                self.web_root,
-                "moonlight-process.log",
-            )
+            try:
+                self._spawn(
+                    [str(self.web_root / "web-server.exe"), "--config-path", str(self.runtime / "moonlight-config.json")],
+                    self.web_root, "moonlight-process.log",
+                )
+            except OSError as exc:
+                raise VideoError("moonlight_start") from exc
             timeout = aiohttp.ClientTimeout(total=30)
             async with aiohttp.ClientSession(timeout=timeout) as client:
-                for attempt in range(80):
-                    try:
-                        async with client.get("http://127.0.0.1:6083/stream/config.js") as response:
-                            response.raise_for_status()
-                        async with client.get("http://127.0.0.1:47989/serverinfo") as response:
-                            response.raise_for_status()
-                        break
-                    except (aiohttp.ClientError, OSError):
-                        if not self.alive():
-                            raise RuntimeError(
-                                "Native engine exited during startup; see engine logs"
-                            )
-                        await asyncio.sleep(0.25)
-                else:
-                    raise RuntimeError("Native engine startup timed out")
-                await self._pair(client, secrets)
+                sunshine_ready, moonlight_ready = await asyncio.gather(
+                    self._ready(client, "http://127.0.0.1:47989/serverinfo", self.processes[0]),
+                    self._ready(client, "http://127.0.0.1:6083/stream/config.js", self.processes[1]),
+                )
+                issue = native_issue("\n".join(log_tail(path, start=offset) for path, offset in native_logs.items()))
+                if not sunshine_ready or issue in {"display_inactive", "capture_or_encoder", "encoder"}:
+                    raise VideoError(issue or "sunshine_start")
+                if not moonlight_ready:
+                    raise VideoError("moonlight_start")
+                try:
+                    await self._pair(client, secrets)
+                except (aiohttp.ClientError, OSError, ValueError, KeyError, RuntimeError) as exc:
+                    raise VideoError("pairing") from exc
             return {"host_id": self.host_id, "app_id": self.app_id, "cursor_epoch": self.cursor_epoch}
         except BaseException:
             await self.stop()
             raise
+
+    @staticmethod
+    async def _ready(client, url, process):
+        deadline = asyncio.get_running_loop().time() + 20
+        while process.poll() is None and asyncio.get_running_loop().time() < deadline:
+            try:
+                async with client.get(url, timeout=aiohttp.ClientTimeout(total=1)) as response:
+                    response.raise_for_status()
+                    return True
+            except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+                await asyncio.sleep(0.25)
+        return False
 
     async def _pair(self, client: aiohttp.ClientSession, secret: dict) -> None:
         base = "http://127.0.0.1:6083/stream/api"
@@ -203,7 +219,9 @@ class Engines:
                     raise RuntimeError("Moonlight pairing did not complete")
         apps = (await self._read_ready(client, base + '/apps', self.host_id,
                                       {'X-PreVNC-User': 'bridge'}))['apps']
-        self.app_id = next(app['app_id'] for app in apps if app['title'] == 'Desktop')
+        self.app_id = next((app['app_id'] for app in apps if app['title'] == 'Desktop'), None)
+        if self.app_id is None:
+            raise VideoError("pairing")
 
     @staticmethod
     async def _read_ready(client, url, host_id, headers):

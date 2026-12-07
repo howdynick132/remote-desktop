@@ -211,6 +211,12 @@ Write-Host 'PASS: remote command quoting and argument forwarding without PATH mo
     try { & (Join-Path $fixtureScripts 'install_console_agent.ps1') -PreviousRoot $legacyRoot -PreserveLocalState }
     catch { $blocked=$_.Exception.Message.Contains('different installation') }
     Assert $blocked 'foreign worker is never migrated'
+    $oldAction.WorkingDirectory=$fixtureProject
+    $oldAction.Execute=$pyw
+    $blocked=$false
+    try { & (Join-Path $fixtureScripts 'install_console_agent.ps1') -PreserveLocalState }
+    catch { $blocked=$_.Exception.Message.Contains('different Windows account') }
+    Assert $blocked 'matching install path never transfers a different Windows account task'
 }
 Write-Host 'PASS: scheduled task relocation and foreign-task rejection (scheduler mocked).'
 

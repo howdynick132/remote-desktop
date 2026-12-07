@@ -32,6 +32,12 @@ if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
     print("Remote Desktop " + json.loads((PROJECT_ROOT / "project.json").read_text())["version"])
     raise SystemExit(0)
 
+if __name__ == "__main__" and sys.argv[1:] == ["--diagnose"]:
+    from pre_vnc.video_status import diagnose
+
+    print(diagnose(PROJECT_ROOT), flush=True)
+    raise SystemExit(0)
+
 
 def forward_to_project_python() -> int:
     """Wait for the short-lived CLI while using pinned dependencies.
@@ -136,6 +142,7 @@ from aiohttp import web  # noqa: E402
 
 from pre_vnc.config import ConfigurationError, Settings, load_settings  # noqa: E402
 from pre_vnc.gateway import create_app, STREAMING_KEY  # noqa: E402
+from pre_vnc.video_status import ISSUES, asset_present, installation_issue, recent_issues  # noqa: E402
 from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
@@ -938,6 +945,7 @@ def main() -> None:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="validate only; no changes")
     modes.add_argument("--status", action="store_true", help="show status/URL without starting")
+    modes.add_argument("--diagnose", action="store_true", help="show shareable video diagnostics without starting")
     modes.add_argument("--stop", action="store_true", help="stop capture/tunnel and restore displays")
     modes.add_argument("--start", action="store_true", help="start in background without opening the menu")
     modes.add_argument("--restart", action="store_true", help="stop, wait for cleanup, then start a fresh tunnel")
@@ -1007,6 +1015,13 @@ def main() -> None:
         elif args.status:
             status = control(root) or legacy_status(root)
             show_status(status) if status else print('Bridge is not running.', flush=True)
+            issue = installation_issue(root)
+            if issue:
+                print("Video: " + ISSUES[issue], flush=True)
+            if not asset_present(root, "noVNC"):
+                print("Video: " + ISSUES["vnc_assets"], flush=True)
+            for error in recent_issues(root, limit=2):
+                print("Recent video error: " + error, flush=True)
         else:
             message = ''
             if os.environ.pop(UPDATE_COMPLETED, None) == '1':

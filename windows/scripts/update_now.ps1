@@ -235,7 +235,7 @@ try {
     $python = Join-Path $app '.venv\Scripts\python.exe'
     if ($env:RD_NO_START -eq '1' -or (Test-Path -LiteralPath (Join-Path $app '.venv')) -or
         (Test-Path -LiteralPath (Join-Path $app 'config\access-key.txt') -PathType Leaf)) {
-        Invoke-Native $powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'setup.ps1'), '-UpdateOnly') 360
+        Invoke-Native $powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'setup.ps1'), '-UpdateOnly', '-RepairStreaming') 360
     }
     else {
         # cmd /c uses its own quoting rules. The command is relative to $root,

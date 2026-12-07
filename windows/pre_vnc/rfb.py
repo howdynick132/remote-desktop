@@ -11,6 +11,10 @@ class RfbError(RuntimeError):
     pass
 
 
+class RfbAuthError(RfbError):
+    pass
+
+
 def _reverse_bits(value: int) -> int:
     result = 0
     for _ in range(8):
@@ -90,7 +94,9 @@ class RfbBackend:
         await self.writer.drain()
         result = struct.unpack(">I", await self.reader.readexactly(4))[0]
         if result != 0:
-            raise RfbError(await _read_reason(self.reader))
+            # RFB 3.3 has no trailing error string. Even with 3.8 some
+            # backends close immediately after rejecting the challenge.
+            raise RfbAuthError("UltraVNC rejected VNC authentication")
 
     async def close(self) -> None:
         if self.writer is not None:

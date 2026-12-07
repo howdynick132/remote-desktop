@@ -210,8 +210,9 @@ async def test_daily_cutoff_stops_idle_warm_host_without_extending_lifetime(tmp_
     assert sum(path == '/restore' for path, _ in calls) == 1
 
 
-async def test_real_loopback_gateway_prepares_before_login_and_detaches_on_stop(tmp_path):
+async def test_real_loopback_gateway_prepares_before_login_and_detaches_on_stop(tmp_path, monkeypatch):
     """Actual HTTP lifetime/auth/owner behavior; native desktop calls are inert."""
+    monkeypatch.setattr('pre_vnc.streaming.engine_install_issue', lambda root: None)
     controller, state, calls = warm_controller(tmp_path)
     (tmp_path/'web').mkdir()
     (tmp_path/'web/login.html').write_text('owned fixture {{ERROR}}')
@@ -244,7 +245,8 @@ async def test_real_loopback_gateway_prepares_before_login_and_detaches_on_stop(
     assert controller.nonce is None
 
 
-async def test_detach_closes_actual_backend_media_socket_but_keeps_host_ready(tmp_path):
+async def test_detach_closes_actual_backend_media_socket_but_keeps_host_ready(tmp_path, monkeypatch):
+    monkeypatch.setattr('pre_vnc.streaming.engine_install_issue', lambda root: None)
     closed = asyncio.Event()
 
     async def backend_stream(request):

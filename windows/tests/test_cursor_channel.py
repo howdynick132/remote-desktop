@@ -126,6 +126,7 @@ async def test_engine_cursor_epoch_survives_renderer_reconnect(tmp_path, monkeyp
     (runtime / 'sunshine.conf').write_text('controller = disabled\n')
     engines = Engines(tmp_path)
     monkeypatch.setattr('pre_vnc.engines.OwnedJob', MagicMock)
+    monkeypatch.setattr('pre_vnc.engines.engine_install_issue', lambda root: None)
 
     def spawn(*_):
         process = MagicMock()

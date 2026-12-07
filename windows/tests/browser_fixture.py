@@ -27,6 +27,9 @@ PASSWORD = "fixture8"
 
 async def main() -> None:
     state = {"connections": 0, "inputs": 0}
+    release_frame = asyncio.Event()
+    if "--hold-frame" not in sys.argv:
+        release_frame.set()
     # BGRA bands and a white perimeter make clipping/aspect errors visible.
     edge = b"\xff\xff\xff\x00" * WIDTH
     row = b"\xc0\x55\x20\x00" * (WIDTH // 2) + b"\x50\xb0\x30\x00" * (WIDTH // 2)
@@ -71,6 +74,7 @@ async def main() -> None:
                 elif kind == 3:
                     request = await reader.readexactly(9)
                     if not sent or not request[0]:
+                        await release_frame.wait()
                         writer.write(
                             b"\x00\x00\x00\x01"
                             + struct.pack(">HHHHi", 0, 0, WIDTH, HEIGHT, 0)
@@ -127,6 +131,12 @@ async def main() -> None:
         return web.json_response(state)
 
     app.router.add_get("/__fixture/state", fixture_state)
+    if "--hold-frame" in sys.argv:
+        async def allow_frame(_request):
+            release_frame.set()
+            return web.json_response({"released": True})
+
+        app.router.add_post("/__fixture/release-frame", allow_frame)
     if handoff:
 
         async def console_state(request):
@@ -148,6 +158,7 @@ async def main() -> None:
         print(f"http://127.0.0.1:{port}", flush=True)
         await asyncio.Event().wait()
     finally:
+        release_frame.set()
         server.close()
         await server.wait_closed()
         await runner.cleanup()

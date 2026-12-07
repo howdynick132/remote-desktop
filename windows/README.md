@@ -4,6 +4,12 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.16
+
+- The viewer waits for a visible VNC image before showing Connected. It displays capture, encoder, pairing, and UltraVNC errors or a first-frame timeout when video fails, and falls back to VNC when fast video fails.
+- `remote --status` includes video errors. Run `remote --diagnose` in the Windows account that runs Remote Desktop for a shareable report with GPU, installed components, console task, UltraVNC service, and recognized video errors.
+- The README repair command restores missing fast desktop components and tries to repair the console task for the current installation. An explicit `"enabled": false` remains a VNC-only preference.
+
 ### 0.5.15
 
 - Setup and Git repair rebuild a missing or broken private Python environment using a verified Python 3.12 x64 installation.
