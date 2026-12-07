@@ -11,11 +11,11 @@ if ($existing) {
     $owned = @($existing.Actions | Where-Object { $_.WorkingDirectory -and
         [IO.Path]::GetFullPath($_.WorkingDirectory).TrimEnd('\') -eq $projectRoot.TrimEnd('\') })
     $relocating = Test-RelocationTask $existing $PreviousRoot
-    if ($existing.Principal.UserId -notin @($account, $identity.User.Value, ($account -split '\\')[-1])) {
-        throw 'The existing console task belongs to a different Windows account. It was not changed.'
-    }
     if (!$relocating -and ($owned.Count -ne 1 -or @($existing.Actions).Count -ne 1)) {
         throw 'The existing console task belongs to a different installation or has multiple actions. It was not changed.'
+    }
+    if ($existing.Principal.UserId -notin @($account, $identity.User.Value, ($account -split '\\')[-1])) {
+        throw 'The existing console task belongs to a different Windows account. It was not changed.'
     }
     if ($relocating -or $owned[0].Execute.Trim('"') -ne $python -or $owned[0].Arguments -ne '-m pre_vnc.console_agent') {
         $updatedAction = New-ScheduledTaskAction -Execute $python -Argument '-m pre_vnc.console_agent' -WorkingDirectory $projectRoot
