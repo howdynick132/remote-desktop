@@ -83,7 +83,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager
 
 The repair stops the bridge, backs up configuration to your temporary folder, resets tracked files to GitHub main, finishes setup and starts the bridge. A folder without a usable clone is converted to a fresh Git checkout. The reset replaces changes to tracked source files. If you have more than one install, run the command from the intended folder or set `RD_ROOT` to that folder.
 
-**0.5.18** restores the repository-root launch commands and adds a Mac `remote` command for use from any directory. See the [Windows changelog](windows/README.md#0518) and [Mac changelog](mac/README.md#repository-0518).
+**0.5.19** lets Nick's Windows TunnelRunner publish a standard HTTPS URL when the shared front door reaches the session. The PC keeps TCP 8444 as a backup. See [Nick's shared HTTPS setup](docs/SHARED-HTTPS.md) and the [Windows changelog](windows/README.md#0519).
 
 ## Access key
 

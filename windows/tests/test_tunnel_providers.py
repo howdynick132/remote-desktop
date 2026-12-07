@@ -9,7 +9,7 @@ from aiohttp import ClientSession, web
 
 import launch
 from pre_vnc import background, tunnelrunner
-from pre_vnc.direct import DirectUnavailable, write_caddy_config, manual_forward_message
+from pre_vnc.direct import DirectUnavailable
 from pre_vnc.config import ConfigurationError, Settings
 
 @pytest.fixture(autouse=True)
@@ -94,13 +94,16 @@ async def test_default_uses_direct_when_tunnelrunner_is_not_installed(monkeypatc
     assert "Falling back to Serveo" not in output
 
 
-async def test_tunnelrunner_keeps_port_and_removes_owned_route_on_stop(monkeypatch, tmp_path):
+@pytest.mark.parametrize("frontdoor", ["unavailable", "ready", "login-failed"])
+async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop(
+        monkeypatch, tmp_path, frontdoor):
     settings, app = fake_gateway(tmp_path / "Remotedesktop")
     monkeypatch.setattr(launch, "create_app", lambda *args: app)
     monkeypatch.setattr(launch, "run_serveo", lambda *args: pytest.fail("Serveo was selected"))
     monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
     script = tmp_path / "TunnelRunner" / "tunnelrunner.py"
     script.parent.mkdir()
+    preferred = frontdoor != "unavailable"
     script.write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
@@ -109,31 +112,43 @@ async def test_tunnelrunner_keeps_port_and_removes_owned_route_on_stop(monkeypat
         "    calls.write(json.dumps(args) + '\\n')\n"
         "if args[0] == 'up':\n"
         "    name = args[3]\n"
-        "    print(json.dumps(dict(name=name, port=int(args[1]), "
-        "url=f'https://{name}.personal.serverregister.link:8444')))\n"
+        "    host = f'https://{name}.personal.serverregister.link'\n"
+        "    route = dict(name=name, port=int(args[1]), url=host + ':8444', created=True)\n"
+        f"    if {preferred!r}:\n"
+        "        route.update(url=host, fallback_url=route['url'])\n"
+        "    print(json.dumps(route))\n"
         "else:\n"
         "    print('{}')\n",
         encoding="utf-8",
     )
     published = asyncio.Future()
+    probes = []
 
-    async def verify(url, port):
-        assert urlsplit(url).port == 8444
+    async def verify(url, port, *, attempts=4):
         assert port > 0
+        probes.append((urlsplit(url).port, attempts))
+        if urlsplit(url).port is None and frontdoor == "login-failed":
+            raise tunnelrunner.TunnelRunnerUnavailable("synthetic wrong login page")
 
     monkeypatch.setattr(tunnelrunner, "_verify", verify)
     runtime = SimpleNamespace(ready=published.set_result, publish=lambda **fields: None, update_task=None)
     task = asyncio.create_task(launch.run(settings, runtime=runtime, controller=object()))
     try:
         url = await asyncio.wait_for(published, 8)
-        assert url.endswith(".personal.serverregister.link:8444")
+        assert urlsplit(url).port == (None if frontdoor == "ready" else 8444)
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
     up, down = map(json.loads, script.with_suffix(".calls").read_text().splitlines())
     assert up[2] == "--name" and up[-1] == "--json"
+    assert up[3].startswith("r1-") and len(up[3]) == 19 and "." not in up[3]
     assert down == ["down", up[3], "--json"]
+    assert probes == {
+        "unavailable": [(8444, 4)],
+        "ready": [(None, 1)],
+        "login-failed": [(None, 1), (8444, 4)],
+    }[frontdoor]
 
 
 @pytest.mark.parametrize("bad_url", [
