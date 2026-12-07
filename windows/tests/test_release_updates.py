@@ -142,7 +142,7 @@ def test_accountless_release_update_preserves_preferences_and_pairing(release, m
     assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
     assert all((root / n).read_bytes() == data for n, data in preserved.items())
     assert "Already" in releases.update_package(root, get=get)
-    assert checked == [(root, True), (root, False)]
+    assert checked == [(root, True), (root, True), (root, False)]
 
 
 def test_release_download_reports_chunks_and_keeps_size_limit(monkeypatch):

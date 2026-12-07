@@ -612,8 +612,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
             raise RuntimeError("Dependency verification incomplete; retry Update.")
         repair_installation(root)
         return f"Release updated to {info['version']}. Dependencies verified automatically; preferences kept."
-    if not active:
-        repair_installation(root)
+    repair_installation(root, active=active)
     if active and apply_live:
         if progress:
             progress(3, 'Applying update to the running bridge')
