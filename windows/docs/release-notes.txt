@@ -1,12 +1,9 @@
-Windows Remote Desktop 0.5.14
+Windows Remote Desktop 0.5.15
 
-- Git installs update directly from GitHub main. Update recognizes the Windows
-  subfolder of a clone and handles Git for Windows installed outside PATH and
-  checkouts created under a different Windows owner.
-- Git Update backs up configuration, resets tracked source files to origin/main,
-  and verifies dependency setup. It preserves your access key, local settings,
-  logs, and installed dependencies. A previously running bridge restarts when
-  setup completes.
-- The one-time Command Prompt repair uses Windows PowerShell 5.1, works with
-  partial older updates, and re-creates missing Git metadata when needed.
-- Packaged installations and clones without Git still use signed releases.
+- Setup and Git repair rebuild a missing or broken private Python environment,
+  including environments that failed with "No pyvenv.cfg file". They use a
+  base Python 3.12 x64 installation and provision the pinned Python when needed.
+- Repair preserves an existing access key and recovers missing settings from
+  the newest previous repair backup that contains a key.
+- Moving an installation carries its access key forward. Repair recognizes the
+  current install folder and surfaces bridge startup failures.

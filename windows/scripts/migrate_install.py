@@ -21,9 +21,12 @@ def migrate(source, target):
         raise RuntimeError(
             "This is a developer Git checkout; use its Update command, not a ZIP overlay."
         )
-    if not (target / "launch.py").is_file() or not (target / "config/private.txt").is_file():
+    has_settings = any((target / name).is_file() for name in (
+        "config/private.txt", "config/access-key.txt",
+    ))
+    if not (target / "launch.py").is_file() or not has_settings:
         raise RuntimeError(
-            "An existing bridge installation and password are required; nothing copied."
+            "An existing bridge installation with local settings is required; nothing copied."
         )
     assert_bridge_stopped(target)
     source_manifest = (source / "package-manifest.json").read_bytes()

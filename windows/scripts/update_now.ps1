@@ -70,16 +70,66 @@ function Find-Git {
 
 function Get-AppRoot([string]$Folder) {
     $nested = Join-Path $Folder 'windows'
-    if ((Split-Path -Leaf $Folder) -ine 'windows' -and (Test-Path -LiteralPath (Join-Path $nested 'config'))) {
+    if (Test-Path -LiteralPath (Join-Path $nested 'launch.py') -PathType Leaf) {
+        # An already converted pre-split copy may have left its settings at the top level.
+        if (!(Test-Path -LiteralPath (Join-Path $nested 'config\access-key.txt') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $Folder 'config\access-key.txt') -PathType Leaf)) { return $Folder }
         return $nested
     }
     return $Folder
 }
 
+function Get-CheckoutRoot([string]$Folder) {
+    $path = [IO.Path]::GetFullPath($Folder).TrimEnd('\')
+    if ((Split-Path -Leaf $path) -ieq 'windows') { return (Split-Path -Parent $path) }
+    return $path
+}
+
+function Test-RepairRoot([string]$Folder) {
+    $app = Get-AppRoot $Folder
+    $metadata = Join-Path $app 'project.json'
+    if (!(Test-Path -LiteralPath (Join-Path $app 'launch.py') -PathType Leaf) -or
+        !(Test-Path -LiteralPath $metadata -PathType Leaf)) { return $false }
+    try {
+        $project = Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json
+        return ($project.name -eq 'Remote Desktop' -and (!$project.repository -or $project.repository -eq $repository))
+    }
+    catch { return $false }
+}
+
+function Find-RepairRoot {
+    if ($env:RD_ROOT) { return (Get-CheckoutRoot $env:RD_ROOT) }
+    $default = Join-Path $env:USERPROFILE 'remotedesktop'
+    if ((Get-Location).Provider.Name -eq 'FileSystem') {
+        $current = Get-CheckoutRoot (Get-Location).ProviderPath
+        if (Test-RepairRoot $current) { return $current }
+    }
+    $candidates = @($default)
+    $shimDirectory = Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin'
+    foreach ($directory in @($shimDirectory, $env:USERPROFILE)) {
+        foreach ($name in @('remote.cmd', 'remote.bat')) {
+            $shim = Join-Path $directory $name
+            if (!(Test-Path -LiteralPath $shim -PathType Leaf)) { continue }
+            $match = [regex]::Match((Get-Content -LiteralPath $shim -Raw), '"([^"\r\n]+)\\launch\.(?:py|cmd)"', 'IgnoreCase')
+            if ($match.Success) {
+                $target = [Environment]::ExpandEnvironmentVariables($match.Groups[1].Value.Replace('%%', '%'))
+                if ($target -match '^[a-z]:\\' -and (Test-Path -LiteralPath (Join-Path $target 'launch.py') -PathType Leaf)) {
+                    $candidates += Get-CheckoutRoot $target
+                }
+            }
+        }
+    }
+    $roots = @($candidates | Select-Object -Unique | Where-Object { Test-RepairRoot $_ })
+    if ($roots.Count -gt 1) { throw 'Multiple Remote Desktop folders found. Run repair from the intended folder or set RD_ROOT to its path.' }
+    if ($roots.Count -eq 1) { return $roots[0] }
+    return $default
+}
+
 function Stop-Install([string]$App) {
     $python = Join-Path $App '.venv\Scripts\python.exe'
     $launch = Join-Path $App 'launch.py'
-    if ((Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $launch)) {
+    if ((Test-Path -LiteralPath (Join-Path $App '.venv\pyvenv.cfg') -PathType Leaf) -and
+        (Test-Path -LiteralPath $python -PathType Leaf) -and (Test-Path -LiteralPath $launch -PathType Leaf)) {
         Invoke-Native $python @($launch, '--stop') 205 -Capture -AllowFailure | Out-Null
     }
     $task = Get-ScheduledTask -TaskName 'PreVNC-ConsoleAgent' -TaskPath '\' -ErrorAction SilentlyContinue
@@ -103,34 +153,35 @@ function Stop-Install([string]$App) {
     foreach ($worker in $workers) { Stop-Process -Id $worker.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
-function Restore-Config([string]$App) {
-    if (!(Test-Path -LiteralPath $backup -PathType Container)) { return }
-    $config = Join-Path $App 'config'
-    $tracked = @( (Invoke-Git @('ls-files', '--', 'windows/config/')) -split "\r?\n" )
-    foreach ($file in (Get-ChildItem -LiteralPath $backup -File -Force -Recurse)) {
-        $relative = $file.FullName.Substring($backup.Length + 1)
-        if ($tracked -contains ('windows/config/' + $relative.Replace('\', '/'))) { continue }
-        $destination = Join-Path $config $relative
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
-        Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
+function Copy-MissingConfig([string]$Source, [string]$Destination, [string[]]$Tracked = @()) {
+    if (!(Test-Path -LiteralPath $Source -PathType Container)) { return }
+    foreach ($file in (Get-ChildItem -LiteralPath $Source -File -Force -Recurse)) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $relative = $file.FullName.Substring($Source.Length + 1)
+        if ($Tracked -contains ('windows/config/' + $relative.Replace('\', '/'))) { continue }
+        $destinationPath = Join-Path $Destination $relative
+        if (Test-Path -LiteralPath $destinationPath) { continue }
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destinationPath)) | Out-Null
+        try { [IO.File]::Copy($file.FullName, $destinationPath) }
+        catch [IO.IOException] { if (!(Test-Path -LiteralPath $destinationPath -PathType Leaf)) { throw } }
+    }
+}
+
+function Find-RepairBackup([string]$TemporaryDirectory) {
+    foreach ($folder in (Get-ChildItem -LiteralPath $TemporaryDirectory -Directory -Filter 'remote-repair-*' |
+        Sort-Object LastWriteTimeUtc -Descending)) {
+        if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $config = Get-Item -LiteralPath (Join-Path $folder.FullName 'config') -ErrorAction SilentlyContinue
+        if (!$config -or !$config.PSIsContainer -or ($config.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $key = Get-Item -LiteralPath (Join-Path $config.FullName 'access-key.txt') -ErrorAction SilentlyContinue
+        if ($key -and !$key.PSIsContainer -and !($key.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return $config.FullName
+        }
     }
 }
 
 $git = Find-Git
-$shim = Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'
-$root = $env:RD_ROOT
-if (!$root) {
-    $root = Join-Path $env:USERPROFILE 'remotedesktop'
-    if (Test-Path -LiteralPath $shim -PathType Leaf) {
-        $match = [regex]::Match((Get-Content -LiteralPath $shim -Raw), '"([^"\r\n]+)\\launch\.py"')
-        if ($match.Success) {
-            $target = [Environment]::ExpandEnvironmentVariables($match.Groups[1].Value.Replace('%%', '%'))
-            if (Test-Path -LiteralPath (Join-Path $target 'launch.py') -PathType Leaf) { $root = $target }
-        }
-    }
-}
-$root = [IO.Path]::GetFullPath($root).TrimEnd('\')
-if ((Split-Path -Leaf $root) -ieq 'windows') { $root = Split-Path -Parent $root }
+$root = Find-RepairRoot
 if ($root -notmatch '^[a-z]:\\.+') { throw 'Select a Remote Desktop folder below the drive root.' }
 $app = Get-AppRoot $root
 $work = Join-Path $env:TEMP ('remote-repair-' + [Guid]::NewGuid().ToString('N'))
@@ -142,7 +193,14 @@ try {
     Write-Host '[remote] Stopping the bridge and backing up settings...'
     Stop-Install $app
     $source = Join-Path $app 'config'
-    if (Test-Path -LiteralPath $source -PathType Container) { Copy-Item -LiteralPath $source -Destination $backup -Recurse -Force }
+    Copy-MissingConfig $source $backup
+    if (!(Test-Path -LiteralPath (Join-Path $backup 'access-key.txt') -PathType Leaf)) {
+        $previousBackup = Find-RepairBackup $env:TEMP
+        if ($previousBackup) {
+            Write-Host '[remote] Recovering missing settings from the latest repair backup...'
+            Copy-MissingConfig $previousBackup $backup
+        }
+    }
 
     $top = Invoke-Git @('rev-parse', '--show-toplevel') -AllowFailure
     $origin = if ($top -and [IO.Path]::GetFullPath($top).TrimEnd('\') -eq $root) {
@@ -168,16 +226,15 @@ try {
     Invoke-Git @('fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main') | Out-Null
     Invoke-Git @('reset', '--hard', 'origin/main') | Out-Null
     $app = Join-Path $root 'windows'
-    Restore-Config $app
+    $tracked = @((Invoke-Git @('ls-files', '--', 'windows/config/')) -split "\r?\n")
+    Copy-MissingConfig $backup (Join-Path $app 'config') $tracked
     $manifest = Join-Path $app 'package-manifest.json'
     if (Test-Path -LiteralPath $manifest -PathType Leaf) {
         Move-Item -LiteralPath $manifest -Destination (Join-Path $work 'package-manifest.json')
     }
     $python = Join-Path $app '.venv\Scripts\python.exe'
-    if (!(Test-Path -LiteralPath $python -PathType Leaf) -and $env:RD_NO_START -eq '1') {
-        throw 'No private Python environment was found. Run setup.cmd to complete the first installation.'
-    }
-    if (Test-Path -LiteralPath $python -PathType Leaf) {
+    if ($env:RD_NO_START -eq '1' -or (Test-Path -LiteralPath (Join-Path $app '.venv')) -or
+        (Test-Path -LiteralPath (Join-Path $app 'config\access-key.txt') -PathType Leaf)) {
         Invoke-Native $powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $app 'setup.ps1'), '-UpdateOnly') 360
     }
     else {
@@ -186,13 +243,14 @@ try {
         Invoke-Native $cmd @('/d', '/c', 'setup.cmd') 900
     }
     $version = (Get-Content -LiteralPath (Join-Path $app 'project.json') -Raw | ConvertFrom-Json).version
-    Write-Host "[remote] Remote Desktop $version is installed from GitHub main."
-    $finished = $true
     if ($env:RD_NO_START -ne '1') {
         $installer = Join-Path $app 'scripts\install_command.ps1'
         Invoke-Native $powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer) 30
-        Invoke-Native $python @((Join-Path $app 'launch.py'), '--start') 205
+        try { Invoke-Native $python @((Join-Path $app 'launch.py'), '--start') 205 }
+        catch { throw "Remote Desktop $version was installed, but the bridge failed to start. $($_.Exception.Message)" }
     }
+    Write-Host "[remote] Remote Desktop $version is installed from GitHub main."
+    $finished = $true
 }
 finally {
     if ($finished) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
