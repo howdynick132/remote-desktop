@@ -148,7 +148,7 @@ try {
     $origin = if ($top -and [IO.Path]::GetFullPath($top).TrimEnd('\') -eq $root) {
         Invoke-Git @('remote', 'get-url', 'origin') -AllowFailure
     }
-    if ($origin -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)howdynick132/remote-desktop(?:\.git)?/?$') {
+    if (!$origin -or $origin -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)howdynick132/remote-desktop(?:\.git)?/?$') {
         Write-Host '[remote] Re-cloning the Git repository...'
         $stage = Join-Path $root ('.rd-reclone-' + [Guid]::NewGuid().ToString('N'))
         Invoke-Git @('clone', '--no-checkout', '--branch', 'main', '--', $repository, $stage) | Out-Null
@@ -160,6 +160,10 @@ try {
         Remove-Item -LiteralPath $stage
     }
 
+    $top = Invoke-Git @('rev-parse', '--show-toplevel')
+    if (!$top -or [IO.Path]::GetFullPath($top).TrimEnd('\') -ne $root) {
+        throw 'Git reported a different checkout root. Repair stopped before changing tracked files.'
+    }
     Write-Host '[remote] Updating to GitHub main...'
     Invoke-Git @('fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main') | Out-Null
     Invoke-Git @('reset', '--hard', 'origin/main') | Out-Null
