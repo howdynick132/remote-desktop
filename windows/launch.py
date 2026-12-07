@@ -942,7 +942,7 @@ def main() -> None:
     modes.add_argument("--start", action="store_true", help="start in background without opening the menu")
     modes.add_argument("--restart", action="store_true", help="stop, wait for cleanup, then start a fresh tunnel")
     modes.add_argument("--update", action="store_true", help="push application changes without changing the tunnel URL")
-    modes.add_argument("--upgrade", action="store_true", help="install the latest verified release (or fast-forward a developer checkout)")
+    modes.add_argument("--upgrade", action="store_true", help="update from GitHub main or install the latest signed release")
     modes.add_argument("--check-updates", action="store_true", help="check GitHub without changing application files")
     modes.add_argument("--foreground", action="store_true", help="debug: run the worker in this terminal")
     modes.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)

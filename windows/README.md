@@ -4,6 +4,11 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.14
+
+- Git installs update directly from GitHub main, including clones created by elevated setup and clones with tracked files changed by a previous updater. Update backs up configuration, resets tracked files, and finishes dependency setup before restarting a previously running bridge.
+- The one-time repair command in the root README runs in Windows PowerShell 5.1 and preserves local settings and the access key.
+
 ### 0.5.13
 
 - Update works on every install (ZIP, copied folder, old version, Git clone), with no git needed. It verifies the signed release, replaces program files, keeps `config\`, runs the dependency/Caddy/firewall step, and restarts the bridge if the release needs that. Releases are also published as a plain signed package (`RemoteDesktop-update.zip`).
@@ -135,23 +140,15 @@ remote --check-updates
 remote --upgrade
 ```
 
-Every install (ZIP, copied folder, old version, or a Git clone whose git is
-missing or broken) fetches a small signed release manifest and the plain release
-package from the downloads-only update feed. An independent pinned RSA-PSS
-signature authenticates the manifest and the manifest pins the package's SHA-256;
-nothing secret is needed to update. (Releases before 0.5.13 are also published
-encrypted for the key in the original installer.) If a release needs the running
-bridge stopped, Update stops it, installs and starts it again. No GitHub credentials are sent or installed. Program files are replaced
-transactionally with local rollback copies; passwords, settings, pairing data,
-update access and logs are not overwritten. Interrupted file replacement is
-recovered before application imports on the next launch. Corrupt, unsigned,
-wrong-key, downgrade and unsafe-path packages are rejected.
+Git checkouts use GitHub main. Update backs up configuration, resets tracked
+source to `origin/main`, and verifies dependency setup. Ignored local settings,
+logs, and existing dependencies stay in place. Update restarts a running bridge
+when needed.
 
-Developer Git checkouts fast-forward `main` over public HTTPS and refuse local
-commits; if git is unavailable, the origin is unexpected or tracked files were
-edited, they use the same signed release path (a backup of replaced files is kept). This folder shares the
-repository with the Mac version (`../mac`); only commits that change `windows/`
-(or the shared `access/` revocation list) count as Windows updates.
+Packaged installs and clones with no Git executable use the signed release feed.
+A pinned RSA-PSS signature authenticates the manifest, which pins the package's
+SHA-256. The installer preserves local settings and recovers interrupted file
+replacement on the next launch.
 
 Code-only updates can apply to a running bridge at its unchanged URL. Updates
 changing dependencies/native components ask you to stop first. Update then
