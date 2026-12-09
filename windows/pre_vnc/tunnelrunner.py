@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from pre_vnc.config import ConfigurationError
+from pre_vnc.display import atomic_json
 
 PC_ROUTE_PREFIX = "r1-"
 
@@ -47,6 +49,13 @@ async def _command(script, *args):
     except ValueError:
         raise TunnelRunnerUnavailable(f"TunnelRunner {operation} returned invalid JSON") from None
     if process.returncode or not isinstance(result, dict) or "error" in result or result.get("ok") is False:
+        error = result.get("error") if isinstance(result, dict) else None
+        if operation == "up" and isinstance(error, str):
+            conflict = re.fullmatch(r"Port ([0-9]+) is already registered as [a-z0-9-]+\.", error)
+            if conflict:
+                raise TunnelRunnerUnavailable(
+                    f"TunnelRunner already has a route registered for gateway port {conflict[1]}"
+                ) from None
         raise TunnelRunnerUnavailable(f"TunnelRunner {operation} failed. Check its setup") from None
     return result
 
@@ -127,12 +136,43 @@ def find_tunnelrunner(project_root):
     return None
 
 
+def _route_marker(project_root):
+    return project_root / "logs" / "runtime" / "tunnelrunner-route.json"
+
+
+async def _remove_owned_route(script, name, marker):
+    await _command(script, "down", name)
+    marker.unlink(missing_ok=True)
+
+
+async def recover_tunnelrunner_route(project_root):
+    """Remove this installation's interrupted route before rebinding its gateway."""
+    marker = _route_marker(project_root)
+    try:
+        name = json.loads(marker.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except ValueError:
+        name = None
+    if not isinstance(name, str) or not re.fullmatch(r"r1-[0-9a-f]{16}", name):
+        raise TunnelRunnerUnavailable("The saved Remote Desktop tunnel registration is invalid")
+
+    script = find_tunnelrunner(project_root)
+    if script is None:
+        raise TunnelRunnerUnavailable("Restore the TunnelRunner checkout to clean up the previous route")
+    await _remove_owned_route(script, name, marker)
+
+
 async def run_tunnelrunner(settings, port, ready):
     script = find_tunnelrunner(settings.project_root)
     if script is None:
         raise TunnelRunnerUnavailable("TunnelRunner checkout was not found next to Remotedesktop")
 
     name = f"{PC_ROUTE_PREFIX}{secrets.token_hex(8)}"
+    marker = _route_marker(settings.project_root)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    # Keep ownership across a worker crash, including one during the up command.
+    atomic_json(marker, name)
     startup = asyncio.create_task(_command(script, "up", str(port), "--name", name))
     announced = False
     try:
@@ -146,9 +186,11 @@ async def run_tunnelrunner(settings, port, ready):
         await asyncio.Future()
     finally:
         (result,) = await asyncio.gather(startup, return_exceptions=True)
-        if not isinstance(result, dict) or result.get("created") is not False:
+        if isinstance(result, dict) and result.get("created") is False:
+            marker.unlink(missing_ok=True)
+        else:
             try:
-                await _command(script, "down", name)
+                await _remove_owned_route(script, name, marker)
             except TunnelRunnerUnavailable as exc:
                 if announced:
                     raise ConfigurationError(f"Could not remove the TunnelRunner route. {exc}") from None

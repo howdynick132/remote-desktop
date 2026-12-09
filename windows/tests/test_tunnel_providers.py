@@ -98,7 +98,6 @@ async def test_default_uses_direct_when_tunnelrunner_is_not_installed(monkeypatc
 async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop(
         monkeypatch, tmp_path, frontdoor):
     settings, app = fake_gateway(tmp_path / "Remotedesktop")
-    monkeypatch.setattr(launch, "create_app", lambda *args: app)
     monkeypatch.setattr(launch, "run_serveo", lambda *args: pytest.fail("Serveo was selected"))
     monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
     script = tmp_path / "TunnelRunner" / "tunnelrunner.py"
@@ -121,15 +120,29 @@ async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop
         "    print('{}')\n",
         encoding="utf-8",
     )
+    marker = settings.project_root / "logs" / "runtime" / "tunnelrunner-route.json"
+    marker.parent.mkdir(parents=True)
+    previous_name = "r1-0000000000000000"
+    marker.write_text(json.dumps(previous_name), encoding="utf-8")
+    calls = script.with_suffix(".calls")
+    previous_down = ["down", previous_name, "--json"]
+
+    def create_app(*args):
+        assert list(map(json.loads, calls.read_text().splitlines())) == [previous_down]
+        assert not marker.exists()
+        return app
+
     published = asyncio.Future()
     probes = []
 
     async def verify(url, port, *, attempts=4):
         assert port > 0
+        assert json.loads(marker.read_text(encoding="utf-8")) == urlsplit(url).hostname.split(".")[0]
         probes.append((urlsplit(url).port, attempts))
         if urlsplit(url).port is None and frontdoor == "login-failed":
             raise tunnelrunner.TunnelRunnerUnavailable("synthetic wrong login page")
 
+    monkeypatch.setattr(launch, "create_app", create_app)
     monkeypatch.setattr(tunnelrunner, "_verify", verify)
     runtime = SimpleNamespace(ready=published.set_result, publish=lambda **fields: None, update_task=None)
     task = asyncio.create_task(launch.run(settings, runtime=runtime, controller=object()))
@@ -140,15 +153,54 @@ async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-    up, down = map(json.loads, script.with_suffix(".calls").read_text().splitlines())
+    _, up, down = map(json.loads, calls.read_text().splitlines())
     assert up[2] == "--name" and up[-1] == "--json"
     assert up[3].startswith("r1-") and len(up[3]) == 19 and "." not in up[3]
     assert down == ["down", up[3], "--json"]
+    assert not marker.exists()
     assert probes == {
         "unavailable": [(8444, 4)],
         "ready": [(None, 1)],
         "login-failed": [(None, 1), (8444, 4)],
     }[frontdoor]
+
+
+async def test_tunnelrunner_preserves_recovery_marker_if_cleanup_fails(monkeypatch, tmp_path):
+    settings, _ = fake_gateway(tmp_path)
+    marker = settings.project_root / "logs" / "runtime" / "tunnelrunner-route.json"
+    script = tmp_path / "tunnelrunner.py"
+    name = "r1-0000000000000000"
+    monkeypatch.setattr(tunnelrunner, "find_tunnelrunner", lambda root: script)
+    monkeypatch.setattr(tunnelrunner.secrets, "token_hex", lambda size: "00" * size)
+
+    async def command(path, operation, *args):
+        assert path == script
+        assert json.loads(marker.read_text(encoding="utf-8")) == name
+        if operation == "up":
+            assert args == ("6080", "--name", name)
+            raise tunnelrunner.TunnelRunnerUnavailable("registration interrupted")
+        assert (operation, args) == ("down", (name,))
+        raise tunnelrunner.TunnelRunnerUnavailable("cleanup interrupted")
+
+    monkeypatch.setattr(tunnelrunner, "_command", command)
+    with pytest.raises(tunnelrunner.TunnelRunnerUnavailable, match="registration interrupted"):
+        await tunnelrunner.run_tunnelrunner(settings, 6080, lambda url: pytest.fail("Route was announced"))
+    with pytest.raises(tunnelrunner.TunnelRunnerUnavailable, match="cleanup interrupted"):
+        await tunnelrunner.recover_tunnelrunner_route(settings.project_root)
+    assert json.loads(marker.read_text(encoding="utf-8")) == name
+
+
+async def test_tunnelrunner_reports_conflicting_port_without_route_name(monkeypatch, tmp_path):
+    async def communicate():
+        return b'{"error": "Port 6080 is already registered as fixture."}', None
+
+    async def spawn(*args, **kwargs):
+        return SimpleNamespace(returncode=1, communicate=communicate)
+
+    monkeypatch.setattr(tunnelrunner.asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(tunnelrunner.TunnelRunnerUnavailable) as error:
+        await tunnelrunner._command(tmp_path / "tunnelrunner.py", "up", "6080")
+    assert str(error.value) == "TunnelRunner already has a route registered for gateway port 6080"
 
 
 @pytest.mark.parametrize("bad_url", [

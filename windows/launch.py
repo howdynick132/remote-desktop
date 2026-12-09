@@ -162,7 +162,9 @@ from pre_vnc.background import (  # noqa: E402
 from pre_vnc import access  # noqa: E402
 from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
 from pre_vnc.direct import DirectUnavailable, ensure_firewall, listen_port, run_direct  # noqa: E402
-from pre_vnc.tunnelrunner import TunnelRunnerUnavailable, run_tunnelrunner  # noqa: E402
+from pre_vnc.tunnelrunner import (  # noqa: E402
+    TunnelRunnerUnavailable, recover_tunnelrunner_route, run_tunnelrunner,
+)
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, repair_installation, require_dependencies_ready,
 )
@@ -604,6 +606,9 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
     discard_task: asyncio.Task[None] | None = None
     tunnel_config = None
     try:
+        # A saved TunnelRunner route can be restored as soon as its port listens,
+        # even when this start selects a different tunnel provider.
+        await recover_tunnelrunner_route(settings.project_root)
         if runtime is not None and controller is None:
             from pre_vnc.live_update import GatewayManager
             manager = GatewayManager(settings, runtime)
