@@ -26,7 +26,8 @@ which requires NAT loopback. Windows 0.5.19 already supports the 443 probe and
 8444 fallback. A new Windows session reevaluates the public URL.
 
 `frontdoor/README.md` in the TunnelRunner checkout documents the Pi service
-installer and routing. The Pi service is inactive on Nick's network as of
-December 10, 2026. Verify both login pages after the router edit. For a direct
+installer and routing. On December 10, both login pages passed through the
+Pi's active service over the LAN. After editing the router, restart the Windows
+bridge to register a new route and verify both public login pages. For a direct
 PC-only cutover, WAN TCP 443 would go to `192.168.1.154:8444` and the Mac would
 need a separate forward and a URL with its public port.
