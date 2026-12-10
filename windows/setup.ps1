@@ -22,11 +22,12 @@ function Find-LegacyInstall([string]$ShimPath='', [string[]]$SearchPath) {
     $wrappers = @($ShimPath)
     if (!$explicitShim) {
         $wrappers += [IO.Path]::ChangeExtension($ShimPath, 'bat')
-        $locations=@([Environment]::GetFolderPath('UserProfile'), (Get-Location).ProviderPath)
+        $locations=@([Environment]::GetFolderPath('UserProfile'), (Get-Location).ProviderPath,
+            $SetupLaunchDirectory, $env:REMOTE_DESKTOP_COMMAND_DIRECTORY)
         if (!$PSBoundParameters.ContainsKey('SearchPath')) {
             $SearchPath=@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'))
         }
-        foreach ($dir in (Get-RemoteSearchDirectories $locations $SearchPath)) {
+        foreach ($dir in (Get-RemoteSearchDirectories $locations $SearchPath $locations)) {
             $wrappers += (Join-Path $dir 'remote.cmd'), (Join-Path $dir 'remote.bat')
         }
     }

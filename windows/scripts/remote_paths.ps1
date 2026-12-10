@@ -34,12 +34,27 @@ function Get-RemoteWrapperRoot([string]$Path) {
     return $target
 }
 
-function Get-RemoteSearchDirectories([string[]]$Extra, [string[]]$PathValues) {
+function Get-RemoteSearchDirectories([string[]]$Extra, [string[]]$PathValues, [string[]]$RelativeBases) {
+    $bases = @($RelativeBases | Where-Object { $_ -match '^[a-z]:[\\/]' } | Select-Object -Unique)
     $values = @($Extra) + @($PathValues -split ';')
     $values | ForEach-Object {
         if (!$_) { return }
         $directory = [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"'))
-        if ($directory -match '^[a-z]:\\') { [IO.Path]::GetFullPath($directory) }
+        if (!$directory) { return }
+        if ($directory -match '^[a-z]:[\\/]') {
+            [IO.Path]::GetFullPath($directory)
+            return
+        }
+        # Command Prompt also searches local PATH entries relative to its
+        # working directory, which may differ from the installer's own directory.
+        if ($directory -match '^[\\/]{2}|[:*?"<>|]') { return }
+        foreach ($base in $bases) {
+            if ($directory -match '^[\\/]') {
+                [IO.Path]::GetFullPath([IO.Path]::Combine([IO.Path]::GetPathRoot($base), $directory.Substring(1)))
+            } else {
+                [IO.Path]::GetFullPath([IO.Path]::Combine($base, $directory))
+            }
+        }
     } | Select-Object -Unique
 }
 

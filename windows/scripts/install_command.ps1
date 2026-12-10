@@ -22,8 +22,9 @@ $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (!$PSBoundParameters.ContainsKey('SearchPath')) { $SearchPath = @($machinePath, $userPath, $env:Path) }
 $legacyHome = if ($LoginDirectory) { Join-Path $LoginDirectory 'remotedesktop' }
-$directories = @(Get-RemoteSearchDirectories @($CommandDirectory, $projectRoot, $PreviousRoot, $LoginDirectory,
-        $legacyHome, $CallerDirectory, (Get-Location).ProviderPath, $env:REMOTE_DESKTOP_COMMAND_DIRECTORY) $SearchPath)
+$relativeBases = @($projectRoot, $PreviousRoot, $LoginDirectory, $legacyHome, $CallerDirectory,
+    (Get-Location).ProviderPath, $env:REMOTE_DESKTOP_COMMAND_DIRECTORY)
+$directories = @(Get-RemoteSearchDirectories (@($CommandDirectory) + $relativeBases) $SearchPath $relativeBases)
 function Get-OwnedWrappers([string[]]$Directories) {
     foreach ($directory in $Directories) {
         foreach ($name in 'remote.cmd','remote.bat') {
@@ -46,7 +47,10 @@ if ($RepairRegistered) {
 # Check those directories too because CMD resolves commands in its working directory.
 $knownRoots = @($wrappers | ForEach-Object Root)
 $extra = @($knownRoots | Where-Object { $_ -notin $directories } | Select-Object -Unique)
-$wrappers += @(Get-OwnedWrappers $extra)
+if ($extra.Count) {
+    $extraDirectories = @(Get-RemoteSearchDirectories $extra $SearchPath $extra | Where-Object { $_ -notin $directories })
+    $wrappers += @(Get-OwnedWrappers $extraDirectories)
+}
 foreach ($name in 'remote.cmd','remote.bat') {
     $localCommand = Join-Path $CommandDirectory $name
     if ((Test-Path -LiteralPath $localCommand) -and $localCommand -notin @($wrappers | ForEach-Object Path)) {

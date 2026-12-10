@@ -264,6 +264,30 @@ try {
 } finally { $env:Path = $beforePath }
 & $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -SearchPath @($oldBin)
 Assert (@(Get-ChildItem -LiteralPath $oldBin -Filter 'remote.bat.before-setup-*.bak').Count -eq 1) 'rerunning Update does not duplicate backups'
+
+$caller = Join-Path $sandbox 'caller with relative path'
+$relativeToolDir = Join-Path $caller 'old-tools'
+New-Item -ItemType Directory -Path $relativeToolDir -Force | Out-Null
+$relativeAlias = Join-Path $relativeToolDir 'remote.cmd'
+[IO.File]::WriteAllText($relativeAlias, ('@call "{0}\launch.cmd" --foreground %*' -f $retiredApp))
+$beforePath = $env:Path
+try {
+    $env:Path = "old-tools;$commandDirectory;$beforePath"
+    Push-Location -LiteralPath $caller
+    try {
+        $first = @(& "$env:SystemRoot\System32\where.exe" remote)[0]
+        Assert ($first -eq $relativeAlias) 'CMD can find the stale wrapper through a relative PATH entry'
+    } finally { Pop-Location }
+    & $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -CallerDirectory $caller -SearchPath @('old-tools')
+    Assert ((Get-RemoteWrapperRoot $relativeAlias) -eq $fixtureApp) 'Update finds a relative PATH wrapper from its caller directory'
+    Push-Location -LiteralPath $caller
+    try {
+        Assert ((& "$env:SystemRoot\System32\cmd.exe" /d /c 'remote --status') -eq 'updated --status') 'CMD runs the updated relative PATH wrapper'
+    } finally { Pop-Location }
+} finally { $env:Path = $beforePath }
+$rootRelative = $relativeToolDir.Substring([IO.Path]::GetPathRoot($relativeToolDir).Length - 1)
+Assert ($relativeToolDir -in @(Get-RemoteSearchDirectories @() @($rootRelative) @($caller))) 'root-relative PATH is resolved on the caller drive'
+Assert (@(Get-RemoteSearchDirectories @() @('\\example.invalid\share') @($caller)).Count -eq 0) 'UNC entries remain outside local launcher discovery'
 Write-Host 'PASS: remote command quoting and argument forwarding without PATH modification.'
 
 & {
