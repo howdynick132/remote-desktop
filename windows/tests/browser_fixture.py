@@ -66,7 +66,7 @@ async def main() -> None:
             writer.write(b"\x00\x00\x00\x00")
             await writer.drain()
             await reader.readexactly(1)  # ClientInit
-            name = b"Synthetic remote desktop - not the real PC"
+            name = b"Synthetic remote desktop - not the real PC [RemoteDesktop cursor-free v1]"
             writer.write(
                 struct.pack(">HH", WIDTH, HEIGHT)
                 + pixel_format

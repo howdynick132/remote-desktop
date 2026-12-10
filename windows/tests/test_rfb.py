@@ -1,8 +1,28 @@
 import asyncio
+import struct
 
 import pytest
 
-from pre_vnc.rfb import RfbBackend, vnc_auth_response
+from pre_vnc.rfb import (
+    CURSOR_EXCLUDED_SUFFIX, RfbBackend, RfbCursorPolicyError, cursor_excluded_server_init,
+    vnc_auth_response,
+)
+
+
+async def test_hidden_rfb_requires_cursor_capability_before_forwarding():
+    desktop_name = b"Windows desktop"
+    header = bytes(range(20))
+    for trailer in (CURSOR_EXCLUDED_SUFFIX, b""):
+        name = desktop_name + trailer
+        reader = asyncio.StreamReader()
+        reader.feed_data(header + struct.pack(">I", len(name)) + name + b"pending-frame")
+        if trailer:
+            init = await cursor_excluded_server_init(reader)
+            assert init == header + struct.pack(">I", len(desktop_name)) + desktop_name
+        else:
+            with pytest.raises(RfbCursorPolicyError):
+                await cursor_excluded_server_init(reader)
+        assert await reader.readexactly(13) == b"pending-frame"
 
 
 def test_classic_vnc_challenge_response_is_stable() -> None:

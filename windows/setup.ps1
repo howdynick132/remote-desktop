@@ -765,6 +765,9 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     if ($PreserveExisting) { $updateOptions.PreserveLocalState = $true }
     $bootstrapOptions = $updateOptions.Clone()
     if ($script:NewVncPassword) { $bootstrapOptions.VncPassword = $script:NewVncPassword }
+    if ($lock.ultravnc_cursor_excluded) {
+        $bootstrapOptions.CursorExcludedVnc = Get-VerifiedDownload $lock.ultravnc_cursor_excluded
+    }
     Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\bootstrap.ps1') @($uvncInstaller) $bootstrapOptions
     $streamingPath = Join-Path $SetupRoot 'config\streaming.json'
     $savedStreaming = $null

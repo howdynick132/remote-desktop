@@ -50,13 +50,19 @@ async function openTaskView(){
 const topEdge=new TopEdge(openTaskView,{canOpen:()=>!gaming?.mouseState().captureRequired});
 taskViewButton.disabled=true;
 taskViewButton.addEventListener('click',()=>void openTaskView());
-const cursorSettings=setupCursorSettings({screen,button:document.getElementById('cursor-settings'),
+const cursorButton=document.getElementById('cursor-settings');
+const cursorSettings=setupCursorSettings({screen,button:cursorButton,
   onChange:(mode,previous)=>{
     rfb?.setCursorMode(mode);
     if((mode==='host')===(previous==='host'))return;
     // Drop the old renderer before committing a different capture policy.
     if(gamingLayer)gamingLayer.hidden=true;
-    if(gaming||preparing)void stopGaming('Applying cursor setting');
+    if(gaming||preparing)void stopGaming('Applying cursor setting',false,false);
+    if(rfb){
+      const old=rfb;rfb=null;
+      old.retire();
+      setTimeout(()=>void connect(),0);
+    }
   },
   refocus:()=>{if(gaming)gamingLayer?.focus({preventScroll:true});else rfb?.focus();}});
 
@@ -82,7 +88,10 @@ async function requestJson(url,options={},timeout=4000){
   }finally{clearTimeout(timer);}
 }
 
-function endpoint(){return `${location.protocol==='https:'?'wss':'ws'}://${location.host}/websockify`;}
+function endpoint(){
+  const cursor=cursorSettings.mode==='host'?'hidden':'visible';
+  return `${location.protocol==='https:'?'wss':'ws'}://${location.host}/websockify?cursor=${cursor}`;
+}
 function setStatus(text,state){
   if(status.textContent!==text)status.textContent=text;
   if(status.dataset.state!==state)status.dataset.state=state;
@@ -132,7 +141,10 @@ function connectVnc(RFB){
     if(rfb!==instance)return;
     retries=0;
     vncConnectedAt=Date.now();
-    if(!gaming && !preparing){setStatus('Waiting for VNC image','connecting');instance.focus();}
+    if(!gaming && !preparing){
+      setStatus('Waiting for VNC image','connecting');
+      if(cursorButton.getAttribute('aria-expanded')!=='true')instance.focus();
+    }
     if(pendingCad){pendingCad=false;instance.sendCtrlAltDel();instance.focus();}
   });
   instance.addEventListener('disconnect',()=>{
@@ -183,9 +195,8 @@ async function stopGaming(reason,failed=false,release=true){
   try{await stopping;}finally{stopping=null;}
 }
 async function startGaming(){
-  // Stock Sunshine/DXGI can include the pointer in desktop pixels. The
-  // recovery renderer negotiates the pointer as a separate RFB encoding.
-  if(gaming || preparing || stopping || document.hidden || cursorSettings.mode==='host')return;
+  const hidden=cursorSettings.mode==='host';
+  if(gaming || preparing || stopping || document.hidden || (hidden&&!latestState.fast_cursor_exclusion))return;
   const epoch=++gamingEpoch;
   fastImageSeen=false;fastBlackSince=0;
   preparing=true;modeLabel.textContent='Fast desktop';
@@ -194,10 +205,14 @@ async function startGaming(){
   // Catch here as well so a failed preload cannot create an unhandled rejection.
   preloadGaming().catch(()=>{});
   try{
-    const ready=await action('start');
+    const ready=await action('start',{host_cursor_hidden:hidden});
     if(epoch===gamingEpoch&&ready.host_ready)setStatus('Connecting to ready desktop','connecting');
     ready.client_id=clientId;
     if(epoch!==gamingEpoch)return;
+    if((ready.host_cursor_hidden===true)!==hidden){
+      await stopGaming('Capture did not confirm the requested cursor setting',true,false);
+      return;
+    }
     const layer=document.createElement('div');layer.className='gaming-layer';
     gamingLayer=layer;layer.style.visibility='hidden';screen.appendChild(layer);
     const candidate=await createGaming(layer,ready,{
@@ -212,7 +227,7 @@ async function startGaming(){
         layer.style.visibility='visible';clearTimeout(reconnectTimer);
         const previous=rfb;rfb=null;previous?.disconnect();
         vncVisible=false;fastProblem='';showVideoNotice();
-        layer.focus({preventScroll:true});
+        if(cursorButton.getAttribute('aria-expanded')!=='true')layer.focus({preventScroll:true});
         preparing=false;policy.succeeded();
         modeLabel.textContent='Fast desktop';setStatus('Connected · 1080p','connected');
         status.title='';controls(true);
@@ -271,7 +286,7 @@ async function poll(){
       }
       if(state.phase==='recovery' && gaming && Date.now()-preparedAt>1500)
         await stopGaming(state.reason,true,false);
-    }else if(!stopping && cursorSettings.mode!=='host' && policy.canStart(state,!document.hidden)){
+    }else if(!stopping && (cursorSettings.mode!=='host'||state.fast_cursor_exclusion) && policy.canStart(state,!document.hidden)){
       void startGaming();
     }else if(!rfb && !document.hidden && needsRecovery(state) &&
       (state.available || !state.enabled || Date.now()-openedAt>3000)){

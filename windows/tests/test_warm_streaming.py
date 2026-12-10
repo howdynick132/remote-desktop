@@ -88,6 +88,32 @@ async def test_stale_viewer_takeover_does_not_reprepare_or_allow_live_takeover(t
     assert sum(path == '/prepare' for path, _ in calls) == 1
 
 
+async def test_cursor_policy_swap_retires_the_renderer_and_keeps_the_display_lease(tmp_path):
+    controller, state, calls = warm_controller(tmp_path)
+    state['fast_cursor_exclusion'] = True
+    original = controller.agent
+
+    async def agent(method, path, body=None):
+        if path == '/capture-policy':
+            calls.append((path, body))
+            return {'host_id': 10, 'app_id': 20, 'host_cursor_hidden': body['host_cursor_hidden']}
+        return await original(method, path, body)
+
+    controller.agent = agent
+    await controller.check_once()
+    nonce = controller.nonce
+    visible = await controller.prepare('viewer', 'old-tab')
+    socket = controller.active_socket = AsyncMock()
+    hidden = await controller.prepare('viewer', 'new-tab', host_cursor_hidden=True)
+    socket.close.assert_awaited_once()
+    assert hidden['host_cursor_hidden'] is True
+    assert hidden['renderer_generation'] > visible['renderer_generation']
+    assert controller.nonce == nonce and controller.client_id == 'new-tab'
+    assert ('/capture-policy', {'nonce': nonce, 'host_cursor_hidden': True}) in calls
+    assert sum(path == '/prepare' for path, _ in calls) == 1
+    assert not any(path == '/restore' for path, _ in calls)
+
+
 @pytest.mark.parametrize('fault', ['lock', 'engine', 'native-expired', 'session-change'])
 async def test_real_host_fault_releases_and_recovers_without_browser(tmp_path, fault):
     controller, state, calls = warm_controller(tmp_path)

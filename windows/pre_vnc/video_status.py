@@ -55,6 +55,8 @@ ISSUES = {
     "vnc_unavailable": "VNC capture unavailable: UltraVNC did not accept a connection",
     "vnc_timeout": "VNC capture timed out during connection setup",
     "vnc_protocol": "VNC connection failed during the RFB handshake or relay",
+    "vnc_cursor_mode": "VNC did not confirm that it can exclude the host cursor",
+    "fast_cursor_mode": "Fast desktop did not confirm that it can exclude the host cursor",
     "vnc_ended": "UltraVNC disconnected; reconnecting to the Windows desktop",
     "vnc_busy": "Another browser session is using the VNC desktop",
     "vnc_no_frame": "VNC connected but produced no visible desktop image. Check that the Windows display is awake",

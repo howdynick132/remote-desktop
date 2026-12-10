@@ -136,6 +136,8 @@ def main():
             }''', '''            const transport = this.transport;
             const stats = yield transport.getStats();
             if (transport === this.transport) this.statsData.transport = stats;''')
+    replace('index.js', 'new WebSocket(`${wsApiHost}/host/stream`)',
+            'new WebSocket(this.api.control_url || `${wsApiHost}/host/stream`)')
     replace('index.js', '''            // Wait for negotiation, but don't let a stuck ICE check block fallback forever.
             const result''', '''            // Bridge auto mode has a shorter bounded fallback budget; an
             // explicit WebRTC choice retains the upstream negotiation window.

@@ -17,7 +17,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, W
 
 from .config import Settings, load_settings
 from .display import console_display_state
-from .rfb import RfbAuthError, RfbBackend, RfbError
+from .rfb import RfbAuthError, RfbBackend, RfbCursorPolicyError, RfbError, cursor_excluded_server_init
 from .streaming import StreamingController
 from .microphone_channel import relay_microphone
 from .media_relay import MediaRelay
@@ -337,7 +337,11 @@ async def bridge_action(request: web.Request) -> web.Response:
             client_id = body.get("client_id")
             if client_id is not None and (not isinstance(client_id, str) or len(client_id) > 80):
                 raise web.HTTPBadRequest(text="Invalid client identifier")
-            result = await controller.prepare(session, client_id)
+            hidden = body.get("host_cursor_hidden", False)
+            if type(hidden) is not bool:
+                raise web.HTTPBadRequest(text="Invalid host cursor mode")
+            result = await (controller.prepare(session, client_id, host_cursor_hidden=True)
+                            if hidden else controller.prepare(session, client_id))
         elif operation == "heartbeat":
             body = await request.json()
             if body.get("input"):
@@ -381,16 +385,32 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
     backend = controller.config["backend"] + "/stream/" + path
     headers = {"X-PreVNC-User": controller.config.get("identity", "bridge")}
     if is_socket:
-        if not _safe_origin(request) or session != controller.owner_session:
+        client_id = request.query.get("client_id")
+        generation = request.query.get("generation")
+
+        def authorized():
+            if not request.app[SESSIONS_KEY].valid_id(session) or session != controller.owner_session:
+                return False
+            if client_id is None and generation is None:
+                return controller.stream_info.get("host_cursor_hidden") is not True
+            return (bool(client_id) and client_id == controller.client_id and
+                    generation == str(controller.renderer_generation))
+
+        if not _safe_origin(request) or not authorized():
             raise web.HTTPForbidden(text="same-origin active gaming lease required")
         if getattr(controller, "active_socket", None) is not None:
             # The authenticated owner may replace a half-open socket after a
             # network change/reload. Other password sessions are rejected above.
             await controller.active_socket.close(code=1001, message=b"Replaced by owner")
+        if not authorized():
+            raise web.HTTPForbidden(text="Renderer lease changed")
         # H264/Opus are already compressed. Deflate adds CPU/latency without
         # improving stream quality; no transport-control frames are repurposed.
         ws = web.WebSocketResponse(heartbeat=15, max_msg_size=32 * 1024 * 1024, compress=False)
         await ws.prepare(request)
+        if not authorized():
+            await ws.close(code=1008, message=b"Renderer lease changed")
+            return ws
         controller.active_socket = ws
         relay = MediaRelay()
         controller.active_relay = relay
@@ -406,7 +426,7 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                 async with upstream:
                     async def browser_to_backend():
                         async for message in ws:
-                            if not request.app[SESSIONS_KEY].valid_id(session):
+                            if not authorized():
                                 return
                             if message.type == WSMsgType.TEXT:
                                 value = json.loads(message.data)
@@ -430,7 +450,7 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                                 await upstream.send_bytes(message.data)
                     async def backend_to_browser():
                         async for message in upstream:
-                            if not request.app[SESSIONS_KEY].valid_id(session):
+                            if not authorized():
                                 return
                             if message.type == WSMsgType.TEXT:
                                 relay.offer(message.data)
@@ -491,6 +511,9 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
     session_id = _session(request)
     if session_id is None or not _safe_origin(request):
         raise web.HTTPForbidden(text="valid same-origin session required")
+    cursor_mode = request.query.get("cursor", "visible")
+    if cursor_mode not in {"visible", "hidden"}:
+        raise web.HTTPBadRequest(text="invalid cursor mode")
     sessions: SessionStore = request.app[SESSIONS_KEY]
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=32 * 1024 * 1024)
     backend = RfbBackend(request.app[SETTINGS_KEY].vnc_host, request.app[SETTINGS_KEY].vnc_port,
@@ -520,6 +543,16 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
             raise RfbError("browser did not choose bridge security")
         await ws.send_bytes(b"\x00\x00\x00\x00")
         authenticating = False
+        if cursor_mode == "hidden":
+            message = await ws.receive(timeout=10)
+            if message.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED}:
+                return ws
+            if message.type is not WSMsgType.BINARY or message.data not in (b"\x00", b"\x01"):
+                raise RfbError("browser did not initialize RFB")
+            backend.writer.write(message.data)
+            await backend.writer.drain()
+            init = await asyncio.wait_for(cursor_excluded_server_init(backend.reader), timeout=10)
+            await ws.send_bytes(init)
         sessions.vnc_issue = None
 
         async def browser_to_vnc() -> None:
@@ -569,6 +602,8 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
             raise
         if isinstance(exc, RfbAuthError):
             code = "vnc_auth"
+        elif isinstance(exc, RfbCursorPolicyError):
+            code = "vnc_cursor_mode"
         elif isinstance(exc, TimeoutError):
             code = "vnc_timeout"
         elif authenticating and isinstance(exc, OSError):

@@ -15,6 +15,26 @@ class RfbAuthError(RfbError):
     pass
 
 
+class RfbCursorPolicyError(RfbError):
+    pass
+
+
+CURSOR_EXCLUDED_SUFFIX = b" [RemoteDesktop cursor-free v1]"
+
+
+async def cursor_excluded_server_init(reader: asyncio.StreamReader) -> bytes:
+    """Only forward ServerInit from the cursor-excluding recovery build."""
+    header = await reader.readexactly(24)
+    length = struct.unpack_from(">I", header, 20)[0]
+    if length > 4096:
+        raise RfbError("oversized desktop name")
+    name = await reader.readexactly(length)
+    if not name.endswith(CURSOR_EXCLUDED_SUFFIX):
+        raise RfbCursorPolicyError("VNC did not confirm cursor-excluded capture")
+    name = name.removesuffix(CURSOR_EXCLUDED_SUFFIX)
+    return header[:20] + struct.pack(">I", len(name)) + name
+
+
 def _reverse_bits(value: int) -> int:
     result = 0
     for _ in range(8):

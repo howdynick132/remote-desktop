@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $projectRoot=Split-Path $PSScriptRoot -Parent
 $python=Join-Path $projectRoot '.venv\Scripts\python.exe'
 $activeEngines=Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
-    $_.Name -in @('sunshine.exe','web-server.exe','streamer.exe') -and
+    $_.Name -in @('sunshine.exe','sunshine-cursor-excluded.exe','web-server.exe','streamer.exe') -and
     $_.ExecutablePath -and $_.ExecutablePath.StartsWith(($projectRoot.TrimEnd('\') + '\'),[StringComparison]::OrdinalIgnoreCase)
 }
 if($activeEngines) {throw 'Stop remote gaming before rebuilding its running engine files.'}
@@ -45,6 +45,38 @@ foreach($entry in @(
         throw "Release digest mismatch: $archive. Nothing from this archive will be run."
     }
     Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $projectRoot $entry.Destination) -Force
+}
+if ($manifest.sunshine.cursor_excluded_url -or $manifest.sunshine.cursor_excluded_sha256) {
+    $expected = $manifest.sunshine.cursor_excluded_sha256
+    if (!$manifest.sunshine.cursor_excluded_url -or $expected -notmatch '^[0-9A-Fa-f]{64}$') {
+        throw 'The cursor-excluded capture pin is incomplete.'
+    }
+    $cached = Join-Path $downloads "sunshine-cursor-excluded-$expected.exe"
+    if (!(Test-Path -LiteralPath $cached -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -ne $expected) {
+        if ($Offline) { throw 'The pinned offline cursor-excluded executable is missing or damaged.' }
+        $partial = "$cached.$([guid]::NewGuid().ToString('N')).partial"
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $manifest.sunshine.cursor_excluded_url -OutFile $partial -TimeoutSec 90
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $expected) {
+                throw 'Cursor-excluded capture binary checksum failed.'
+            }
+            if ([IO.File]::Exists($cached)) { [IO.File]::Replace($partial, $cached, [NullString]::Value) }
+            else { [IO.File]::Move($partial, $cached) }
+        }
+        finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
+    }
+    $target = Join-Path $projectRoot 'vendor\sunshine\Sunshine\sunshine-cursor-excluded.exe'
+    $partial = "$target.$([guid]::NewGuid().ToString('N')).partial"
+    try {
+        Copy-Item -LiteralPath $cached -Destination $partial
+        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Cursor-excluded capture binary checksum failed after copying.'
+        }
+        if ([IO.File]::Exists($target)) { [IO.File]::Replace($partial, $target, [NullString]::Value) }
+        else { [IO.File]::Move($partial, $target) }
+    }
+    finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
 }
 & "$PSScriptRoot\build_display_helper.ps1"
 & $python "$PSScriptRoot\patch_moonlight.py"

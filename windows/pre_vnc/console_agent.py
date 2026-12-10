@@ -91,6 +91,8 @@ class ConsoleAgent:
                 "host_id": self.engines.host_id,
                 "app_id": self.engines.app_id,
                 "cursor_protocol": 1,
+                "cursor_capture_policy": 1,
+                "fast_cursor_exclusion": self.engines.supports_hidden_cursor,
                 "display_protocol": 3,
                 "display": self.display.current_mode(),
                 "microphone_protocol": 1,
@@ -147,7 +149,11 @@ class ConsoleAgent:
                 # before touching the display, not once per failed mode cycle.
                 engine_started = time.monotonic()
                 stage = "native_timeout"
-                engine = await asyncio.wait_for(self.engines.start(), timeout=45)
+                hidden = body.get("host_cursor_hidden", False)
+                if type(hidden) is not bool:
+                    raise VideoError("fast_cursor_mode")
+                starting = self.engines.start(cursor_hidden=True) if hidden else self.engines.start()
+                engine = await asyncio.wait_for(starting, timeout=45)
                 engine_ready = time.monotonic()
                 stage = "display_mode"
                 game_options = {}
@@ -199,6 +205,30 @@ class ConsoleAgent:
             raise web.HTTPConflict(text="No matching console lease")
         self.last_ping = time.monotonic()
         return web.json_response({"ok": True})
+
+    async def capture_policy(self, request):
+        body = await request.json()
+        hidden = body.get("host_cursor_hidden")
+        if type(hidden) is not bool:
+            raise web.HTTPBadRequest(text="invalid cursor mode")
+        async with self.lock:
+            if (not self.owner or not self.owner_nonce
+                    or not hmac.compare_digest(str(body.get("nonce", "")), self.owner_nonce)
+                    or not self.session.get("unlocked") or not self.owner.alive()):
+                raise web.HTTPConflict(text="No matching unlocked console lease")
+            self.last_ping = self.prepare_started = time.monotonic()
+            self.preparing = True
+            try:
+                engine = await asyncio.wait_for(self.engines.start(cursor_hidden=hidden), timeout=45)
+                await asyncio.to_thread(self.display.heartbeat)
+                if not self.session.get("unlocked") or not self.owner.alive():
+                    raise web.HTTPConflict(text="Windows console changed during capture replacement")
+                self.last_ping = time.monotonic()
+                return web.json_response(engine)
+            except (OSError, VideoError, TimeoutError) as exc:
+                raise web.HTTPServiceUnavailable(text=ISSUES["fast_cursor_mode"]) from exc
+            finally:
+                self.preparing = False
 
     async def task_view(self, request):
         body = await request.json()
@@ -298,6 +328,7 @@ def create_agent(root: Path):
     app = web.Application(middlewares=[authenticate], client_max_size=4096)
     app.router.add_get("/status", agent.status)
     app.router.add_get("/cursor", agent.cursor)
+    app.router.add_post("/capture-policy", agent.capture_policy)
     app.router.add_get("/microphone", agent.microphone)
     app.router.add_post("/prepare", agent.prepare)
     app.router.add_post("/heartbeat", agent.heartbeat)

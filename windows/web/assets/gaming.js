@@ -28,6 +28,12 @@ export async function createGaming(parent, ready, callbacks) {
     allow_codec_h264:true, allow_codec_h265:false, allow_codec_av1:false,
     allow_hdr:false, allow_transport_webrtc:true, allow_transport_websockets:true};
   const api = {host_url:location.origin + '/stream/api', bearer:null};
+  if (Number.isSafeInteger(ready.renderer_generation) && ready.client_id) {
+    const control = new URL('/stream/api/host/stream',location.origin);
+    control.protocol=location.protocol==='https:'?'wss:':'ws:';
+    control.search=new URLSearchParams({client_id:ready.client_id,generation:ready.renderer_generation});
+    api.control_url=control.href;
+  }
   const stream = new Stream(api, ready.host_id, ready.app_id, settings, [profile.width,profile.height], permissions);
   stream.divElement.classList.add('bridge-media');
   stream.mount(parent);

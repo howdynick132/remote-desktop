@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import subprocess
 import secrets as random_secrets
@@ -52,6 +53,15 @@ class Engines:
         self.root = root
         self.runtime = root / "logs" / "runtime"
         self.sunshine = root / "vendor" / "sunshine" / "Sunshine" / "sunshine.exe"
+        self.hidden_sunshine = self.sunshine.with_name("sunshine-cursor-excluded.exe")
+        self.hidden_digest = None
+        try:
+            pin = json.loads((root / "vendor" / "streaming.lock.json").read_text())["sunshine"]
+            digest = pin.get("cursor_excluded_sha256")
+            if isinstance(digest, str) and len(bytes.fromhex(digest)) == 32:
+                self.hidden_digest = digest.lower()
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         self.web_root = root / "vendor" / "moonlight-web" / "package"
         self.processes: list[subprocess.Popen] = []
         self.logs = []
@@ -59,6 +69,24 @@ class Engines:
         self.host_id: int | None = None
         self.app_id: int | None = None
         self.cursor_epoch = None
+        self.cursor_hidden = False
+
+    @property
+    def supports_hidden_cursor(self) -> bool:
+        return self.hidden_digest is not None and self.hidden_sunshine.is_file()
+
+    def _sunshine_for(self, hidden: bool) -> Path:
+        if not hidden:
+            return self.sunshine
+        if self.supports_hidden_cursor:
+            with self.hidden_sunshine.open("rb") as binary:
+                if hashlib.file_digest(binary, "sha256").hexdigest() == self.hidden_digest:
+                    return self.hidden_sunshine
+        raise VideoError("fast_cursor_mode")
+
+    def _stream_info(self) -> dict:
+        return {"host_id": self.host_id, "app_id": self.app_id, "cursor_epoch": self.cursor_epoch,
+                "host_cursor_hidden": self.cursor_hidden}
 
     def alive(self) -> bool:
         return len(self.processes) == 2 and all(p.poll() is None for p in self.processes)
@@ -78,9 +106,10 @@ class Engines:
         assert self.job is not None
         self.job.add(process)
 
-    async def start(self) -> dict:
-        if self.alive() and self.host_id is not None:
-            return {"host_id": self.host_id, "app_id": self.app_id, "cursor_epoch": self.cursor_epoch}
+    async def start(self, *, cursor_hidden: bool = False) -> dict:
+        if self.alive() and self.host_id is not None and self.cursor_hidden == cursor_hidden:
+            return self._stream_info()
+        executable = await asyncio.to_thread(self._sunshine_for, cursor_hidden)
         await self.stop()
         issue = engine_install_issue(self.root)
         if issue:
@@ -113,7 +142,7 @@ class Engines:
         self.job = OwnedJob()
         try:
             try:
-                self._spawn([str(self.sunshine), str(conf)], self.sunshine.parent, "sunshine-process.log")
+                self._spawn([str(executable), str(conf)], executable.parent, "sunshine-process.log")
             except OSError as exc:
                 raise VideoError("sunshine_start") from exc
             self.cursor_epoch = random_secrets.token_hex(12)
@@ -139,7 +168,8 @@ class Engines:
                     await self._pair(client, secrets)
                 except (aiohttp.ClientError, OSError, ValueError, KeyError, RuntimeError) as exc:
                     raise VideoError("pairing") from exc
-            return {"host_id": self.host_id, "app_id": self.app_id, "cursor_epoch": self.cursor_epoch}
+            self.cursor_hidden = cursor_hidden
+            return self._stream_info()
         except BaseException:
             await self.stop()
             raise

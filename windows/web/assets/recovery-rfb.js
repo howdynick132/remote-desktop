@@ -28,6 +28,11 @@ export default class RecoveryRFB extends RFB {
     this._drawHostCursor();
   }
 
+  retire() {
+    this._screen.style.visibility = 'hidden';
+    this.disconnect();
+  }
+
   _sendEncodings() {
     // Match the pinned noVNC 1.6 preferences and add UltraVNC's PointerPos.
     const preferences = [encodings.encodingCopyRect];

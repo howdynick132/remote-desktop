@@ -51,6 +51,7 @@ class StreamingController:
         self.owner_pid = os.getpid()
         self.last_agent_restart = float("-inf")
         self.client_id = None
+        self.renderer_generation = 0
         self.client_health = {}
         self.active_relay = None
         self.health_history = deque(maxlen=120)
@@ -157,6 +158,7 @@ class StreamingController:
             # An agent HTTP response is not yet a console-state observation.
             # Startup session={} must not flash a Winlogon/recovery renderer.
             "available": 'unlocked' in self.status.get('session', {}),
+            "fast_cursor_exclusion": self.status.get("fast_cursor_exclusion") is True,
             "profile": {
                 **self.stream_profile(),
                 "host_width": self.config.get("host_width", self.config.get("width", STREAM_WIDTH)),
@@ -167,12 +169,14 @@ class StreamingController:
             **self.stream_info,
         }
 
-    async def prepare(self, session: str, client_id=None):
+    async def prepare(self, session: str, client_id=None, *, host_cursor_hidden=False):
         if not self.enabled:
             raise VideoError(self.issue or "stream_off")
         async with self.lock:
             if self.closing or self.warmup_suspended:
                 raise RuntimeError('Fast desktop is activating or stopping')
+            if host_cursor_hidden and self.status.get("fast_cursor_exclusion") is not True:
+                raise VideoError("fast_cursor_mode")
             if (self.keep_ready and self.owner_session and self.owner_session != session
                     and (not self.validate_session(self.owner_session)
                          or time.monotonic() - self.last_browser_ping > BROWSER_LEASE_SECONDS)):
@@ -180,9 +184,14 @@ class StreamingController:
             if self.owner_session:
                 if self.owner_session != session:
                     raise RuntimeError("Another session owns the gaming stream")
+                if (self.stream_info.get("host_cursor_hidden") is True) != host_cursor_hidden:
+                    await self._detach_viewer("Replacing the cursor capture policy")
+                    await self._change_cursor_policy(host_cursor_hidden)
+                    self.owner_session = session
                 # A replacement renderer/page resumes the existing native lease.
                 # Its counters start at zero; do not compare them with the old page.
                 self.client_id = client_id
+                self.renderer_generation += 1
                 self.client_health = {}
                 self.health_saved_at = float('-inf')
                 self.last_browser_ping = self.last_frame_at = time.monotonic()
@@ -190,15 +199,21 @@ class StreamingController:
                 self.phase = "ready"
                 self.reason = "Reconnecting video without changing the display layout"
                 LOG.info("Resuming hardware stream on existing display lease")
-                return {**self.public_state(), 'reused_host': self.host_ready}
+                return {**self.public_state(), 'reused_host': self.host_ready,
+                        'renderer_generation': self.renderer_generation}
             self.health_history.clear()
             self.owner_session = session
             self.client_id = client_id
             self.last_browser_ping = time.monotonic()
+            reused = self.host_ready
             try:
-                reused = self.host_ready
                 if not reused:
-                    await self._prepare_native()
+                    if host_cursor_hidden:
+                        await self._prepare_native(True)
+                    else:
+                        await self._prepare_native()
+                elif (self.stream_info.get("host_cursor_hidden") is True) != host_cursor_hidden:
+                    await self._change_cursor_policy(host_cursor_hidden)
                 self.phase = "ready"
                 self.last_browser_ping = time.monotonic()
                 self.browser_visible = True
@@ -206,25 +221,50 @@ class StreamingController:
                 self.last_frame_at = time.monotonic()
                 self.reason = "Connecting to ready fast desktop" if reused else "Waiting for the first presented video frame"
                 LOG.info("Viewer attached; reused native preparation=%s", reused)
-                return {**self.public_state(), 'reused_host': reused}
+                self.renderer_generation += 1
+                return {**self.public_state(), 'reused_host': reused,
+                        'renderer_generation': self.renderer_generation}
             except BaseException as exc:
                 with contextlib.suppress(Exception):
-                    await self._restore(str(exc))
+                    if reused:
+                        await self._detach_viewer("Capture replacement failed")
+                    else:
+                        await self._restore(str(exc))
                 raise
 
-    async def _prepare_native(self):
+    async def _change_cursor_policy(self, hidden):
+        """Replace the capture job while preserving the console display lease."""
+        self.phase = "preparing"
+        try:
+            engine = await self.agent("POST", "/capture-policy", {
+                "nonce": self.nonce, "host_cursor_hidden": hidden,
+            })
+            if engine.get("host_cursor_hidden") is not hidden:
+                raise VideoError("fast_cursor_mode")
+        except BaseException:
+            self.phase = "recovery"
+            raise
+        self.stream_info.update(engine)
+        self.issue = None
+
+    async def _prepare_native(self, host_cursor_hidden=False):
         """Caller holds lock. Works without any browser/password session."""
         self.nonce = secrets.token_hex(24)
         self.phase = 'preparing'
         self.reason = 'Preparing fast desktop in the background'
         try:
-            self.stream_info = await self.agent('POST', '/prepare', {
+            options = {
                 'owner_pid': self.owner_pid, 'nonce': self.nonce,
                 'width': self.config.get('host_width', self.config.get('width', STREAM_WIDTH)),
                 'height': self.config.get('host_height', self.config.get('height', STREAM_HEIGHT)),
                 'game_width': self.config.get('game_width', 0),
                 'game_height': self.config.get('game_height', 0),
-            })
+            }
+            if host_cursor_hidden:
+                options["host_cursor_hidden"] = True
+            self.stream_info = await self.agent('POST', '/prepare', options)
+            if host_cursor_hidden and self.stream_info.get("host_cursor_hidden") is not True:
+                raise VideoError("fast_cursor_mode")
         except (OSError, asyncio.TimeoutError) as exc:
             failure = VideoError("native_timeout" if isinstance(exc, asyncio.TimeoutError) else "agent_unavailable")
             self.set_issue(failure.code)

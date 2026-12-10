@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)] [string]$InstallerPath,
     [switch]$PreserveLocalState,
-    [securestring]$VncPassword
+    [securestring]$VncPassword,
+    [string]$CursorExcludedVnc
 )
 
 $ErrorActionPreference = 'Stop'
@@ -216,6 +217,24 @@ if (-not ((Get-Content -LiteralPath (Join-Path $iniDirectory 'ultravnc.ini')) -m
 Set-Service -Name 'uvnc_service' -StartupType Manual
 Grant-ServiceLifecycleAccess 'uvnc_service'
 Stop-Service -Name 'uvnc_service' -Force -ErrorAction SilentlyContinue
+if ($CursorExcludedVnc) {
+    $pin = (Get-Content -LiteralPath (Join-Path $root 'config\setup.lock.json') -Raw | ConvertFrom-Json).ultravnc_cursor_excluded
+    if (!$pin -or (Get-FileHash -LiteralPath $CursorExcludedVnc -Algorithm SHA256).Hash -ne $pin.sha256) {
+        throw 'VNC capture binary checksum failed. The installed binary was preserved.'
+    }
+    $installed = $winVnc.FullName
+    if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne $pin.sha256) {
+        $partial = "$installed.$([guid]::NewGuid().ToString('N')).partial"
+        try {
+            Copy-Item -LiteralPath $CursorExcludedVnc -Destination $partial
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $pin.sha256) {
+                throw 'VNC capture binary checksum failed after copying.'
+            }
+            [IO.File]::Replace($partial, $installed, [NullString]::Value)
+        }
+        finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
+    }
+}
 if (!$PreserveLocalState) {
     if (Test-Path -LiteralPath $secret) { Set-SecretAcl $secret }
     Set-SecretAcl $iniPath
