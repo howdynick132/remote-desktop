@@ -214,7 +214,8 @@ async def test_renderer_replacement_resets_progress_without_native_restart(tmp_p
     assert calls == ["/prepare", "/restore"]
 
 
-async def test_cold_start_requests_missing_agent_without_stream_grace_delay(tmp_path):
+async def test_cold_start_requests_missing_agent_without_stream_grace_delay(tmp_path, monkeypatch):
+    monkeypatch.setattr("pre_vnc.streaming.console_user_present", lambda: True)
     controller = configured(tmp_path)
     started = []
 

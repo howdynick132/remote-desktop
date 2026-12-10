@@ -39,6 +39,11 @@ $detectExistingInstallation = ${function:Test-ExistingInstallation}
 $sandbox = Join-Path $project ('.package-cache\setup-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'config') -Force | Out-Null
 $SetupRoot = $sandbox
+$basePython = Find-SetupPython
+Assert ([bool]$basePython) 'Python 3.12 is available for the empty environment regression'
+$emptyVenv = Join-Path $sandbox 'empty-python'
+Invoke-SetupCommand $basePython @('-I', '-m', 'venv', '--without-pip', $emptyVenv)
+Assert (!(Test-UserPythonPins (Join-Path $emptyVenv 'Scripts\python.exe'))) 'missing Python imports return an incomplete dependency check and do not abort setup'
 $aclAst=$bootstrapAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Set-SecretAcl'},$true)
 Invoke-Expression $aclAst.Extent.Text
 $aclProbe=Join-Path $sandbox 'acl-probe.ini'

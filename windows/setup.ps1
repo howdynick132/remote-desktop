@@ -821,8 +821,10 @@ function Test-ExistingInstallation {
 }
 
 function Test-UserPythonPins([string]$Python) {
-    & $Python -c 'import aiohttp; from Crypto.Cipher import DES; from cryptography import x509' 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) { return $false }
+    # An empty environment is expected during repair. Inspect the process
+    # result without letting PowerShell 5.1 treat import errors as terminating.
+    $probe = Invoke-SetupPythonProbe $Python "import aiohttp; from Crypto.Cipher import DES; from cryptography import x509; print('ready')"
+    if ($probe -ne 'ready') { return $false }
     $listing = & $Python -m pip list --format=json --disable-pip-version-check
     if ($LASTEXITCODE -ne 0) { return $false }
     $packages = @{}

@@ -218,12 +218,13 @@ try:
           return {...diagnostics,sampledColors:colors.size,status:document.querySelector('#status')?.textContent};
         })()""" if settings.get("gaming") else """(() => {
                     const status = document.querySelector('#status')?.textContent?.trim() || '';
+                    const connected = window.bridgeDiagnostics?.().rfbConnected === true;
                     const canvas = document.querySelector('#screen canvas');
                     const context = canvas?.getContext('2d', {willReadFrequently: true});
                     if(!canvas || !context || !canvas.width)return {status};
                     const pixels=context.getImageData(0,0,canvas.width,canvas.height).data, colors=new Set();
                     for(let i=0;i<pixels.length;i+=Math.max(4,Math.floor(pixels.length/2304/4)*4))colors.add(`${pixels[i]},${pixels[i+1]},${pixels[i+2]}`);
-                    return {status,canvasWidth:canvas.width,canvasHeight:canvas.height,sampledColors:colors.size};
+                    return {status,connected,canvasWidth:canvas.width,canvasHeight:canvas.height,sampledColors:colors.size};
                 })()"""
         result = cdp(
             "Runtime.evaluate",
@@ -242,7 +243,7 @@ try:
             continue
         # Existing VNC acceptance criteria are unchanged.
         if (
-            visual_state.get("status") == "Connected"
+            visual_state.get("connected") is True
             and visual_state.get("canvasWidth", 0) > 0
             and visual_state.get("canvasHeight", 0) > 0
             and visual_state.get("sampledColors", 0) > 1
