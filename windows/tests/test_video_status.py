@@ -50,7 +50,8 @@ async def test_engine_credentials_do_not_crash_gateway_or_leak(tmp_path, secret)
         await controller.close()
 
 
-def test_diagnose_emits_classifications_without_settings_or_log_content(tmp_path, monkeypatch):
+@pytest.mark.parametrize("task", ["Ready", "Needs repair"])
+def test_diagnose_emits_classifications_without_settings_or_log_content(tmp_path, monkeypatch, task):
     write(tmp_path, "project.json", json.dumps({"version": "0.5.16"}))
     write(tmp_path, "config/streaming.json", '{"enabled":true}')
     write(tmp_path, "logs/runtime/engine-secrets.json", "fixture-private-secret")
@@ -61,10 +62,10 @@ WARNING Video issue: fast_no_frame
 """)
     write(tmp_path, "logs/sunshine.log", "Fatal: Unable to find display or encoder during startup.")
     monkeypatch.setattr("pre_vnc.video_status.windows_state", lambda root: {
-        "gpu": ["10DE:2C05", "fixture-private-secret"], "task": "Ready", "service": "Running",
+        "gpu": ["10DE:2C05", "fixture-private-secret"], "task": task, "service": "Running",
     })
     report = diagnose(tmp_path)
     assert "0.5.16" in report and "NVIDIA 10DE:2C05" in report
-    assert "Console agent task: Ready" in report and "UltraVNC service: Running" in report
+    assert f"Console agent task: {task}" in report and "UltraVNC service: Running" in report
     assert all(ISSUES[code] in report for code in ("vnc_auth", "fast_no_frame", "capture_or_encoder"))
     assert "fixture-private-secret" not in report and "https://" not in report

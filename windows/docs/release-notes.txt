@@ -1,13 +1,8 @@
-Remote Desktop 0.5.21
+Remote Desktop for Windows 0.5.22
 
-- The Pi CLI opens the Mac menu using the private Python in the mac folder.
-- The Mac launchers fall back to python3 when the private Python is missing.
-- See the Pi CLI section of mac/README.md for installation instructions.
-
-Also included from 0.5.20
-
-- Mac Remote Desktop displays TunnelRunner's configured public port when
-  starting a session or checking an existing direct session.
-- Nick's Mac uses public TCP 8443. The router forwards public TCP 443 to the PC,
-  where the launcher verifies the sign-in page and can fall back to TCP 8444.
-- The direct connection setup for friends uses their own TCP 8444 forward.
+- The redesigned terminal menu shows actions in one row and announces available updates.
+- Updates show progress on the same screen, and detached background workers keep their consoles hidden.
+- Startup recovers stale TunnelRunner routes owned by the installation.
+- Streaming and gateway update handling include the December 9 improvements.
+- Diagnostics report the Windows console capture task's state under the default PowerShell execution policy.
+- TunnelRunner uses standard HTTPS when its public login check succeeds and keeps the :8444 backup on Nick's current network. To share standard HTTPS with the Mac, configure the shared TunnelRunner front door.

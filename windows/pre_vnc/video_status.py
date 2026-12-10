@@ -188,7 +188,7 @@ def windows_state(root, script=_WINDOWS_STATE):
         return {}
     try:
         result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
             env={**os.environ, "REMOTE_DIAG_ROOT": str(root)}, capture_output=True, text=True,
             timeout=12, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -224,7 +224,7 @@ def diagnose(root):
             for label, file in (("credentials", "engine-secrets.json"), ("Moonlight data", "moonlight-data.json"),
                                 ("Sunshine state", "sunshine-state.json"))),
         "Console agent task: " + (task if task in ("Running", "Ready", "Queued", "Disabled", "Missing",
-                                                 "Different installation or user") else "unavailable"),
+                                                 "Needs repair", "Different installation or user") else "unavailable"),
         "UltraVNC service: " + (service if service in ("Running", "Stopped", "Paused", "StartPending",
                                                       "StopPending", "Missing") else "unavailable"),
         "Recent video errors (recognized):",

@@ -1,31 +1,32 @@
 # Nick's HTTPS setup
 
-Run `remote --start` on either machine. The Mac prints
-`https://<session>.personal.serverregister.link:8443`. New Windows TunnelRunner
-sessions use `https://r1-<session>.personal.serverregister.link` when the
-launcher verifies its login page through WAN TCP 443. If that check fails, it
-verifies and prints the `:8444` backup URL. `remote --status` displays the
-current session URL.
+`remote --status` displays the current session URL. On Nick's network, the
+router currently sends WAN TCP 443 to Mac Caddy at `192.168.1.239:8443` and
+WAN TCP 8444 to PC Caddy at `192.168.1.154:8444`. Both hostnames use the
+same DNS-only home IPv4 address. The Mac has portless HTTPS. The PC uses
+its `:8444` backup because requests to its hostname on 443 reach Mac Caddy.
+
+To give both machines portless HTTPS, use the Pi's TunnelRunner HAProxy
+configuration. It reads the TLS server name and passes the TCP connection
+to the appropriate Caddy instance. Start and verify the Pi service before
+changing the router, then use these forwards.
 
 | WAN TCP | LAN destination | Purpose |
 | --- | --- | --- |
-| 443 | `192.168.1.154:8444` | PC standard HTTPS |
-| 8443 | `192.168.1.239:8443` | Mac HTTPS |
+| 443 | `192.168.1.237:443` | Shared HTTPS through the Pi |
 | 8444 | `192.168.1.154:8444` | PC HTTPS backup |
 
-Nick's Mac sets `"external_port": 8443` in the private
-`~/Projects/TunnelRunner/config.json`. Mac Remote Desktop uses TunnelRunner's
-advertised URL, including for an existing direct session. Set the value to
-`443` if the Mac later serves WAN TCP 443. The Mac's Caddy listener stays on
-TCP 8443 in either topology. The gateway checks the full HTTPS origin with its
-port. Each Caddy presents its own certificate for
-`*.personal.serverregister.link`, and the DNS-only wildcard points to the
-existing home IPv4 address.
+The Mac keeps advertising public port 443 and listens locally on TCP 8443.
+Existing Mac session URLs continue to use port 443 through the Pi. Windows
+`r1-` hostnames go to the PC's TCP 8444 listener. Each Caddy instance serves
+its own TLS certificate for `*.personal.serverregister.link`.
 
 The Windows launcher verifies the selected public URL from inside the LAN,
 which requires NAT loopback. Windows 0.5.19 already supports the 443 probe and
 8444 fallback. A new Windows session reevaluates the public URL.
 
-The Pi HAProxy front door is optional and currently disabled.
-`frontdoor/README.md` in the TunnelRunner checkout documents its installer,
-SNI routing, and cutover steps.
+`frontdoor/README.md` in the TunnelRunner checkout documents the Pi service
+installer and routing. The Pi service is inactive on Nick's network as of
+December 10, 2026. Verify both login pages after the router edit. For a direct
+PC-only cutover, WAN TCP 443 would go to `192.168.1.154:8444` and the Mac would
+need a separate forward and a URL with its public port.

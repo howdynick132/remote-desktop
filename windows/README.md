@@ -4,6 +4,12 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.22
+
+- The terminal menu shows actions in one row, announces available updates, and keeps update progress on the same screen.
+- Detached workers keep their consoles hidden. Startup can recover a stale TunnelRunner route owned by the installation.
+- Diagnostics show the capture task's status when the system's default PowerShell policy blocks script files.
+
 ### 0.5.21
 
 - The Pi CLI can open the Mac menu after the repository split. See the [Pi CLI install instructions](../mac/README.md#pi-cli).
@@ -11,7 +17,6 @@ game mouse capture, Task View, and a protected-desktop login/recovery path.
 ### 0.5.20
 
 - Mac Remote Desktop uses TunnelRunner's configured public HTTPS URL when displaying new and existing direct sessions.
-- Nick's router sends TCP 443 and TCP 8444 directly to the PC and TCP 8443 directly to the Mac. The PC uses the 443 probe and 8444 fallback from 0.5.19.
 
 ### 0.5.19
 
@@ -228,9 +233,10 @@ launcher stops with the reason. Use `remote --start --serveo` to select Serveo e
 
 For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to
 the Remote Desktop folder. In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md),
-the router sends WAN TCP 443 and 8444 to PC Caddy on TCP 8444. The launcher
-uses the `:8444` backup when the public 443 check fails. Use the printed URL
-as shown and allow Caddy through the Windows firewall.
+the launcher uses the `:8444` backup when the public 443 check fails. To use
+HTTPS on port 443 for both PCs and Macs on the same WAN IP, route TLS by
+hostname before it reaches either Caddy listener. Use the printed URL as
+shown and allow Caddy through the Windows firewall.
 The launcher checks the public URL from the PC, which requires NAT loopback.
 Serveo needs Windows OpenSSH Client (`ssh` and `ssh-keyscan`). A first visit may
 show Serveo's Continue page before the bridge password prompt.
