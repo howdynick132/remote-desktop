@@ -6,10 +6,11 @@ const fs=require('fs');const path=require('path');
   const browser=await chromium.launch({channel:'chrome',headless:true});
   const errors=[],sent=[],streams=[],report={source:'SYNTHETIC hardware-encoded test pattern, NOT a live Mac screen',checks:{}};
   const page=await browser.newPage({viewport:{width:1440,height:900}});
-  await page.addInitScript(()=>{
+  await page.addInitScript(storageUnavailable=>{
+    if(storageUnavailable)Object.defineProperty(window,'sessionStorage',{get(){throw new DOMException('Storage unavailable','SecurityError');}});
     window.testDecodedFrames=0;const draw=CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage=function(...args){window.testDecodedFrames++;return draw.apply(this,args);};
-  });
+  },process.env.RD_QA_DENY_STORAGE==='1');
   page.on('pageerror',error=>errors.push(error.message));
   page.on('websocket',socket=>{
     const url=new URL(socket.url());

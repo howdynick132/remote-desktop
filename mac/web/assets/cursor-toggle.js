@@ -2,7 +2,11 @@
 export function setupCursorSettings({screen,button,onChange=()=>{},refocus=()=>{}}) {
   let mode='none',busy=false;
   const storageKey='mac-remote-hide-host-cursor';
-  try{if(sessionStorage.getItem(storageKey)==='true')mode='host';}catch{}
+  if(history.state?.hideHostCursor===true)mode='host';
+  try{
+    const saved=sessionStorage.getItem(storageKey);
+    if(saved!==null)mode=saved==='true'?'host':'none';
+  }catch{}
   button.textContent='Cursor settings';
   button.removeAttribute('aria-pressed');
   button.setAttribute('aria-haspopup','dialog');
@@ -33,6 +37,7 @@ export function setupCursorSettings({screen,button,onChange=()=>{},refocus=()=>{
     try{
       await onChange(next,mode);mode=next;
       try{sessionStorage.setItem(storageKey,String(mode==='host'));}catch{}
+      try{history.replaceState({...history.state,hideHostCursor:mode==='host'},'');}catch{}
       note.textContent='Select one, or click it again for neither.';
     }
     catch(error){note.textContent=error.message || 'Cursor setting could not be applied.';}
