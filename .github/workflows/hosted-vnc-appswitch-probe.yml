@@ -24,7 +24,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ultravnc-1824-cursor-capability-tested
-          run-id: 48667986329
+          run-id: 48669363544
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}\rd-cursor-artifact
       - name: Prepare test programs and pinned dependencies

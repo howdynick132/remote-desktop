@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -80,7 +81,7 @@ async def main(installer: Path, candidate: Path | None) -> int:
         marker_gate = getattr(gateway, "cursor_excluded_server_init", None)
         if os.environ.get("RD_PROBE_REQUIRE_GATEWAY_MARKER") and marker_gate is None:
             raise RuntimeError("Requested gateway integration does not have its RFB marker gate.")
-        gateway_markers: set[str] = set()
+        gateway_markers: Counter[str] = Counter()
         reported_markers: set[str] = set()
         if marker_gate is not None:
             async def observe_marker(reader):
@@ -88,7 +89,7 @@ async def main(installer: Path, candidate: Path | None) -> int:
                 assert not server_init[24:].endswith(MARKER)
                 desktop = console_display_state()
                 if desktop is not None:
-                    gateway_markers.add(desktop[1])
+                    gateway_markers[desktop[1]] += 1
                 return server_init
 
             gateway.cursor_excluded_server_init = observe_marker
@@ -151,17 +152,20 @@ async def main(installer: Path, candidate: Path | None) -> int:
             confirmed = False
             if state is not None and state[1] == stage:
                 if marker_gate is not None:
-                    confirmed = stage in gateway_markers
+                    confirmed = gateway_markers[stage] > 0
                 else:
                     try:
                         confirmed = await asyncio.wait_for(verify_direct_marker(password), 5)
+                        if confirmed:
+                            gateway_markers[stage] += 1
                     except (OSError, asyncio.IncompleteReadError, RuntimeError):
                         pass
             if confirmed and stage not in reported_markers:
                 method = "hidden gateway validated and stripped the suffix" if marker_gate else "direct loopback RFB"
                 print(f"Authenticated RFB marker verified on {stage} console, {method}.", flush=True)
                 reported_markers.add(stage)
-            return web.json_response({"confirmed": confirmed, "gateway": marker_gate is not None})
+            return web.json_response({"confirmed": confirmed, "gateway": marker_gate is not None,
+                                      "count": gateway_markers[stage]})
 
         app.router.add_get("/__probe/marker", marker_status)
         runner = web.AppRunner(app, access_log=None)
