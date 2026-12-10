@@ -1,5 +1,7 @@
-Remote Desktop for Windows 0.5.27
+Remote Desktop for Windows 0.5.28
 
+- Settings uses the existing terminal menu styles for buttons, status, labels, and controls.
+- Setup and Update refresh recognized old Windows remote wrappers, including those on PATH before the current command and those in old install folders.
 - Git and ZIP installs both support direct HTTPS with a supplied access key when TunnelRunner is unavailable.
 - Start repairs missing viewer and capture components. Missing Python packages no longer abort a dependency repair under Windows PowerShell.
 - Windows sign-in stays available while the hardware capture agent waits for an interactive user.

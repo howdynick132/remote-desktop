@@ -1,25 +1,46 @@
 # Shared by installation discovery and command registration. Never execute an
 # old shim to discover it: some old commands start the tunnel as a side effect.
 function Get-RemoteWrapperRoot([string]$Path) {
-    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    if (!$Path -or !(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
     $item = Get-Item -LiteralPath $Path -Force
     if ($item.Length -gt 16384 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
-    $target = $null
+    $target = $guardRoot = $repairRoot = $null
+    $profile = [Environment]::GetFolderPath('UserProfile').Replace('%','%%')
+    $flags = '(?:\s+(?:%\*|--start|--status|--foreground))*$'
     foreach ($raw in [IO.File]::ReadAllLines($item.FullName)) {
         $line = $raw.Trim().TrimStart('@')
-        $line = $line.Replace('"%USERPROFILE%\remotedesktop\', ('"' + [Environment]::GetFolderPath('UserProfile').Replace('%','%%') + '\remotedesktop\'))
-        if (!$line -or $line -match '^(?:echo off|setlocal(?: DisableDelayedExpansion)?|cd /d "%~dp0"|exit /b %ERRORLEVEL%|exit /b 1|\))$' -or
-            $line -match '^if not exist "[^"]+\\\.venv\\Scripts\\python\.exe" \($' -or
+        $line = $line -ireplace '"%USERPROFILE%\\', ('"' + $profile.Replace('$','$$') + '\')
+        if (!$line -or $line -match '^(?:echo off|setlocal(?: DisableDelayedExpansion)?|cd /d "%~dp0"|exit /b %ERRORLEVEL%|exit /b 1|if errorlevel 1 exit /b 1|\))$' -or
             $line -eq 'echo Remote Desktop setup is incomplete. Run setup.cmd in the installed folder.') { continue }
+        if ($line -match '^if not exist "(?<root>[A-Z]:\\[^"]+)\\\.venv\\Scripts\\python\.exe" \($') {
+            if ($guardRoot) { return }
+            $guardRoot = [IO.Path]::GetFullPath($Matches['root'].Replace('%%','%'))
+            continue
+        }
+        if ($line -match '^"%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "(?<root>[A-Z]:\\[^"]+)\\setup\.ps1" -UpdateOnly$') {
+            if ($repairRoot) { return }
+            $repairRoot = [IO.Path]::GetFullPath($Matches['root'].Replace('%%','%'))
+            continue
+        }
         if ($target) { return }
-        if ($line -match '^"(?<root>[A-Z]:\\[^"]+)\\\.venv\\Scripts\\python\.exe"\s+"\k<root>\\launch\.py"(?:\s+(?:%\*|--start|--status))*$' -or
-            $line -match '^(?:call\s+)?"(?<root>[A-Z]:\\[^"]+)\\launch\.cmd"(?:\s+(?:%\*|--start|--status))*$') {
+        if ($line -match ('^"(?<root>[A-Z]:\\[^"]+)\\\.venv\\Scripts\\python\.exe"\s+"\k<root>\\launch\.py"' + $flags) -or
+            $line -match ('^(?:call\s+)?"(?<root>[A-Z]:\\[^"]+)\\launch\.cmd"' + $flags)) {
             $target = [IO.Path]::GetFullPath($Matches['root'].Replace('%%','%'))
-        } elseif ($line -match '^(?:"%~dp0\.venv\\Scripts\\python\.exe"\s+"%~dp0launch\.py"|(?:call\s+)?"%~dp0launch\.cmd")(?:\s+(?:%\*|--start|--status))*$') {
+        } elseif ($line -match ('^(?:"%~dp0\.venv\\Scripts\\python\.exe"\s+"%~dp0launch\.py"|(?:call\s+)?"%~dp0launch\.cmd")' + $flags)) {
             $target = $item.DirectoryName
         } else { return }
     }
+    if (($guardRoot -and $guardRoot -ne $target) -or ($repairRoot -and ($repairRoot -ne $target -or !$guardRoot))) { return }
     return $target
+}
+
+function Get-RemoteSearchDirectories([string[]]$Extra, [string[]]$PathValues) {
+    $values = @($Extra) + @($PathValues -split ';')
+    $values | ForEach-Object {
+        if (!$_) { return }
+        $directory = [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"'))
+        if ($directory -match '^[a-z]:\\') { [IO.Path]::GetFullPath($directory) }
+    } | Select-Object -Unique
 }
 
 function Get-RemotePathFirst([string]$Value, [string]$Directory) {

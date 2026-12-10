@@ -1,6 +1,6 @@
 # Requires Windows PowerShell 5.1, supplied with Windows 11.
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [switch]$RepairStreaming,
+param([switch]$CheckOnly, [switch]$PreVncOnly, [switch]$ElevatedChild, [switch]$UpdateOnly, [switch]$RepairStreaming, [switch]$RepairCommand,
       [switch]$HealthOnly, [switch]$CheckHealth, [int]$WaitForPid = 0,[string]$InstallRoot='', [string]$InvokingUserSid='')
 
 $ErrorActionPreference = 'Stop'
@@ -11,22 +11,23 @@ if ($PSVersionTable.PSVersion.Major -eq 5) {
 }
 $SetupRoot = $PSScriptRoot
 $SetupImportRoot=$PSScriptRoot
+$SetupLaunchDirectory=(Get-Location).ProviderPath
 $PreviousInstall=$null
 . (Join-Path $SetupImportRoot 'scripts\remote_paths.ps1')
 
-function Find-LegacyInstall([string]$ShimPath='') {
+function Find-LegacyInstall([string]$ShimPath='', [string[]]$SearchPath) {
     $explicitShim=[bool]$ShimPath
     if(!$ShimPath){$ShimPath=Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'}
     $candidates=@()
     $wrappers = @($ShimPath)
     if (!$explicitShim) {
         $wrappers += [IO.Path]::ChangeExtension($ShimPath, 'bat')
-        $loginHome=[Environment]::GetFolderPath('UserProfile')
-        $wrappers += (Join-Path $loginHome 'remote.cmd'),(Join-Path $loginHome 'remote.bat')
-        foreach ($dir in ($env:Path -split ';')) {
-            $dir = [Environment]::ExpandEnvironmentVariables($dir.Trim().Trim('"'))
-            if ($dir -notmatch '^[a-z]:\\') { continue }
-            $wrappers += [IO.Path]::Combine($dir,'remote.cmd'), [IO.Path]::Combine($dir,'remote.bat')
+        $locations=@([Environment]::GetFolderPath('UserProfile'), (Get-Location).ProviderPath)
+        if (!$PSBoundParameters.ContainsKey('SearchPath')) {
+            $SearchPath=@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'))
+        }
+        foreach ($dir in (Get-RemoteSearchDirectories $locations $SearchPath)) {
+            $wrappers += (Join-Path $dir 'remote.cmd'), (Join-Path $dir 'remote.bat')
         }
     }
     foreach ($wrapper in ($wrappers | Select-Object -Unique)) {
@@ -52,6 +53,11 @@ function Find-LegacyInstall([string]$ShimPath='') {
                 if ((Get-RemoteWrapperRoot $ShimPath) -eq $homeRoot -and (!$task -or (Test-RelocationTask $task $homeRoot))) { return $homeRoot }
             }
         }
+        foreach ($root in $valid) {
+            if (Test-RelocationTask $task $root) { return $root }
+        }
+        $registered = Get-RemoteWrapperRoot $ShimPath
+        if ($registered -and $registered -in $valid) { return $registered }
     }
     if($valid.Count -gt 1){throw 'Multiple previous installations found. Rerun setup.cmd -InstallRoot with the folder to import.'}
     if($valid.Count -eq 1){return $valid[0]}
@@ -90,6 +96,7 @@ function Import-LegacyState([string]$Previous) {
     # that already exists here, and never touch the previous folder. The login
     # password is only imported when the VNC server has no password of its own.
     $names = @('config\access-key.txt','config\streaming.json','config\turn.private.json',
+        'config\terminal-settings.json','config\access-revocations.json','config\vnc-compat.private.json',
         'logs\runtime\engine-secrets.json','logs\runtime\moonlight-config.json','logs\runtime\moonlight-data.json',
         'logs\runtime\sunshine-state.json','logs\runtime\sunshine.conf','logs\runtime\sunshine-apps.json',
         'logs\runtime\sunshine-key.pem','logs\runtime\sunshine-cert.pem','logs\runtime\pairing.bin')
@@ -784,7 +791,7 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     Invoke-SetupCommand $venv @('-c', 'import aiohttp; from Crypto.Cipher import DES; print(''Python dependencies verified.'')')
     Invoke-SetupCommand $venv @('-m', 'pip', 'check', '--disable-pip-version-check')
     Invoke-SetupCommand $venv @((Join-Path $SetupRoot 'launch.py'), '--check')
-    $commandOptions = @{}
+    $commandOptions = @{CallerDirectory=$SetupLaunchDirectory}
     if ($PreviousInstall) {
         $commandOptions.PreviousRoot=$PreviousInstall
         $updateOptions.PreviousRoot=$PreviousInstall
@@ -991,16 +998,17 @@ function Invoke-RemoteDesktopUserUpdate {
         Install-CaddyTool $pins.caddy (Join-Path $SetupRoot 'vendor\tools')
         $health = Get-InstallHealth $python -RefreshStreaming
         Repair-InstallHealth $python $health
-        $command = Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'
-        if ((Get-RemoteWrapperRoot $command) -eq $SetupRoot) {
-            Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') @() @{NoPathChange=$true}
-        }
+        Repair-RegisteredRemoteCommand
         Invoke-SetupCommand $python @('-m','pre_vnc.updater','--record-install')
     }
     finally {
         Pop-Location
         $lockFile.Dispose()
     }
+}
+
+function Repair-RegisteredRemoteCommand {
+    Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') @() @{RepairRegistered=$true}
 }
 
 function Invoke-RemoteDesktopSetup {
@@ -1061,6 +1069,10 @@ if ($MyInvocation.InvocationName -ne '.') {
                 exit 0
             }
             finally { Pop-Location }
+        }
+        if ($RepairCommand) {
+            Repair-RegisteredRemoteCommand
+            exit 0
         }
         if (($UpdateOnly -or $HealthOnly) -and !$CheckOnly) {
             Invoke-RemoteDesktopUserUpdate

@@ -138,8 +138,9 @@ def run_setup(root, mode, *, timeout, output=None):
     powershell = system/'WindowsPowerShell/v1.0/powershell.exe'
     command = [str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
                '-ExecutionPolicy', 'Bypass', '-File', str(root/'setup.ps1'), mode]
+    env = {**os.environ, 'REMOTE_DESKTOP_COMMAND_DIRECTORY': str(Path.cwd())}
     if output is None:
-        with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL) as setup:
+        with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL, env=env) as setup:
             try:
                 return setup.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -150,7 +151,7 @@ def run_setup(root, mode, *, timeout, output=None):
         with tempfile.TemporaryDirectory(prefix='remote-setup-') as directory:
             log = Path(directory)/'setup.log'
             with log.open('wb') as stdout, log.open(errors='replace') as reader:
-                with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL,
+                with subprocess.Popen(command, cwd=root, stdin=subprocess.DEVNULL, env=env,
                                       stdout=stdout, stderr=subprocess.STDOUT) as setup:
                     deadline = time.monotonic() + timeout
                     try:
@@ -197,6 +198,12 @@ def finish_pending_dependency_install(root, *, progress=None, output=None):
     state = install_state(root)
     if state.get('pending') or state.get('digest') != dependency_digest(root):
         raise RuntimeError('Dependency verification is incomplete. Retry Update.')
+
+
+def refresh_registered_command(root, *, output=None):
+    if os.name == 'nt' and install_state(root).get('digest'):
+        if run_setup(root, '-RepairCommand', timeout=45, output=output):
+            raise RuntimeError('Windows could not refresh the remote command. Check the command conflict above.')
 
 
 class RestartRequired(RuntimeError):

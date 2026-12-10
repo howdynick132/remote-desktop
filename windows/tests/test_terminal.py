@@ -5,8 +5,8 @@ import unittest
 import time
 from unittest.mock import patch
 
-from pre_vnc.terminal import (ANSI, Progress, Terminal, cell_width, dependency_update_screen,
-                              menu_actions, render, run_menu, settings_info)
+from pre_vnc.terminal import (ANSI, PALETTE, Progress, Terminal, cell_width, dependency_update_screen,
+                              menu_actions, render, render_settings, run_menu, settings_info)
 
 
 class MenuTests(unittest.TestCase):
@@ -171,6 +171,18 @@ class MenuTests(unittest.TestCase):
                          ['Installed version  0.5.24', 'Current public port  80', 'Link  https://pc.example:80'])
         self.assertEqual(settings_info('0.5.24', {'phase': 'stopped', 'url': 'https://old.example'}),
                          ['Installed version  0.5.24', 'Current public port  No active session'])
+
+    def test_settings_uses_main_palette_and_keeps_focus_in_a_small_terminal(self):
+        state = {'phase': 'running', 'url': 'https://existing.example:80'}
+        frame = render_settings('PC Remote Desktop', state, '0.5.28', 80, 1, color=True)
+        self.assertIn(f"\x1b[{PALETTE['title']}mPC Remote Desktop / Settings", frame)
+        self.assertIn(f"\x1b[{PALETTE['focus']}m  Change password  ", frame)
+        self.assertIn(f"\x1b[{PALETTE['muted']}mCurrent public port", frame)
+        self.assertIn(f"\x1b[{PALETTE['link']}mhttps://existing.example:80", frame)
+        narrow = render_settings('PC Remote Desktop', state, '0.5.28', 80, 0, choosing_port=True,
+                                 size=(20, 4), glyphs=False)
+        self.assertIn('[443]', narrow)
+        self.assertTrue(all(cell_width(ANSI.sub('', row)) <= 19 for row in narrow.splitlines()))
 
     def test_update_notice_appears_under_update_without_moving_the_buttons(self):
         regular = render('Remote', {}, 0, with_update=True).splitlines()

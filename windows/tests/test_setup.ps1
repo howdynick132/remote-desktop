@@ -206,15 +206,18 @@ New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
 foreach ($name in 'install_command.ps1','remote_paths.ps1') {
     Copy-Item -LiteralPath (Join-Path $project "scripts\$name") -Destination $fixtureScripts
 }
-& (Join-Path $fixtureScripts 'install_command.ps1') -CommandDirectory $commandDirectory -NoPathChange
+$installCommand = Join-Path $fixtureScripts 'install_command.ps1'
+& $installCommand -CommandDirectory $commandDirectory -NoPathChange -SearchPath @()
 $shim = [IO.File]::ReadAllText((Join-Path $commandDirectory 'remote.cmd'))
 Assert ($shim.Contains('.venv\Scripts\python.exe')) 'remote command uses project Python'
 Assert ($shim.Contains('launch.py" %*')) 'remote command forwards all arguments'
 Assert (!$shim.Contains('cd /d')) 'remote does not depend on caller working directory'
+$fixtureApp = Split-Path $fixtureScripts -Parent
+Assert ((Get-RemoteWrapperRoot (Join-Path $commandDirectory 'remote.cmd')) -eq $fixtureApp) 'current Windows shim remains recognizable with the Python repair preamble'
 $bat = Join-Path $commandDirectory 'remote.bat'
 [IO.File]::WriteAllText($bat, '@echo unrelated user command')
 $refused = $false
-try { & (Join-Path $fixtureScripts 'install_command.ps1') -CommandDirectory $commandDirectory -NoPathChange }
+try { & $installCommand -CommandDirectory $commandDirectory -NoPathChange -SearchPath @() }
 catch { $refused = $true }
 Assert ($refused -and [IO.File]::ReadAllText($bat) -eq '@echo unrelated user command') 'unrecognized collision is preserved'
 Assert ((Get-RemotePathFirst "C:\Other;$commandDirectory\;C:\Later;$commandDirectory" $commandDirectory) -eq "$commandDirectory;C:\Other;C:\Later") 'canonical user PATH comes first, once'
@@ -226,9 +229,41 @@ Assert ((Get-RemotePathFirst "C:\Other;$commandDirectory\;C:\Later;$commandDirec
         $env:LOCALAPPDATA = $sandbox
         $env:Path = $commandDirectory
         [IO.File]::WriteAllText($bat, ('call "{0}\launch.cmd" --start' -f $legacyRoot))
-        Assert ((Find-LegacyInstall) -eq $legacyRoot) 'discovers the active old launcher on PATH even outside the default directory'
+        Assert ((Find-LegacyInstall -SearchPath @($commandDirectory)) -eq $legacyRoot) 'discovers the active old launcher on PATH even outside the default directory'
     } finally { $env:Path=$saved; $env:LOCALAPPDATA=$savedAppData }
 }
+
+$oldBin = Join-Path $sandbox 'old bin'
+$secondBin = Join-Path $sandbox 'second bin'
+$retiredApp = Join-Path $sandbox 'retired install'
+New-Item -ItemType Directory -Path $oldBin,$secondBin,$retiredApp -Force | Out-Null
+$legacyAlias = Join-Path $oldBin 'remote.bat'
+$legacyLocal = Join-Path $retiredApp 'remote.cmd'
+$unrelated = Join-Path $secondBin 'remote.cmd'
+[IO.File]::WriteAllText($legacyAlias, ('@"{0}\.venv\Scripts\python.exe" "{0}\launch.py" --foreground %*' -f $retiredApp))
+[IO.File]::WriteAllText($legacyLocal, '@call "%~dp0launch.cmd" --start %*')
+[IO.File]::WriteAllText($unrelated, '@echo unrelated')
+New-SetupVenv (Join-Path $fixtureApp '.venv') $basePython
+[IO.File]::WriteAllText((Join-Path $fixtureApp 'launch.py'), 'import sys; print("updated", *sys.argv[1:])')
+& $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -SearchPath @("$oldBin;$secondBin")
+foreach ($alias in @($legacyAlias,$legacyLocal,$bat)) {
+    Assert ((Get-RemoteWrapperRoot $alias) -eq $fixtureApp) "old command now targets the current install: $alias"
+    Assert (@(Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($alias)) -Filter (([IO.Path]::GetFileName($alias)) + '.before-setup-*.bak')).Count -eq 1) 'keeps a backup of the old alias'
+}
+Assert ([IO.File]::ReadAllText($unrelated) -eq '@echo unrelated') 'unrelated command elsewhere on PATH survives'
+$beforePath = $env:Path
+try {
+    $env:Path = "$oldBin;$commandDirectory;$beforePath"
+    $found = Get-Command remote
+    Assert ($found.Path -eq $legacyAlias) 'existing PowerShell PATH still resolves the old alias first'
+    Assert ((& remote --status) -eq 'updated --status') 'PowerShell laid out with old PATH runs the current launcher'
+    Push-Location -LiteralPath $retiredApp
+    try {
+        Assert ((& "$env:SystemRoot\System32\cmd.exe" /d /c 'remote --status') -eq 'updated --status') 'CMD in the old install folder runs the current launcher'
+    } finally { Pop-Location }
+} finally { $env:Path = $beforePath }
+& $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -SearchPath @($oldBin)
+Assert (@(Get-ChildItem -LiteralPath $oldBin -Filter 'remote.bat.before-setup-*.bak').Count -eq 1) 'rerunning Update does not duplicate backups'
 Write-Host 'PASS: remote command quoting and argument forwarding without PATH modification.'
 
 & {

@@ -112,8 +112,8 @@ def centered(value, width):
     return ' ' * max(0, (width - cell_width(value)) // 2) + value
 
 
-def action_strip(actions, selected, width, *, color, glyphs, update_available):
-    names = ['Exit' if action == 'close' else action.capitalize() for action in actions]
+def action_strip(actions, selected, width, *, color, glyphs, update_available, labels=None):
+    names = labels or ['Exit' if action == 'close' else action.capitalize() for action in actions]
     roomy_width = sum(len(name) + 4 for name in names) + 2 * (len(names) - 1)
     pad, gap = ('  ', '  ') if roomy_width <= width else (' ', ' ')
     buttons = []
@@ -224,15 +224,9 @@ def update_bar(completed, label, *, transfer=None):
     return f'Update [{bar}] {clean(label)}{detail}'
 
 
-def render(title, status, selected, message='', with_update=False, *, with_settings=False, size=(84, 26),
-           color=False, glyphs=True, busy=None, progress=None, note='', error=None,
-           elapsed=0, frame=0, update_available=False):
-    state = status or {}
-    width, height = max(1, size[0] - 1), max(1, size[1])
-    panel = min(68, width)
+def render_header(title, phase, panel, *, color, glyphs, busy=None, frame=0):
     styled = partial(paint, color=color)
-    align = partial(centered, width=panel)
-    label, style = PHASES.get(busy or state.get('phase'), PHASES['stopped'])
+    label, style = PHASES.get(busy or phase, PHASES['stopped'])
     if busy or style == 'busy':
         spinner = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' if glyphs else '|/-\\'
         indicator = spinner[frame % len(spinner)] + ' '
@@ -246,6 +240,19 @@ def render(title, status, selected, message='', with_update=False, *, with_setti
         header = [styled(heading, 'title') + ' ' * spare + styled(status_text, style)]
     else:
         header = [styled(short(heading, panel), 'title'), styled(short(status_text, panel), style)]
+    return header
+
+
+def render(title, status, selected, message='', with_update=False, *, with_settings=False, size=(84, 26),
+           color=False, glyphs=True, busy=None, progress=None, note='', error=None,
+           elapsed=0, frame=0, update_available=False):
+    state = status or {}
+    width, height = max(1, size[0] - 1), max(1, size[1])
+    panel = min(68, width)
+    styled = partial(paint, color=color)
+    align = partial(centered, width=panel)
+    header = render_header(title, state.get('phase'), panel, color=color,
+                           glyphs=glyphs, busy=busy, frame=frame)
 
     url = clean(state.get('url') or ('Original terminal' if state.get('phase') == 'legacy'
                                      else ('—' if glyphs else '-')))
@@ -563,27 +570,70 @@ def settings_version(read_version):
     return 'Unavailable'
 
 
-def run_settings(terminal, read_port, save_port, change_password, read_version, *, status):
+def render_settings(title, status, version, port, selected, *, choosing_port=False, message='', error='',
+                    size=(84, 26), color=False, glyphs=True):
+    width, height = max(1, size[0] - 1), max(1, size[1])
+    panel = min(68, width)
+    styled = partial(paint, color=color)
+    align = partial(centered, width=panel)
+    page = 'Settings / Port' if choosing_port else 'Settings'
+    header = render_header(f'{title} / {page}', (status or {}).get('phase'), panel,
+                           color=color, glyphs=glyphs)
+
+    if choosing_port:
+        labels = [str(value) + (' (saved)' if value == port else '') for value in (443, 80)]
+        details = [styled(short('Public HTTPS port', panel), 'muted')]
+    else:
+        labels = [f'Port  {port}', 'Change password']
+        info = settings_info(version, status)
+        if len(info) == 2:
+            info.append('Link  ' + ('—' if glyphs else '-'))
+        details = []
+        for line in info:
+            label, value = line.split('  ', 1)
+            style = 'link' if label == 'Link' and '://' in value else 'text'
+            if cell_width(line) <= panel:
+                details.append(styled(label + '  ', 'muted') + styled(value, style))
+            else:
+                details.append(styled(short(label, panel), 'muted'))
+                details.extend(styled(row, style) for row in wrap_cells(value, panel))
+
+    actions, _ = action_strip(labels, selected, panel, color=color, glyphs=glyphs,
+                              update_available=False, labels=labels)
+    directions = '← →' if glyphs else 'Left / Right'
+    hints = (styled(directions, 'key') + ' Move     ' + styled('Enter', 'key')
+             + ' Select   ' + styled('Esc', 'key') + ' Back')
+    if cell_width(hints) > panel:
+        hints = styled(short(('←→' if glyphs else '< >') + '  Enter  Esc', panel), 'key')
+    notes = [align(styled(row, 'error' if error else 'success'))
+             for row in wrap_cells(clean(error or message), panel)[:3] if row]
+    footer = [actions, '', *notes, align(hints)]
+    rows = [*header, '', *details, '', *footer]
+    if len(rows) > height:
+        footer = [actions, *notes, align(hints)]
+        rows = [*header, *details, *footer]
+        if len(rows) > height:
+            # Keep the selected action reachable even when there is no room for the details.
+            footer = footer[:1] + footer[-1:] if height >= len(header) + 2 else footer[:1]
+            rows = [*rows[:height - len(footer)], *footer]
+    offset = ' ' * max(0, (width - panel) // 2)
+    top = max(0, (height - len(rows)) // 2)
+    return '\n'.join([''] * top + [offset + row for row in rows]) + '\n'
+
+
+def run_settings(terminal, read_port, save_port, change_password, read_version, *, title, status):
     port = read_port()
     version = settings_version(read_version)
     ports = (443, 80)
     selection = 0
     choosing_port = False
-    message = ''
+    message = error = ''
     previous = None
     while True:
         size = terminal.size()
-        width = max(1, size[0] - 1)
-        options = [str(value) + (' (saved)' if value == port else '') for value in ports] if choosing_port else [
-            f'Port  {port}', 'Change password',
-        ]
-        lead = ['Settings', '', 'Public HTTPS port'] if choosing_port else ['Settings', '']
-        choices = [('> ' if index == selection else '  ') + option for index, option in enumerate(options)]
-        notes = [*wrap_cells(message, width), ''] if message else []
-        rows = [*lead, *choices, '', *notes, 'Arrows Move   Enter Select   Esc Back']
-        if not choosing_port:
-            rows.extend(['', *(row for line in settings_info(version, status()) for row in wrap_cells(line, width))])
-        frame = '\n'.join(short(row, width) for row in rows)
+        frame = render_settings(title, status(), version, port, selection, choosing_port=choosing_port,
+                                message=message, error=error, size=size, color=getattr(terminal, 'color', False),
+                                glyphs=getattr(terminal, 'glyphs', False))
         if (frame, size) != previous:
             terminal.draw(frame)
             previous = (frame, size)
@@ -592,10 +642,11 @@ def run_settings(terminal, read_port, save_port, change_password, read_version, 
         if key == 'close':
             if not choosing_port:
                 return
-            choosing_port, selection, message = False, 0, ''
+            choosing_port, selection, message, error = False, 0, '', ''
         elif key in {'left', 'right', 'up', 'down'}:
             selection = 1 - selection
         elif key == 'enter':
+            message = error = ''
             try:
                 if choosing_port:
                     save_port(ports[selection])
@@ -608,7 +659,7 @@ def run_settings(terminal, read_port, save_port, change_password, read_version, 
                     message = terminal.password_prompt(change_password)
                     previous = None
             except (RuntimeError, OSError, EOFError) as exc:
-                message = clean(str(exc)) or 'Password change cancelled.'
+                error = clean(str(exc)) or 'Password change cancelled.'
                 previous = None
 
 
@@ -666,7 +717,7 @@ def run_menu(title, status, start, stop, *, update=None, settings=None, message=
                     if action == 'close':
                         return
                     if action == 'settings':
-                        run_settings(terminal, *settings, status=monitor.get)
+                        run_settings(terminal, *settings, title=title, status=monitor.get)
                         last_frame = None
                         continue
                     label = {'start': 'Preparing the bridge', 'stop': 'Restoring the host desktop',

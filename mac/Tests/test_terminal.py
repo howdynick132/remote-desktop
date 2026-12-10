@@ -3,7 +3,7 @@ import io
 import unittest
 from unittest.mock import patch
 
-from mac_remote.terminal import Terminal, menu_actions, render, run_menu, settings_info
+from mac_remote.terminal import ANSI, PALETTE, Terminal, cell_width, menu_actions, render, render_settings, run_menu, settings_info
 
 
 class MenuTests(unittest.TestCase):
@@ -82,7 +82,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(state['url'], 'https://existing.example')
         self.assertEqual(saved, [443, 80])
         self.assertRegex(frames[0], r'Update\s+Settings\s+Exit')
-        self.assertTrue(any('Settings / Port' in frame and '443 (selected)' in frame for frame in frames))
+        self.assertTrue(any('Settings / Port' in frame and '443 (saved)' in frame for frame in frames))
         self.assertTrue(any('Password saved.' in frame and 'Installed version  0.1.3' in frame
                             and 'Current public port  443' in frame and 'Link  https://existing.example' in frame
                             for frame in frames))
@@ -95,6 +95,18 @@ class MenuTests(unittest.TestCase):
                           'Link  http://127.0.0.1:6180'])
         self.assertEqual(settings_info('0.1.3', {'phase': 'running', 'url': 'https://user:secret@pc.example:80'}),
                          ['Installed version  0.1.3', 'Current public port  Unavailable'])
+
+    def test_settings_uses_main_palette_and_keeps_focus_in_a_small_terminal(self):
+        state = {'phase': 'running', 'url': 'https://existing.example'}
+        frame = render_settings('Mac Remote Desktop', state, '0.1.6', 443, 1, color=True)
+        self.assertIn(f"\x1b[{PALETTE['title']}mMac Remote Desktop / Settings", frame)
+        self.assertIn(f"\x1b[{PALETTE['focus']}m  Change password  ", frame)
+        self.assertIn(f"\x1b[{PALETTE['muted']}mCurrent public port", frame)
+        self.assertIn(f"\x1b[{PALETTE['link']}mhttps://existing.example", frame)
+        narrow = render_settings('Mac Remote Desktop', state, '0.1.6', 443, 1, choosing_port=True,
+                                 size=(20, 4), glyphs=False)
+        self.assertIn('[80]', narrow)
+        self.assertTrue(all(cell_width(ANSI.sub('', row)) <= 19 for row in narrow.splitlines()))
 
     def test_keyboard_interrupt_restores_terminal_without_stopping(self):
         with patch('mac_remote.terminal.Terminal.read_key', side_effect=KeyboardInterrupt):

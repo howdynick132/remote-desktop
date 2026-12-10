@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$CommandDirectory = '', [switch]$NoPathChange, [string]$PreviousRoot='', [string]$LoginDirectory='')
+param([string]$CommandDirectory = '', [switch]$NoPathChange, [string]$PreviousRoot='', [string]$LoginDirectory='', [string]$CallerDirectory='',
+      [switch]$RepairRegistered, [string[]]$SearchPath)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'remote_paths.ps1')
@@ -15,15 +16,51 @@ function Assert-UnlinkedCommandPath([string]$Value) {
     }
 }
 Assert-UnlinkedCommandPath $CommandDirectory
-New-Item -ItemType Directory -Path $CommandDirectory -Force | Out-Null
 $commandPath = Join-Path $CommandDirectory 'remote.cmd'
 Assert-UnlinkedCommandPath $commandPath
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+if (!$PSBoundParameters.ContainsKey('SearchPath')) { $SearchPath = @($machinePath, $userPath, $env:Path) }
+$legacyHome = if ($LoginDirectory) { Join-Path $LoginDirectory 'remotedesktop' }
+$directories = @(Get-RemoteSearchDirectories @($CommandDirectory, $projectRoot, $PreviousRoot, $LoginDirectory,
+        $legacyHome, $CallerDirectory, (Get-Location).ProviderPath, $env:REMOTE_DESKTOP_COMMAND_DIRECTORY) $SearchPath)
+function Get-OwnedWrappers([string[]]$Directories) {
+    foreach ($directory in $Directories) {
+        foreach ($name in 'remote.cmd','remote.bat') {
+            $path = Join-Path $directory $name
+            $root = Get-RemoteWrapperRoot $path
+            if ($root) {
+                Assert-UnlinkedCommandPath $path
+                [pscustomobject]@{ Path=$path; Root=$root }
+            }
+        }
+    }
+}
+$wrappers = @(Get-OwnedWrappers $directories)
+if ($RepairRegistered) {
+    $primary = @($wrappers | Where-Object Path -eq $commandPath)
+    if ($primary.Count -and $primary[0].Root -ne $projectRoot) { return }
+    if (!($wrappers | Where-Object Root -eq $projectRoot)) { return }
+}
+# A recognized wrapper can point to an old checkout or a standalone install.
+# Check those directories too because CMD resolves commands in its working directory.
+$knownRoots = @($wrappers | ForEach-Object Root)
+$extra = @($knownRoots | Where-Object { $_ -notin $directories } | Select-Object -Unique)
+$wrappers += @(Get-OwnedWrappers $extra)
+foreach ($name in 'remote.cmd','remote.bat') {
+    $localCommand = Join-Path $CommandDirectory $name
+    if ((Test-Path -LiteralPath $localCommand) -and $localCommand -notin @($wrappers | ForEach-Object Path)) {
+        throw "Unrecognized command at $localCommand. Nothing overwritten."
+    }
+}
+New-Item -ItemType Directory -Path $CommandDirectory -Force | Out-Null
 # Direct Python invocation has no extra console/PowerShell startup and forwards
 # quoted arguments. Absolute paths work from any current directory, including SSH.
 $batchRoot = $projectRoot.Replace('%','%%')
-if ($projectRoot -eq (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'remotedesktop')) {
-    # Keep the batch file ASCII even when the account name is not.
-    $batchRoot = '%USERPROFILE%\remotedesktop'
+$profileRoot = [Environment]::GetFolderPath('UserProfile').TrimEnd('\')
+if ($profileRoot -and $projectRoot.StartsWith(($profileRoot + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+    # Avoid encoding the account name into a batch file.
+    $batchRoot = '%USERPROFILE%' + $projectRoot.Substring($profileRoot.Length).Replace('%','%%')
 }
 $content = @"
 @echo off
@@ -37,58 +74,51 @@ exit /b %ERRORLEVEL%
 "@ -replace "`r?`n", "`r`n"
 $content += "`r`n"
 $backupSuffix = '.before-setup-' + [Guid]::NewGuid().ToString('N') + '.bak'
-$exists = Test-Path -LiteralPath $commandPath
-if ($exists -and !(Get-RemoteWrapperRoot $commandPath)) {
-    throw "Unrecognized command at $commandPath. Nothing overwritten."
-}
-# CMD prefers .bat to .cmd under the default PATHEXT. Only retire a known
-# launcher in the dedicated bin; never remove unrelated programs from PATH.
-$legacyBat = Join-Path $CommandDirectory 'remote.bat'
-Assert-UnlinkedCommandPath $legacyBat
-$retireBat = Test-Path -LiteralPath $legacyBat
-if ($retireBat -and !(Get-RemoteWrapperRoot $legacyBat)) {
-    throw "Unrecognized command at $legacyBat. Nothing overwritten."
-}
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $newUserPath = Get-RemotePathFirst $userPath $CommandDirectory
-# Replace as a unit so a failed write never leaves a half-written command.
-$temp = Join-Path $CommandDirectory ([Guid]::NewGuid().ToString('N') + '.tmp')
-try {
-    [IO.File]::WriteAllText($temp, $content, [Text.Encoding]::Default)
-    if ($exists) {
-        if ([IO.File]::ReadAllText($commandPath,[Text.Encoding]::Default) -cne $content) {
-            [IO.File]::Replace($temp, $commandPath, ($commandPath + $backupSuffix))
-        }
-    } else { [IO.File]::Move($temp, $commandPath) }
-    if ($retireBat) { [IO.File]::Move($legacyBat, ($legacyBat + $backupSuffix)) }
-    # cmd.exe searches its current directory before PATH. In the old install
-    # itself a local wrapper can therefore still force --start or --status.
-    foreach ($root in @($projectRoot,$PreviousRoot,$LoginDirectory) | Where-Object {$_ -and $_ -ne $CommandDirectory} | Select-Object -Unique) {
-        foreach ($name in 'remote.cmd','remote.bat') {
-            $localWrapper = Join-Path $root $name
-            $oldTarget = Get-RemoteWrapperRoot $localWrapper
-            if ($oldTarget -and $oldTarget -in @($projectRoot,$PreviousRoot)) {
-                Assert-UnlinkedCommandPath $localWrapper
-                [IO.File]::Move($localWrapper, ($localWrapper + $backupSuffix))
-            }
-        }
+function Write-RemoteWrapper([string]$Path) {
+    # Replace in place so older terminals with a cached PATH work too.
+    $exists = [IO.File]::Exists($Path)
+    if ($exists -and [IO.File]::ReadAllText($Path, [Text.Encoding]::Default) -ceq $content) { return }
+    $temp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temp, $content, [Text.Encoding]::Default)
+        if ($exists) { [IO.File]::Replace($temp, $Path, ($Path + $backupSuffix)) }
+        else { [IO.File]::Move($temp, $Path) }
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
     }
-} finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+Write-RemoteWrapper $commandPath
+foreach ($wrapper in $wrappers) {
+    if ($wrapper.Path -eq $commandPath) { continue }
+    try {
+        Write-RemoteWrapper $wrapper.Path
+    } catch [UnauthorizedAccessException] {
+        if (!$RepairRegistered) { throw }
+        # A regular per-user update cannot rewrite a legacy machine-wide alias.
+        # The resolution check below still fails if that alias takes precedence.
+        Write-Warning "Windows denied permission to repair '$($wrapper.Path)'. Run Setup as an administrator to update this system alias."
+    }
+}
 if (!$NoPathChange) {
-    # Verify the actual winner with a fresh sign-in's machine + user ordering,
-    # not just the current process PATH. Never overwrite a conflicting tool.
+    # Machine PATH comes before user PATH at sign-in. Its recognized aliases
+    # are now valid entry points as well as the canonical per-user command.
     $savedPath = $env:Path
     try {
-        $env:Path = [Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable('Path','Machine') + ';' + $newUserPath)
+        $env:Path = [Environment]::ExpandEnvironmentVariables($machinePath + ';' + $newUserPath)
         $first = Get-Command remote -ErrorAction SilentlyContinue
         Push-Location -LiteralPath $LoginDirectory
         try { $cmdFirst = @(& "$env:SystemRoot\System32\where.exe" remote 2>$null)[0] }
         finally { Pop-Location }
-        if (!$first -or $first.CommandType -ne 'Application' -or $first.Path -ne $commandPath -or $cmdFirst -ne $commandPath) {
-            throw "remote did not resolve to '$commandPath'. Check Get-Command remote -All for a shadowing command, then retry setup."
+        if (!$first -or $first.CommandType -ne 'Application' -or
+            (Get-RemoteWrapperRoot $first.Path) -ne $projectRoot -or
+            (Get-RemoteWrapperRoot $cmdFirst) -ne $projectRoot) {
+            throw 'Windows resolves remote to another command. Check Get-Command remote -All and where.exe remote, then retry Setup.'
         }
     } finally { $env:Path = $savedPath }
     if ($newUserPath -cne $userPath) { [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User') }
     $env:Path = Get-RemotePathFirst $env:Path $CommandDirectory
 }
-Write-Output 'The remote command is installed. Open a new terminal/SSH connection to use it from anywhere.'
+if (!$RepairRegistered) {
+    Write-Output 'The remote command is installed. Open a new terminal/SSH connection to use it from anywhere.'
+}

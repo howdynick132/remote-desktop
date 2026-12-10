@@ -866,7 +866,7 @@ def resume_bridge(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, **disp
 
 def repository_update(root: Path, check_only=False, *, progress=None, output=None,
                       skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
-    from pre_vnc.updater import RestartRequired, check_updates, update
+    from pre_vnc.updater import RestartRequired, check_updates, refresh_registered_command, update
     if check_only:
         result = check_updates(root)
         if result.get('kind')=='release':
@@ -879,6 +879,7 @@ def repository_update(root: Path, check_only=False, *, progress=None, output=Non
     display = {'output': output} if output is not None else {}
     try:
         message = update(root, active=active, progress=progress, **display)
+        refresh_registered_command(root, output=output)
         if resume_bridge(root, skip_ultravnc, tunnel, **display):
             return message + ' The bridge is running.'
         return message
@@ -894,6 +895,7 @@ def repository_update(root: Path, check_only=False, *, progress=None, output=Non
     try:
         stop_background(root, **display)
         message = update(root, active=False, apply_live=None, progress=progress, **display)
+        refresh_registered_command(root, output=output)
     except DependencyUpdateStarted:
         # The launcher finishes the dependency step, then resumes the bridge.
         raise
