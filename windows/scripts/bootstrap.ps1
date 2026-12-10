@@ -134,11 +134,11 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -n
 }
 
 # Same deterministic backend password as pre_vnc.config, only for file-based installs.
-$vncPassword = $null
+$legacyVncPassword = $null
 if ($gatewayPassword) {
     $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($gatewayPassword))
     $digest = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes('pre-vnc/internal-vnc-password/v1'))
-    $vncPassword = [Convert]::ToBase64String($digest).Replace('+','-').Replace('/','_').TrimEnd('=').Substring(0,8)
+    $legacyVncPassword = [Convert]::ToBase64String($digest).Replace('+','-').Replace('/','_').TrimEnd('=').Substring(0,8)
 }
 
 # Explicitly select the protected-desktop capable server and Windows service.
@@ -201,8 +201,8 @@ if(-not $hasSavedPassword){
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
         $encodedVncPassword = ConvertTo-UltraVncPasswordIni $chosen
         $chosen = $null
-    } elseif ($vncPassword) {
-        $encodedVncPassword = ConvertTo-UltraVncPasswordIni $vncPassword
+    } elseif ($legacyVncPassword) {
+        $encodedVncPassword = ConvertTo-UltraVncPasswordIni $legacyVncPassword
     } else {
         throw 'No VNC password is set. Run setup again and choose a remote desktop password.'
     }

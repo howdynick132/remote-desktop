@@ -5,3 +5,4 @@ Remote Desktop for Windows 0.5.26
 - Windows sign-in stays available while the hardware capture agent waits for an interactive user.
 - Closing a browser during its RFB greeting no longer produces a video failure warning.
 - Fresh setup can use the pinned UltraVNC installer from the project’s signed release archive.
+- Fresh setup retains the confirmed Windows viewer password when configuring UltraVNC.

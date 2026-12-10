@@ -17,6 +17,14 @@ Assert (!$bootstrapSource.Contains("'/components=server'")) 'obsolete component 
 Write-Host 'PASS: explicit UltraVNC server component selection.'
 # Load only the pure INI merge function, never execute bootstrap on the host.
 $bootstrapAst=[Management.Automation.Language.Parser]::ParseInput($bootstrapSource,[ref]$null,[ref]$null)
+$rebinding=$bootstrapAst.FindAll({
+    param($node)
+    $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+    $node.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+    $node.Left.VariablePath.UserPath -ieq 'VncPassword'
+},$true)
+Assert (!$rebinding.Count) 'bootstrap never rebinds its fresh-install secure password parameter'
+
 $mergeAst=$bootstrapAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Merge-UltraVncSettings'},$true)
 Invoke-Expression $mergeAst.Extent.Text
 $oldIni="[admin]`r`npasswd=existing-encrypted-value`r`npasswd2=existing-viewonly-value`r`nCustomPreference=keep`r`nLoopbackOnly=0`r`n[custom]`r`nvalue=keep-too"
