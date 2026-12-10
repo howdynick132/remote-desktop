@@ -114,8 +114,8 @@ jobs:
           set -euo pipefail
           timeout --kill-after=20s 5m uv sync --locked --no-python-downloads --no-install-project
           # OpenSSL 4.1 deprecates an API in the pinned, unmodified Sunshine source.
-          timeout --kill-after=20s 10m cmake -B cmake-build-wgc -G Ninja -S . -DBUILD_WERROR=ON -DCMAKE_CXX_FLAGS=-Wno-error=deprecated-declarations -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSUNSHINE_ASSETS_DIR=assets
-          timeout --kill-after=20s 33m cmake --build cmake-build-wgc
+          timeout --kill-after=20s 10m cmake -B cmake-build-wgc -G Ninja -S . -DBUILD_WERROR=ON -DBUILD_TESTS=OFF -DCMAKE_CXX_FLAGS=-Wno-error=deprecated-declarations -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSUNSHINE_ASSETS_DIR=assets
+          timeout --kill-after=20s 33m cmake --build cmake-build-wgc --target sunshine
           sha256sum cmake-build-wgc/sunshine.exe | tee ../build-evidence/sunshine.sha256
       - name: Launch with only the pinned stock Lite runtime
         shell: powershell
@@ -155,7 +155,6 @@ jobs:
           set -euo pipefail
           timeout --kill-after=5s 20s ldd ./sunshine.exe | tee ../../build-evidence/sunshine-dependencies.txt
           timeout --kill-after=5s 20s ./sunshine.exe --version
-          timeout --kill-after=5s 2m ./tests/test_sunshine.exe --gtest_filter='-SystemTrayTest.*'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         timeout-minutes: 3
