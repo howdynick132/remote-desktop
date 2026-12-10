@@ -1,0 +1,64 @@
+name: Isolated UltraVNC app switch and reconnect
+on:
+  push:
+    branches: ['codex/rd-vnc-cursor-appswitch-1210']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  apps:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: windows
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ultravnc-1824-cursor-capability-tested
+          run-id: 48667986329
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}\rd-cursor-artifact
+      - name: Prepare test programs and pinned dependencies
+        timeout-minutes: 4
+        run: |
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --prefix "$env:RUNNER_TEMP\rd-probe-js" playwright@1.53.2 --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\install_novnc.ps1
+          . .\setup.ps1
+          $SetupRoot = (Get-Location).Path
+          $lock = Get-Content config/setup.lock.json -Raw | ConvertFrom-Json
+          $installer = Get-VerifiedDownload $lock.ultravnc
+          Copy-Item -LiteralPath $installer -Destination "$env:RUNNER_TEMP\rd-ultravnc.exe"
+          Add-Type -TypeDefinition (Get-Content tests/HostedCursorSecondApp.cs -Raw) -ReferencedAssemblies System.Windows.Forms.dll,System.Drawing.dll -OutputAssembly "$env:RUNNER_TEMP\HostedCursorSecondApp.exe" -OutputType WindowsApplication
+      - name: Test two actual Windows apps and a browser socket loss
+        timeout-minutes: 7
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP\rd-probe-js\node_modules"
+          $env:RD_PROBE_SECOND_APP = "$env:RUNNER_TEMP\HostedCursorSecondApp.exe"
+          $artifact = "$env:RUNNER_TEMP\rd-cursor-artifact"
+          $manifest = Get-Content -LiteralPath "$artifact\manifest.json" -Raw | ConvertFrom-Json
+          if ((Get-FileHash -LiteralPath "$artifact\winvnc.exe").Hash -ne $manifest.binary_sha256) { throw 'Candidate binary does not match the validated artifact.' }
+          if ($manifest.gateway_commit -notmatch '^[a-f0-9]{40}$') { throw 'Capability artifact did not validate an integration commit.' }
+          $integration = "$env:RUNNER_TEMP\rd-gateway-integrated"
+          git fetch --quiet --depth 1 origin $manifest.gateway_commit
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git worktree add --quiet --detach $integration $manifest.gateway_commit
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath tests/hosted_vnc_cursor_probe.py,tests/hosted_vnc_cursor_probe.cjs,tests/hosted_cursor_surface.ps1 -Destination "$integration\windows\tests"
+          Copy-Item -LiteralPath vendor/noVNC -Destination "$integration\windows\vendor" -Recurse
+          Set-Location "$integration\windows"
+          $env:RD_PROBE_REQUIRE_GATEWAY_MARKER = '1'
+          Write-Output ("Testing validated binary " + $manifest.binary_sha256 + " with gateway " + $manifest.gateway_commit)
+          python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe" "$artifact\winvnc.exe"
+          exit $LASTEXITCODE

@@ -69,6 +69,9 @@ async def main(installer: Path, candidate: Path | None) -> int:
     with tempfile.TemporaryDirectory(prefix="rd-vnc-probe-") as temp:
         control = Path(temp) / "control"
         state = Path(temp) / "state.json"
+        second_state = Path(temp) / "second.json"
+        second_app = None
+        second_path = os.environ.get("RD_PROBE_SECOND_APP")
         surface = subprocess.Popen(power_shell("-File", str(ROOT / "tests/hosted_cursor_surface.ps1"),
                                                str(control), str(state)))
         controller = StreamingController(ROOT)
@@ -116,6 +119,30 @@ async def main(installer: Path, candidate: Path | None) -> int:
 
         app.router.add_post("/__probe/surface", change_surface)
 
+        async def second_window(request: web.Request) -> web.Response:
+            nonlocal second_app
+            action = (await request.json())["action"]
+            if action == "stop":
+                if second_app is not None and second_app.poll() is None:
+                    second_app.terminate()
+                    await asyncio.to_thread(second_app.wait, timeout=5)
+                return web.json_response({"stopped": True})
+            if action != "start" or not second_path or second_app is not None:
+                raise web.HTTPBadRequest(text="invalid app switch")
+            second_app = subprocess.Popen([second_path, str(second_state)])
+            for _ in range(60):
+                try:
+                    return web.json_response(json.loads(second_state.read_text(encoding="ascii")))
+                except (OSError, ValueError):
+                    pass
+                if second_app.poll() is not None:
+                    raise RuntimeError("Second cursor test app exited.")
+                await asyncio.sleep(0.1)
+            raise web.HTTPServiceUnavailable(text="Second cursor test app did not become visible.")
+
+        if second_path:
+            app.router.add_post("/__probe/second", second_window)
+
         async def marker_status(request: web.Request) -> web.Response:
             stage = request.query.get("stage")
             if stage not in {"unlocked", "locked"}:
@@ -153,6 +180,9 @@ async def main(installer: Path, candidate: Path | None) -> int:
                     await asyncio.wait_for(browser.wait(), 5)
         finally:
             await runner.cleanup()
+            if second_app is not None and second_app.poll() is None:
+                second_app.kill()
+                second_app.wait(timeout=5)
             if surface.poll() is None:
                 surface.kill()
                 surface.wait(timeout=5)

@@ -69,7 +69,7 @@ $timer.Add_Tick({
         $bitmap.Dispose()
     }
     @{ sequence = [int]$parts[0]; x = $x - $bounds.Left; y = $y - $bounds.Top;
-       native = $native; fixtureSession = (Get-Process -Id $PID).SessionId;
+       native = $native; fixturePid = $PID; fixtureSession = (Get-Process -Id $PID).SessionId;
        consoleSession = [CursorFixture]::WTSGetActiveConsoleSessionId() } |
         ConvertTo-Json -Compress | Set-Content -LiteralPath $StatePath -Encoding ASCII
 })

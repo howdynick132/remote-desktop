@@ -1,7 +1,7 @@
 name: Source checks
 on:
   push:
-    branches-ignore: ['codex/rd-vnc-cursor-probe-1210']
+    branches-ignore: ['codex/rd-vnc-cursor-probe-1210', 'codex/rd-vnc-cursor-appswitch-1210']
   pull_request:
   workflow_dispatch:
 permissions:

@@ -3,7 +3,7 @@ const {chromium} = require('playwright');
 
 const base = process.env.RD_PROBE_URL;
 const marker = [43, 104, 185];
-const sample = async (page, point, duration) => page.evaluate(async ({point,duration,marker}) => {
+const sample = async (page, point, duration, color = marker) => page.evaluate(async ({point,duration,marker}) => {
   const started = performance.now();
   let frames = 0, dirty = 0, flat = 0, center, canvasSize;
   window.rdProbeSampling = true;
@@ -26,7 +26,7 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
   } while (performance.now() - started < duration);
   window.rdProbeSampling = false;
   return {frames, dirty, flat, center, canvasSize};
-}, {point,duration,marker});
+}, {point,duration,marker:color});
 
 (async () => {
   const browser = await chromium.launch({headless: true, channel: 'chrome', timeout: 20000});
@@ -35,6 +35,15 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     page.setDefaultTimeout(12000);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
+    const alternateApp = Boolean(process.env.RD_PROBE_SECOND_APP);
+    let hiddenSocket, hiddenConnections = 0;
+    if (alternateApp) {
+      await page.routeWebSocket(/websockify\?cursor=hidden$/, socket => {
+        socket.connectToServer();
+        hiddenSocket = socket;
+        hiddenConnections++;
+      });
+    }
     const command = async (mode, shape) => {
       const response = await page.request.post(base + '/__probe/surface', {data: {mode, shape}});
       assert(response.ok(), `interactive fixture returned ${response.status()}`);
@@ -92,6 +101,49 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
       assert(result.frames > 5, `missing Windows pixels in ${mode}/${shape}`);
       assert.equal(await overlay.isVisible(), false);
       outcomes.push({mode,shape,...result});
+    }
+    if (alternateApp) {
+      const changeSecond = async action => {
+        const response = await page.request.post(base + '/__probe/second', {data: {action}});
+        assert(response.ok(), `second app returned ${response.status()}`);
+        return response.json();
+      };
+      const primary = await command('fullscreen','cross');
+      const beforeSwitch = await sample(page, primary, 500);
+      assert(beforeSwitch.frames > 5 && beforeSwitch.dirty === 0);
+      const green = [31,153,88];
+      const secondSamples = sample(page, {x:320,y:200}, 2200, green);
+      await page.waitForFunction(() => window.rdProbeSampling === true);
+      const second = await changeSecond('start');
+      assert.notEqual(second.pid, primary.fixturePid, 'both windows belong to the same process');
+      assert.deepEqual(second.native, green, 'second process is not visible on the actual desktop');
+      const onSecond = await secondSamples;
+      assert(onSecond.frames > 5 && onSecond.dirty === 0, 'second app cursor pixels were visible or marker was missing');
+      assert.equal(await overlay.isVisible(), false);
+      assert.equal((await changeSecond('stop')).stopped, true);
+      const returnPoint = await command('fullscreen','arrow');
+      const returned = await sample(page, returnPoint, 650);
+      assert(returned.frames > 5 && returned.dirty === 0, 'first app did not return cursor-free');
+      console.log('Distinct process app switch results', JSON.stringify({
+        first: 'PowerShell WinForms fullscreen',
+        second: 'HostedCursorSecondApp.exe windowed',
+        beforeSwitch, onSecond, returned,
+      }));
+
+      const oldConnectionCount = hiddenConnections;
+      assert(hiddenSocket);
+      await hiddenSocket.close({code:1012,reason:'isolated browser socket test'});
+      for (let attempt = 0; attempt < 70 && hiddenConnections === oldConnectionCount; attempt++) {
+        await page.waitForTimeout(100);
+      }
+      assert(hiddenConnections > oldConnectionCount, 'viewer did not request a replacement hidden socket');
+      await status.waitFor();
+      await verifyMarker('unlocked');
+      assert.equal(await cursorButton.getAttribute('data-cursor-mode'), 'host');
+      assert.equal(await overlay.isVisible(), false);
+      const afterDisconnect = await sample(page, returnPoint, 650);
+      assert(afterDisconnect.frames > 5 && afterDisconnect.dirty === 0, 'reconnected image was missing or contained cursor pixels');
+      console.log('Simulated socket disconnect passed', JSON.stringify(afterDisconnect));
     }
     await page.reload();
     await status.waitFor();
