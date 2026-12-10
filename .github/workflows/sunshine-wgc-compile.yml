@@ -79,7 +79,7 @@ jobs:
           set -euo pipefail
           mkdir -p ../build-evidence
           test "$(git rev-parse HEAD)" = 63d35f702ee9e362e43263742981836ec0710384
-          echo 'c79274f6133cf788fc4d892ec0a9cc38fdbfec2932b94638d9b36eee4a0ef0f6  ../sunshine-wgc-cursor-exclusion.patch' | sha256sum --check
+          echo '206c8f5f7d47f5ad7c3ce88d3c500294a9368743b967c3f3a0cce1cdd0262371  ../sunshine-wgc-cursor-exclusion.patch' | sha256sum --check
           git apply --check ../sunshine-wgc-cursor-exclusion.patch
           git apply ../sunshine-wgc-cursor-exclusion.patch
           git diff --check

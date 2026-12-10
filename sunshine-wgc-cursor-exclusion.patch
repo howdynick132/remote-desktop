@@ -30,9 +30,36 @@ index 514cb31035eeb953884706ca2f660033ea6ec056..275cd658c9f39d35b704a502a7550395
  
    /**
 diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
-index 151b8a6803744c2c53ca929eaf25e9dd18c75e91..f1bc615ae0b0b93382d4ad7f7240d68f7655170a 100644
+index 151b8a6803744c2c53ca929eaf25e9dd18c75e91..958ba55ddba49fcb3414de38152f064d90004ab5 100644
 --- a/src/platform/windows/display_base.cpp
 +++ b/src/platform/windows/display_base.cpp
+@@ -209,7 +209,7 @@ namespace platf::dxgi {
+     release_frame();
+   }
+ 
+-  capture_e display_base_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) {
++  capture_e display_base_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool * /* cursor */) {
+     auto adjust_client_frame_rate = [&]() -> DXGI_RATIONAL {
+       // Use exactly the requested rate if the client sent an X100 value
+       if (client_frame_rate_strict.Numerator > 0) {
+@@ -279,7 +279,7 @@ namespace platf::dxgi {
+           sleep_overshoot_logger.first_point(sleep_target);
+           sleep_overshoot_logger.second_point_now_and_log();
+ 
+-          status = snapshot(pull_free_image_cb, img_out, 0ms, *cursor);
++          status = snapshot(pull_free_image_cb, img_out, 0ms, false);
+ 
+           if (status == capture_e::ok && img_out) {
+             frame_pacing_group_frames += 1;
+@@ -292,7 +292,7 @@ namespace platf::dxgi {
+ 
+       // Start new frame pacing group if necessary, snapshot() is called with non-zero timeout
+       if (status == capture_e::timeout || (status == capture_e::ok && !frame_pacing_group_start)) {
+-        status = snapshot(pull_free_image_cb, img_out, 200ms, *cursor);
++        status = snapshot(pull_free_image_cb, img_out, 200ms, false);
+ 
+         if (status == capture_e::ok && img_out) {
+           frame_pacing_group_start = img_out->frame_timestamp;
 @@ -1014,39 +1014,22 @@ namespace platf {
     * @param hwdevice_type enables possible use of hardware encoder
     */
@@ -100,15 +127,15 @@ index 558c3bfd1429fec659976691d6b37ef5eecc2a09..b44cff53cdcbb44a30733322bfa9bd3e
      if (capture_status != capture_e::ok) {
        return capture_status;
 diff --git a/src/platform/windows/display_wgc.cpp b/src/platform/windows/display_wgc.cpp
-index b85dbd232d6fb9daf3f057338822faecb2368c82..a6113e242e5b215083ee8174fc33ac999f7e0014 100644
+index b85dbd232d6fb9daf3f057338822faecb2368c82..845335b73cc56f4cea939fa4bf43ae69749dbe14 100644
 --- a/src/platform/windows/display_wgc.cpp
 +++ b/src/platform/windows/display_wgc.cpp
 @@ -141,6 +141,13 @@ namespace platf::dxgi {
      try {
        frame_pool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(uwp_device, static_cast<winrt::Windows::Graphics::DirectX::DirectXPixelFormat>(display->capture_format), 2, item.Size());
        capture_session = frame_pool.CreateCaptureSession(item);
-+      // Each new capture session defaults to cursor-visible. Configure it before
-+      // subscribing or starting, so the frame pool never sees the old policy.
++      // Cursor exclusion is a per-session setting. Establish it before
++      // subscribing or starting, so each frame is acquired under this policy.
 +      capture_session.IsCursorCaptureEnabled(false);
 +      if (!cursor_is_excluded()) {
 +        BOOST_LOG(error) << "Windows did not disable cursor composition for this capture session";
