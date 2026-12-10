@@ -17,12 +17,30 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from pre_vnc.config import Settings
-from pre_vnc.gateway import create_app
+from pre_vnc.display import console_display_state
+from pre_vnc import gateway
+from pre_vnc.rfb import RfbBackend
 from pre_vnc.streaming import StreamingController
+
+MARKER = b" [RemoteDesktop cursor-free v1]"
 
 
 def power_shell(*script: str) -> list[str]:
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", *script]
+
+
+async def verify_direct_marker(password: str) -> bool:
+    backend = RfbBackend("127.0.0.1", 5901, password)
+    try:
+        await backend.connect_and_authenticate()
+        assert backend.writer is not None and backend.reader is not None
+        backend.writer.write(b"\x01")  # Shared ClientInit preserves the browser connection.
+        await backend.writer.drain()
+        header = await backend.reader.readexactly(24)
+        size = int.from_bytes(header[20:], "big")
+        return size <= 4096 and (await backend.reader.readexactly(size)).endswith(MARKER)
+    finally:
+        await backend.close()
 
 
 async def main(installer: Path, candidate: Path | None) -> int:
@@ -55,7 +73,22 @@ async def main(installer: Path, candidate: Path | None) -> int:
                                                str(control), str(state)))
         controller = StreamingController(ROOT)
         controller.enabled = False
-        app = create_app(Settings(ROOT, password, password, port=0), controller)
+        app = gateway.create_app(Settings(ROOT, password, password, port=0), controller)
+        marker_gate = getattr(gateway, "cursor_excluded_server_init", None)
+        if os.environ.get("RD_PROBE_REQUIRE_GATEWAY_MARKER") and marker_gate is None:
+            raise RuntimeError("Requested gateway integration does not have its RFB marker gate.")
+        gateway_markers: set[str] = set()
+        reported_markers: set[str] = set()
+        if marker_gate is not None:
+            async def observe_marker(reader):
+                server_init = await marker_gate(reader)
+                assert not server_init[24:].endswith(MARKER)
+                desktop = console_display_state()
+                if desktop is not None:
+                    gateway_markers.add(desktop[1])
+                return server_init
+
+            gateway.cursor_excluded_server_init = observe_marker
         sequence = 0
 
         async def change_surface(request: web.Request) -> web.Response:
@@ -82,6 +115,28 @@ async def main(installer: Path, candidate: Path | None) -> int:
             raise web.HTTPServiceUnavailable(text="Interactive display did not apply fixture state.")
 
         app.router.add_post("/__probe/surface", change_surface)
+
+        async def marker_status(request: web.Request) -> web.Response:
+            stage = request.query.get("stage")
+            if stage not in {"unlocked", "locked"}:
+                raise web.HTTPBadRequest(text="invalid probe stage")
+            state = console_display_state()
+            confirmed = False
+            if state is not None and state[1] == stage:
+                if marker_gate is not None:
+                    confirmed = stage in gateway_markers
+                else:
+                    try:
+                        confirmed = await asyncio.wait_for(verify_direct_marker(password), 5)
+                    except (OSError, asyncio.IncompleteReadError, RuntimeError):
+                        pass
+            if confirmed and stage not in reported_markers:
+                method = "hidden gateway validated and stripped the suffix" if marker_gate else "direct loopback RFB"
+                print(f"Authenticated RFB marker verified on {stage} console, {method}.", flush=True)
+                reported_markers.add(stage)
+            return web.json_response({"confirmed": confirmed, "gateway": marker_gate is not None})
+
+        app.router.add_get("/__probe/marker", marker_status)
         runner = web.AppRunner(app, access_log=None)
         try:
             await runner.setup()

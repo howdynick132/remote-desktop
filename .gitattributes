@@ -1,1 +1,2 @@
 windows/tests/ultravnc-1824-separate-cursor.patch binary
+windows/tests/ultravnc-1824-cursor-capability.patch binary

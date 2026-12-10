@@ -40,6 +40,12 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
       assert(response.ok(), `interactive fixture returned ${response.status()}`);
       return response.json();
     };
+    async function verifyMarker(stage) {
+      await page.waitForFunction(async ({base,stage}) => {
+        const response = await fetch(`${base}/__probe/marker?stage=${stage}`);
+        return response.ok && (await response.json()).confirmed;
+      }, {base,stage}, {timeout:20000, polling:500});
+    }
     const firstPoint = await command('fullscreen','arrow');
     await page.addInitScript(() => {
       const key = 'windows-remote-hide-host-cursor';
@@ -59,13 +65,18 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     const overlay = page.locator('.recovery-host-cursor');
     const cursorButton = page.locator('#cursor-settings');
     const hideHost = page.locator('#hide-host-cursor');
+    async function toggleHost() {
+      if ((await cursorButton.getAttribute('aria-expanded')) !== 'true') await cursorButton.click();
+      await hideHost.click();
+    }
     assert.equal(await cursorButton.getAttribute('data-cursor-mode'), 'host');
     await overlay.waitFor({state:'hidden'});
-    await cursorButton.click();
-    await hideHost.click();
+    await verifyMarker('unlocked');
+    await toggleHost();
     await overlay.waitFor({state:'visible'});
-    await hideHost.click();
+    await toggleHost();
     await overlay.waitFor({state:'hidden'});
+    await status.waitFor();
     const outcomes = [];
     let sequence = firstPoint.sequence;
     for (const [mode, shape] of [
@@ -98,6 +109,7 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     await status.waitFor();
     assert.equal(await cursorButton.getAttribute('data-cursor-mode'), 'host');
     assert.equal(await overlay.isVisible(), false);
+    await verifyMarker('locked');
     console.log('Windows locked desktop produced a new image through the recovery viewer.');
     assert.deepEqual(errors, []);
     assert.equal(initial.dirty, 0, 'UltraVNC composited cursor-correlated pixels during a cold hidden connection.');

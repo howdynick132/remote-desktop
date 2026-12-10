@@ -57,6 +57,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git -C $source apply $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $capabilityPatch = (Resolve-Path tests/ultravnc-1824-cursor-capability.patch).Path
+          git -C $source apply --check $capabilityPatch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $source apply $capabilityPatch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'No Visual Studio C++ toolchain on disposable runner.' }
@@ -102,16 +107,59 @@ jobs:
           msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 "/p:PlatformToolset=$toolset" "/p:VCToolsVersion=$compilerVersion" "/p:SolutionDir=$source\winvnc\" /p:VcpkgTriplet=x64-windows-static "/p:VcpkgInstalledDir=$source\vcpkg_installed\" /p:VcpkgEnabled=true /p:VcpkgManifestInstall=false /p:PreBuildEventUseInBuild=false /p:PreLinkEventUseInBuild=false /p:PostBuildEventUseInBuild=false
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $exe = "$source\winvnc\winvnc\x64\Release\winvnc.exe"
-          Write-Output ("Candidate file version: " + (Get-Item -LiteralPath $exe).VersionInfo.FileVersion)
-          Write-Output ("Candidate SHA256: " + (Get-FileHash -LiteralPath $exe).Hash)
-          Copy-Item -LiteralPath $exe -Destination "$env:RUNNER_TEMP\rd-candidate-winvnc.exe"
+          $artifact = "$env:RUNNER_TEMP\rd-cursor-artifact"
+          New-Item -ItemType Directory -Force -Path $artifact | Out-Null
+          $sourceHead = git -C $source rev-parse HEAD
+          if ($LASTEXITCODE -or $sourceHead -ne $revision) { throw 'Unexpected UltraVNC source commit.' }
+          $manifest = @{
+            source_commit = $sourceHead
+            capture_patch_sha256 = (Get-FileHash -LiteralPath $patch).Hash.ToLowerInvariant()
+            capability_patch_sha256 = (Get-FileHash -LiteralPath $capabilityPatch).Hash.ToLowerInvariant()
+            file_version = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
+            binary_sha256 = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+            msvc = $compilerVersion
+            toolset = $toolset
+          }
+          $manifest | ConvertTo-Json | Set-Content -LiteralPath "$artifact\manifest.json" -Encoding ASCII
+          Write-Output ("Candidate file version: " + $manifest.file_version)
+          Write-Output ("Candidate SHA256: " + $manifest.binary_sha256)
+          Copy-Item -LiteralPath $exe -Destination "$artifact\winvnc.exe"
       - name: Real UltraVNC, synthetic local desktop and real Chrome
         timeout-minutes: 7
         run: |
           $env:NODE_PATH = "$env:RUNNER_TEMP\rd-probe-js\node_modules"
-          if (Test-Path "$env:RUNNER_TEMP\rd-candidate-winvnc.exe") {
-            python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe" "$env:RUNNER_TEMP\rd-candidate-winvnc.exe"
-          } else {
-            python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe"
+          $artifact = "$env:RUNNER_TEMP\rd-cursor-artifact"
+          $integrationRef = 'refs/heads/codex/rd-cursor-integration-1210'
+          git ls-remote --exit-code origin $integrationRef | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            $integration = "$env:RUNNER_TEMP\rd-gateway-integrated"
+            git fetch --quiet --depth 1 origin $integrationRef
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $integrationCommit = git rev-parse FETCH_HEAD
+            git worktree add --quiet --detach $integration $integrationCommit
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Copy-Item -LiteralPath tests/hosted_vnc_cursor_probe.py,tests/hosted_vnc_cursor_probe.cjs,tests/hosted_cursor_surface.ps1 -Destination "$integration\windows\tests"
+            Copy-Item -LiteralPath vendor/noVNC -Destination "$integration\windows\vendor" -Recurse
+            Set-Location "$integration\windows"
+            $env:RD_PROBE_REQUIRE_GATEWAY_MARKER = '1'
+            Write-Output "Testing gateway integration commit $integrationCommit."
+            $manifest = Get-Content -LiteralPath "$artifact\manifest.json" -Raw | ConvertFrom-Json
+            $manifest | Add-Member -NotePropertyName gateway_commit -NotePropertyValue $integrationCommit
+            $manifest | ConvertTo-Json | Set-Content -LiteralPath "$artifact\manifest.json" -Encoding ASCII
           }
-          exit $LASTEXITCODE
+          $captureLog = "$env:RUNNER_TEMP\rd-vnc-probe-output"
+          python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe" "$artifact\winvnc.exe" | Tee-Object -FilePath $captureLog
+          $testExit = $LASTEXITCODE
+          Get-Content -LiteralPath $captureLog |
+            Where-Object { $_ -match '^(Fixture and cold-hidden capture|Real Windows cursor sample results|Windows locked desktop produced|Authenticated RFB marker verified)' } |
+            Set-Content -LiteralPath "$artifact\validation.log" -Encoding UTF8
+          exit $testExit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ultravnc-1824-cursor-capability-tested
+          retention-days: 5
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}\rd-cursor-artifact\winvnc.exe
+            ${{ runner.temp }}\rd-cursor-artifact\manifest.json
+            ${{ runner.temp }}\rd-cursor-artifact\validation.log

@@ -1,0 +1,24 @@
+diff --git a/winvnc/winvnc/vncclient.cpp b/winvnc/winvnc/vncclient.cpp
+--- a/winvnc/winvnc/vncclient.cpp
++++ b/winvnc/winvnc/vncclient.cpp
+@@ -2477,8 +2477,8 @@
+ 	// Get the name of this desktop
+ 	// sf@2002 - v1.1.x - Complete the computer name with the IP address if necessary
+ 	bool fIP = false;
+-	char desktopname[MAX_COMPUTERNAME_LENGTH + 3 + 256 + 32] = { 0 };
+-	DWORD desktopnamelen = MAX_COMPUTERNAME_LENGTH + 1 + 256 + 32;
++	char desktopname[MAX_COMPUTERNAME_LENGTH + 3 + 256 + 64] = { 0 };
++	DWORD desktopnamelen = static_cast<DWORD>(sizeof(desktopname));
+ 	memset((char*)desktopname, 0, sizeof(desktopname));
+ 	if (GetComputerName(desktopname, &desktopnamelen))
+ 	{
+@@ -2511,6 +2511,9 @@
+ 	strcat_s(desktopname, " - ");
+ 	if (settings->RunningFromExternalService()) strcat_s(desktopname, "service mode");
+ 	else strcat_s(desktopname, "application mode");
++#ifdef PREVNC_CURSOR_FREE_CAPTURE
++	strcat_s(desktopname, " [RemoteDesktop cursor-free v1]");
++#endif
+ 
+ 	// Send the server format message to the client
+ 	rfbServerInitMsg server_ini{};
