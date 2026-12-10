@@ -81,7 +81,7 @@ $timer.Interval = 50
 $script:lastRequest = ''
 $timer.Add_Tick({
     if (!(Test-Path -LiteralPath $ControlPath)) { return }
-    $request = Get-Content -LiteralPath $ControlPath -Raw
+    $request = Get-Content -LiteralPath $ControlPath -Raw -ErrorAction SilentlyContinue
     if (!$request -or $script:lastRequest -eq $request) { return }
     $script:lastRequest = $request
     $parts = $request -split ','
