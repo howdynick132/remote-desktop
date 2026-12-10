@@ -8,7 +8,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 27
+    timeout-minutes: 34
     defaults:
       run:
         shell: powershell
@@ -38,13 +38,6 @@ jobs:
           ref: ${{ steps.candidate.outputs.source }}
           persist-credentials: false
           path: product
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        timeout-minutes: 3
-        with:
-          name: sunshine-wgc-build-evidence
-          path: compiled
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.candidate.outputs.run }}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         timeout-minutes: 3
         with:
@@ -78,6 +71,42 @@ jobs:
           $env:PREVNC_PROBE_INTEGRATION = "${{ steps.candidate.outputs.integration }}"
           node "$env:GITHUB_WORKSPACE\hosted_wgc_cursor_probe.cjs" visible
           exit $LASTEXITCODE
+      - name: Await the exact linked WGC build
+        timeout-minutes: 15
+        env:
+          BUILD_RUN: ${{ steps.candidate.outputs.run }}
+          ARTIFACT_READER: ${{ github.token }}
+        run: |
+          $deadline = (Get-Date).AddMinutes(13)
+          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN"
+          $expected = (Get-Content -LiteralPath compile-sha.txt -Raw).Trim()
+          $headers = @{Accept='application/vnd.github+json';Authorization="Bearer $env:ARTIFACT_READER"}
+          do {
+            try {
+              $run = Invoke-RestMethod -TimeoutSec 10 -Headers $headers -Uri $uri
+            } catch {
+              Start-Sleep -Seconds 15
+              continue
+            }
+            if ($run.head_sha -ne $expected -or $run.head_branch -ne 'codex/cursor-wgc-compile-20261210') {
+              throw 'Compile run provenance does not match the pinned CI revision'
+            }
+            if ($run.status -eq 'completed') {
+              if ($run.conclusion -ne 'success') {
+                Write-Host "Compile job ended: $($run.conclusion). Requiring its hashed candidate and linkage proof."
+              }
+              return
+            }
+            Start-Sleep -Seconds 15
+          } while ((Get-Date) -lt $deadline)
+          throw 'Compiled WGC candidate did not become available in time'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        timeout-minutes: 3
+        with:
+          name: sunshine-wgc-build-evidence
+          path: compiled
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run }}
       - name: Cursor-excluding WGC
         timeout-minutes: 7
         working-directory: product/windows
@@ -85,6 +114,7 @@ jobs:
           $root = "$env:GITHUB_WORKSPACE\compiled"
           $binary = Get-ChildItem -LiteralPath $root -Recurse -File -Filter sunshine.exe
           if (@($binary).Count -ne 1) { throw 'Expected a single compiled Sunshine executable' }
+          if (!(Test-Path -LiteralPath "$root\build-evidence\stock-runtime.txt")) { throw 'Candidate did not pass the pinned stock runtime check' }
           $digest = (Get-Content -LiteralPath "$root\build-evidence\sunshine.sha256" -Raw).Split()[0]
           if ((Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'Sunshine candidate digest does not match compile artifact' }
           $env:PREVNC_PROBE_INTEGRATION = "${{ steps.candidate.outputs.integration }}"
