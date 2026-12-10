@@ -57,6 +57,29 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git -C $source apply $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'No Visual Studio C++ toolchain on disposable runner.' }
+          function Find-Atl {
+            Get-ChildItem -Path (Join-Path $vs 'VC\Tools\MSVC\*\atlmfc\include\atlbase.h') -ErrorAction SilentlyContinue |
+              Sort-Object { [version]$_.Directory.Parent.Parent.Name } -Descending | Select-Object -First 1
+          }
+          $atl = Find-Atl
+          if (!$atl) {
+            $setup = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+            $installerArguments = @('modify','--installPath',('"{0}"' -f $vs),'--add','Microsoft.VisualStudio.Component.VC.ATL','--quiet','--norestart')
+            $setupProcess = Start-Process -FilePath $setup -ArgumentList $installerArguments -PassThru
+            if (!$setupProcess.WaitForExit(180000)) { $setupProcess.Kill(); throw 'ATL installation timed out.' }
+            if ($setupProcess.ExitCode -notin @(0, 3010)) { throw "ATL installation exited $($setupProcess.ExitCode)." }
+            for ($attempt = 0; $attempt -lt 20 -and !$atl; $attempt++) {
+              Start-Sleep -Seconds 2
+              $atl = Find-Atl
+            }
+          }
+          if (!$atl) { throw 'The Visual Studio ATL component did not provide atlbase.h.' }
+          $compilerVersion = $atl.Directory.Parent.Parent.Name
+          $toolset = if (([version]$compilerVersion).Minor -ge 50) { 'v145' } else { 'v143' }
+          Write-Output "Building with MSVC $compilerVersion ($toolset) and its matching ATL."
           $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
           if (!(Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
             choco install nasm -y --no-progress --execution-timeout=110
@@ -76,7 +99,7 @@ jobs:
           & $vcpkg integrate install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:CL = '/DPREVNC_CURSOR_FREE_CAPTURE=1'
-          msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$source\winvnc\" /p:VcpkgTriplet=x64-windows-static "/p:VcpkgInstalledDir=$source\vcpkg_installed\" /p:VcpkgEnabled=true /p:VcpkgManifestInstall=false /p:PreBuildEventUseInBuild=false /p:PreLinkEventUseInBuild=false /p:PostBuildEventUseInBuild=false
+          msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 "/p:PlatformToolset=$toolset" "/p:VCToolsVersion=$compilerVersion" "/p:SolutionDir=$source\winvnc\" /p:VcpkgTriplet=x64-windows-static "/p:VcpkgInstalledDir=$source\vcpkg_installed\" /p:VcpkgEnabled=true /p:VcpkgManifestInstall=false /p:PreBuildEventUseInBuild=false /p:PreLinkEventUseInBuild=false /p:PostBuildEventUseInBuild=false
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $exe = "$source\winvnc\winvnc\x64\Release\winvnc.exe"
           Write-Output ("Candidate file version: " + (Get-Item -LiteralPath $exe).VersionInfo.FileVersion)
