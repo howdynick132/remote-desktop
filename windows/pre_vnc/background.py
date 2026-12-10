@@ -258,10 +258,11 @@ def spawn_detached(command: list[str], root: Path) -> subprocess.Popen:
     log.parent.mkdir(parents=True, exist_ok=True)
     kwargs = {"cwd": root, "stdin": subprocess.DEVNULL, "close_fds": True}
     if os.name == "nt":
-        # DETACHED alone is insufficient for SSH: break out of the terminal's
-        # kill-on-close Job Object as well. Fail explicitly if policy forbids it.
+        # The venv's Python redirector can open a console under DETACHED_PROCESS.
+        # Windows ignores CREATE_NO_WINDOW if both flags are set. Keep the
+        # worker outside the SSH terminal's kill-on-close job separately.
         kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             | subprocess.CREATE_BREAKAWAY_FROM_JOB
         )
     else:

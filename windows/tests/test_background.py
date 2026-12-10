@@ -142,16 +142,18 @@ def test_wait_ready_reports_new_startup_failure(tmp_path, monkeypatch):
         wait_ready(tmp_path, MagicMock(), "old", timeout=1)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows detach flags")
-def test_spawn_requires_terminal_and_job_detachment(tmp_path, monkeypatch):
+@pytest.mark.skipif(os.name != "nt", reason="Windows background process flags")
+def test_spawn_hides_the_worker_console_and_preserves_job_breakaway(tmp_path, monkeypatch):
     import subprocess
     calls = []
     monkeypatch.setattr("pre_vnc.background.subprocess.Popen", lambda *a, **kw: calls.append((a, kw)))
     spawn_detached(["python", "worker.py"], tmp_path)
     flags = calls[0][1]["creationflags"]
-    for flag in (subprocess.DETACHED_PROCESS, subprocess.CREATE_NEW_PROCESS_GROUP,
+    for flag in (subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NEW_PROCESS_GROUP,
                  subprocess.CREATE_BREAKAWAY_FROM_JOB):
         assert flags & flag
+    assert not flags & subprocess.DETACHED_PROCESS
+    assert not flags & subprocess.CREATE_NEW_CONSOLE
     assert calls[0][1]["stdin"] == subprocess.DEVNULL
     assert calls[0][1]["close_fds"]
 
