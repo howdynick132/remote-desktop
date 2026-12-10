@@ -93,7 +93,7 @@ jobs:
             }
             if ($run.status -eq 'completed') {
               if ($run.conclusion -ne 'success') {
-                Write-Host "Compile job ended: $($run.conclusion). Requiring its hashed candidate and linkage proof."
+                Write-Host "Compile job ended: $($run.conclusion). Requiring its hashed executable and rechecking stock-runtime launch."
               }
               return
             }
@@ -114,7 +114,6 @@ jobs:
           $root = "$env:GITHUB_WORKSPACE\compiled"
           $binary = Get-ChildItem -LiteralPath $root -Recurse -File -Filter sunshine.exe
           if (@($binary).Count -ne 1) { throw 'Expected a single compiled Sunshine executable' }
-          if (!(Test-Path -LiteralPath "$root\build-evidence\stock-runtime.txt")) { throw 'Candidate did not pass the pinned stock runtime check' }
           $digest = (Get-Content -LiteralPath "$root\build-evidence\sunshine.sha256" -Raw).Split()[0]
           if ((Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'Sunshine candidate digest does not match compile artifact' }
           $env:PREVNC_PROBE_INTEGRATION = "${{ steps.candidate.outputs.integration }}"
@@ -127,6 +126,25 @@ jobs:
           } else {
             Copy-Item -LiteralPath $binary.FullName -Destination 'vendor\sunshine\Sunshine\sunshine.exe' -Force
           }
+          $candidate = (Resolve-Path 'vendor\sunshine\Sunshine\sunshine-cursor-excluded.exe').Path
+          $start = [Diagnostics.ProcessStartInfo]::new($candidate, '--version')
+          $start.WorkingDirectory = Split-Path -Parent $candidate
+          $start.UseShellExecute = $false
+          $start.CreateNoWindow = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+          $process = [Diagnostics.Process]::new()
+          $process.StartInfo = $start
+          [void]$process.Start()
+          $stdout = $process.StandardOutput.ReadToEndAsync()
+          $stderr = $process.StandardError.ReadToEndAsync()
+          if (!$process.WaitForExit(20000)) { $process.Kill(); throw 'Candidate stock-runtime probe timed out' }
+          if ($process.ExitCode -ne 0) { throw "Candidate stock-runtime probe exited $($process.ExitCode)" }
+          if ($stdout.GetAwaiter().GetResult() -notmatch '2026\.914\.233613') {
+            throw 'Loaded candidate did not identify the expected Sunshine source version'
+          }
+          Write-Host 'PASS verified candidate starts beside pinned stock Sunshine Lite without a toolchain PATH'
           $env:NODE_PATH = "$env:RUNNER_TEMP\wgc-probe-js\node_modules"
           $env:PREVNC_PROBE_PYTHON = (Resolve-Path ".venv\Scripts\python.exe").Path
           node "$env:GITHUB_WORKSPACE\hosted_wgc_cursor_probe.cjs" hidden
