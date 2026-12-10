@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        candidate: [false, true]
+        candidate: [true]
     defaults:
       run:
         working-directory: windows
@@ -63,15 +63,25 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $env:Path += ';C:\Program Files\NASM;C:\ProgramData\chocolatey\bin'
           }
+          $env:VCPKG_DOWNLOADS = "$env:RUNNER_TEMP\uvnc-vcpkg-downloads"
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DOWNLOADS | Out-Null
+          $jpeg = Join-Path $env:VCPKG_DOWNLOADS 'libjpeg-turbo-libjpeg-turbo-3.1.4.1.tar.gz'
+          curl.exe --fail --location --max-time 28 --retry 2 --retry-max-time 58 'https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/refs/tags/3.1.4.1' --output $jpeg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $jpegHash = '5c67fa6a528e35963736e0361ae6952f6f253b74cd31e8795de60a80287b123c4f35a333ca03934011b01f72110c13b26d13320fce2969287428cebde153c730'
+          if ((Get-FileHash -Algorithm SHA512 -LiteralPath $jpeg).Hash -ne $jpegHash) { throw 'Pinned JPEG source checksum mismatch.' }
           $vcpkg = Join-Path $env:VCPKG_ROOT 'vcpkg.exe'
           & $vcpkg install --triplet=x64-windows-static "--x-manifest-root=$source" "--x-install-root=$source\vcpkg_installed"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $deps = "$source\vcpkg_installed\x64-windows-static"
-          $env:CL = "/DPREVNC_CURSOR_FREE_CAPTURE=1 /I$deps\include"
-          $env:LINK = "/LIBPATH:$deps\lib"
-          msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$source\winvnc\" /p:VcpkgEnabled=false /p:PreBuildEventUseInBuild=false /p:PostBuildEventUseInBuild=false
+          & $vcpkg integrate install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item -LiteralPath "$source\winvnc\winvnc\x64\Release\winvnc.exe" -Destination "$env:RUNNER_TEMP\rd-candidate-winvnc.exe"
+          $env:CL = '/DPREVNC_CURSOR_FREE_CAPTURE=1'
+          msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$source\winvnc\" /p:VcpkgTriplet=x64-windows-static "/p:VcpkgInstalledDir=$source\vcpkg_installed\" /p:VcpkgEnabled=true /p:VcpkgManifestInstall=false /p:PreBuildEventUseInBuild=false /p:PreLinkEventUseInBuild=false /p:PostBuildEventUseInBuild=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = "$source\winvnc\winvnc\x64\Release\winvnc.exe"
+          Write-Output ("Candidate file version: " + (Get-Item -LiteralPath $exe).VersionInfo.FileVersion)
+          Write-Output ("Candidate SHA256: " + (Get-FileHash -LiteralPath $exe).Hash)
+          Copy-Item -LiteralPath $exe -Destination "$env:RUNNER_TEMP\rd-candidate-winvnc.exe"
       - name: Real UltraVNC, synthetic local desktop and real Chrome
         timeout-minutes: 7
         run: |

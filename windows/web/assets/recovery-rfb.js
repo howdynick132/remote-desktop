@@ -10,13 +10,16 @@ export default class RecoveryRFB extends RFB {
   constructor(screen, url) {
     super(screen, url);
     this._screen.style.position = 'relative';
+    this.hostCursorLayer = document.createElement('div');
+    Object.assign(this.hostCursorLayer.style, {position: 'absolute', pointerEvents: 'none', overflow: 'hidden'});
     this.hostCursor = document.createElement('img');
     this.hostCursor.alt = '';
     this.hostCursor.draggable = false;
     this.hostCursor.className = 'recovery-host-cursor';
     Object.assign(this.hostCursor.style, {position: 'absolute', pointerEvents: 'none'});
     this.hostCursor.hidden = true;
-    this._screen.appendChild(this.hostCursor);
+    this.hostCursorLayer.appendChild(this.hostCursor);
+    this._screen.appendChild(this.hostCursorLayer);
     this.setCursorMode('none');
   }
 
@@ -89,9 +92,15 @@ export default class RecoveryRFB extends RFB {
     const scale = this._display.scale;
     const canvasRect = this._canvas.getBoundingClientRect();
     const screenRect = this._screen.getBoundingClientRect();
+    Object.assign(this.hostCursorLayer.style, {
+      left: `${canvasRect.left - screenRect.left + this._screen.scrollLeft}px`,
+      top: `${canvasRect.top - screenRect.top + this._screen.scrollTop}px`,
+      width: `${canvasRect.width}px`,
+      height: `${canvasRect.height}px`,
+    });
     Object.assign(this.hostCursor.style, {
-      left: `${canvasRect.left - screenRect.left + this._screen.scrollLeft + (position.x - image.hotx) * scale}px`,
-      top: `${canvasRect.top - screenRect.top + this._screen.scrollTop + (position.y - image.hoty) * scale}px`,
+      left: `${(position.x - image.hotx) * scale}px`,
+      top: `${(position.y - image.hoty) * scale}px`,
       width: `${image.w * scale}px`,
       height: `${image.h * scale}px`,
     });
