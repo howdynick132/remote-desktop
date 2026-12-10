@@ -3,7 +3,7 @@ import io
 import unittest
 from unittest.mock import patch
 
-from mac_remote.terminal import Terminal, menu_actions, render, run_menu
+from mac_remote.terminal import Terminal, menu_actions, render, run_menu, settings_info
 
 
 class MenuTests(unittest.TestCase):
@@ -75,7 +75,7 @@ class MenuTests(unittest.TestCase):
         state, actions, frames = self.exercise(
             ['left', 'left', 'enter', 'enter', 'down', 'enter', 'down', 'enter', 'close', 'close'],
             {'phase': 'running', 'url': 'https://existing.example'},
-            settings=(lambda: saved[-1], save_port, lambda: 'Password saved.'),
+            settings=(lambda: saved[-1], save_port, lambda: 'Password saved.', lambda: '0.1.3'),
             update=lambda *_: self.fail('Updated'),
         )
         self.assertEqual(actions, ['terminal-restored'])
@@ -83,7 +83,18 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(saved, [443, 80])
         self.assertRegex(frames[0], r'Update\s+Settings\s+Exit')
         self.assertTrue(any('Settings / Port' in frame and '443 (selected)' in frame for frame in frames))
-        self.assertTrue(any('Password saved.' in frame for frame in frames))
+        self.assertTrue(any('Password saved.' in frame and 'Installed version  0.1.3' in frame
+                            and 'Current public port  443' in frame and 'Link  https://existing.example' in frame
+                            for frame in frames))
+
+    def test_settings_only_shows_the_current_session_origin(self):
+        self.assertEqual(settings_info('0.1.3', {'phase': 'stopped', 'url': 'https://old.example'}),
+                         ['Installed version  0.1.3', 'Current public port  No active session'])
+        self.assertEqual(settings_info('0.1.3', {'phase': 'running', 'url': 'http://127.0.0.1:6180'}),
+                         ['Installed version  0.1.3', 'Current public port  Local session',
+                          'Link  http://127.0.0.1:6180'])
+        self.assertEqual(settings_info('0.1.3', {'phase': 'running', 'url': 'https://user:secret@pc.example:80'}),
+                         ['Installed version  0.1.3', 'Current public port  Unavailable'])
 
     def test_keyboard_interrupt_restores_terminal_without_stopping(self):
         with patch('mac_remote.terminal.Terminal.read_key', side_effect=KeyboardInterrupt):

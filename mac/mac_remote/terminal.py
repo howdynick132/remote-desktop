@@ -11,6 +11,7 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from functools import partial
+from urllib.parse import urlsplit
 
 
 class StatusMonitor:
@@ -417,9 +418,42 @@ def terminal_frame(terminal, title, status, selected, message='', with_update=Fa
                   glyphs=getattr(terminal, 'glyphs', False), **activity)
 
 
-def settings_frame(terminal, chooser, selected, port, message, error):
+def settings_info(version, status):
+    rows = [f'Installed version  {version}']
+    current = status or {}
+    if current.get('phase') not in {'running', 'legacy'}:
+        return rows + ['Current public port  No active session']
+    try:
+        url = urlsplit(current.get('url') or '')
+        host, port = url.hostname, url.port
+    except (AttributeError, TypeError, ValueError):
+        return rows + ['Current public port  Unavailable']
+    if (not host or not re.fullmatch(r'[a-z0-9.-]+', host) or port == 0
+            or url.username is not None or url.password is not None):
+        return rows + ['Current public port  Unavailable']
+    if url.scheme == 'https':
+        rows.append(f'Current public port  {port or 443}')
+    elif url.scheme == 'http' and host in {'localhost', '127.0.0.1'}:
+        rows.append('Current public port  Local session')
+    else:
+        return rows + ['Current public port  Unavailable']
+    authority = f'{host}:{port}' if port else host
+    return rows + [f'Link  {url.scheme}://{authority}']
+
+
+def settings_version(read_version):
+    try:
+        version = read_version()
+        if isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+            return version
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 'Unavailable'
+
+
+def settings_frame(terminal, chooser, selected, port, message, error, info):
     columns, height = terminal.size()
-    width = max(1, min(43, columns - 1))
+    width = max(1, min(72, columns - 1))
     styled = partial(paint, color=terminal.color)
     options = [f'{number}' + (' (selected)' if number == port else '') for number in (443, 80)] if chooser else [
         f'Port  {port}', 'Change password']
@@ -431,16 +465,20 @@ def settings_frame(terminal, chooser, selected, port, message, error):
         rows.extend(styled(row, 'muted') for row in wrap_cells('The next session uses this port if HTTPS is reachable.', width))
     rows.append(styled(short('Enter Select   Esc Back', width), 'muted'))
     rows.extend(styled(row, 'error' if error else 'success') for row in wrap_cells(error or message, width) if row)
+    if not chooser:
+        rows.extend(['', *(styled(row, 'muted') for line in info for row in wrap_cells(line, width))])
     offset = ' ' * max(0, (columns - 1 - width) // 2)
     return '\n'.join([''] * max(0, (height - len(rows)) // 2) + [offset + row for row in rows[:height]]) + '\n'
 
 
-def run_settings(terminal, read_port, save_port, change_password):
+def run_settings(terminal, read_port, save_port, change_password, read_version, *, status):
     chooser, selected = False, 0
     message = error = ''
+    version = settings_version(read_version)
     while True:
         port = read_port()
-        terminal.draw(settings_frame(terminal, chooser, selected, port, message, error))
+        terminal.draw(settings_frame(terminal, chooser, selected, port, message, error,
+                                     settings_info(version, status())))
         key = terminal.read_key(.25)
         if key == 'close':
             if not chooser:
@@ -569,7 +607,7 @@ def run_menu(title, status, start, stop, *, update=None, message='', initial_err
                     if action == 'close':
                         return
                     if action == 'settings':
-                        run_settings(terminal, *settings)
+                        run_settings(terminal, *settings, status=monitor.get)
                         last_frame = None
                         continue
                     label = {'start': 'Preparing the bridge', 'stop': 'Restoring the host desktop',

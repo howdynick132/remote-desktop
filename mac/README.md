@@ -99,7 +99,8 @@ In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md), the router sends WAN TCP
 443 on macOS. Start and status can look up the latest advertised URL for an
 existing direct session.
 
-Settings opens a separate screen in the terminal. Choose **Port** to select 443
+Settings shows the installed version and the public port and link for a
+running session. Choose **Port** to select 443
 or 80 for the next direct session. The Settings default is 443. An explicit
 selection is saved locally in `config/terminal-settings.json`. Port 80 still
 requires HTTPS, and the public route must forward to the existing Mac listener.

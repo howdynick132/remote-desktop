@@ -58,6 +58,10 @@ CLOUDFLARE_URL = re.compile(rb'https://[a-z0-9-]+\.trycloudflare\.com(?![a-z0-9.
 SETTINGS_FILE = 'config/terminal-settings.json'
 
 
+def read_project():
+    return json.loads((ROOT / 'project.json').read_text(encoding='utf-8'))
+
+
 def preferred_port():
     try:
         value = json.loads((ROOT / SETTINGS_FILE).read_text(encoding='utf-8'))['port']
@@ -450,7 +454,7 @@ def main():
     parser.set_defaults(tunnel=DEFAULT_TUNNEL)
     args = parser.parse_args()
     if args.version:
-        project = json.loads((ROOT / 'project.json').read_text(encoding='utf-8'))
+        project = read_project()
         print(f"{project['name']} {project['version']}")
         return 0
     os.umask(0o077)
@@ -494,7 +498,8 @@ def main():
     run_menu('Mac Remote Desktop', menu_status,
              lambda *, output: start_background(args.tunnel, output=output), stop_background,
              update=repository_update, update_check=lambda: updater.check_updates(ROOT)['behind'],
-             settings=(lambda: preferred_port() or 443, save_port, set_password))
+             settings=(lambda: preferred_port() or 443, save_port, set_password,
+                       lambda: read_project()['version']))
     return 0
 
 if __name__ == '__main__':
