@@ -3,7 +3,7 @@ import struct
 from pathlib import Path
 from types import SimpleNamespace
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientConnectionError, WSServerHandshakeError, WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
@@ -32,6 +32,62 @@ async def test_heartbeat_returns_current_state_to_the_viewer(tmp_path):
         assert result["state"]["unlocked"] is False
         assert result["state"] == await (await client.get("/api/bridge/state",
             headers={"Cookie": f"pre-vnc-local={token}"})).json()
+
+
+async def test_failed_websocket_upgrade_releases_the_recovery_viewer(tmp_path, monkeypatch):
+    async def drop_upgrade(socket, request):
+        request.transport.abort()
+        raise ConnectionResetError
+
+    monkeypatch.setattr(web.WebSocketResponse, "prepare", drop_upgrade)
+    app = create_app(Settings(tmp_path, "fixture", "fixture8"))
+    sessions = app[SESSIONS_KEY]
+    token = sessions.issue()
+    async with TestClient(TestServer(app)) as client:
+        with pytest.raises(ClientConnectionError):
+            await client.ws_connect(
+                "/websockify", origin=str(client.make_url("")).rstrip("/"),
+                headers={"Cookie": f"pre-vnc-local={token}"},
+            )
+        assert sessions.active_session is None
+
+
+async def test_overlapping_recovery_sockets_hold_the_same_viewer_lease(tmp_path, monkeypatch):
+    closed = asyncio.Queue()
+
+    class Backend:
+        def __init__(self, *_):
+            self.reader = self.writer = object()
+
+        async def connect_and_authenticate(self):
+            pass
+
+        async def close(self):
+            closed.put_nowait(None)
+
+    monkeypatch.setattr("pre_vnc.gateway.RfbBackend", Backend)
+    app = create_app(Settings(tmp_path, "fixture", "fixture8"))
+    sessions = app[SESSIONS_KEY]
+    first_token, other_token = sessions.issue(), sessions.issue()
+    async with TestClient(TestServer(app)) as client:
+        origin = str(client.make_url("")).rstrip("/")
+
+        def connect(token):
+            return client.ws_connect("/websockify", origin=origin,
+                                     headers={"Cookie": f"pre-vnc-local={token}"})
+
+        async with connect(first_token) as first, connect(first_token) as replacement:
+            assert (await first.receive(timeout=2)).data == b"RFB 003.008\n"
+            assert (await replacement.receive(timeout=2)).data == b"RFB 003.008\n"
+            await first.close()
+            await asyncio.wait_for(closed.get(), timeout=2)
+            with pytest.raises(WSServerHandshakeError) as blocked:
+                async with connect(other_token):
+                    pytest.fail("The replacement socket lost its viewer lease")
+            assert blocked.value.status == 409
+        await asyncio.wait_for(closed.get(), timeout=2)
+        async with connect(other_token) as viewer:
+            assert (await viewer.receive(timeout=2)).data == b"RFB 003.008\n"
 
 
 async def test_stream_assets_reuse_backend_connection_and_revalidate(tmp_path):

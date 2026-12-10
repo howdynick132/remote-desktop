@@ -41,6 +41,7 @@ class SessionStore:
         self.signing_key = secrets.token_bytes(32)
         self.sessions: dict[str, dict[str, float]] = {}
         self.active_session: str | None = None
+        self.active_vnc_connections = 0
         self.vnc_issue: str | None = None
 
     def issue(self) -> str:
@@ -81,8 +82,16 @@ class SessionStore:
         return bool(state and time.time() - state["created"] <= self.settings.absolute_seconds
                     and time.time() - state["last_input"] <= self.settings.idle_seconds)
 
-    def release(self, session_id: str) -> None:
-        if self.active_session == session_id:
+    def claim_vnc(self, session_id: str) -> bool:
+        if self.active_session not in (None, session_id):
+            return False
+        self.active_session = session_id
+        self.active_vnc_connections += 1
+        return True
+
+    def release_vnc(self) -> None:
+        self.active_vnc_connections -= 1
+        if not self.active_vnc_connections:
             self.active_session = None
 
 
@@ -473,16 +482,15 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
     if session_id is None or not _safe_origin(request):
         raise web.HTTPForbidden(text="valid same-origin session required")
     sessions: SessionStore = request.app[SESSIONS_KEY]
-    if sessions.active_session is not None and sessions.active_session != session_id:
-        record_issue("vnc_busy")
-        raise web.HTTPConflict(text="another desktop session is active")
-    sessions.active_session = session_id
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=32 * 1024 * 1024)
-    await ws.prepare(request)
     backend = RfbBackend(request.app[SETTINGS_KEY].vnc_host, request.app[SETTINGS_KEY].vnc_port,
                          request.app[SETTINGS_KEY].vnc_password)
+    if not sessions.claim_vnc(session_id):
+        record_issue("vnc_busy")
+        raise web.HTTPConflict(text="another desktop session is active")
     authenticating = True
     try:
+        await ws.prepare(request)
         await asyncio.wait_for(backend.connect_and_authenticate(), timeout=10)
         assert backend.reader is not None and backend.writer is not None
         # Present a normal RFB 3.8 server with "None" security to noVNC. The gateway
@@ -540,6 +548,8 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
             record_issue(sessions.vnc_issue)
             await ws.close(code=1012, message=b"VNC backend restarted")
     except (OSError, asyncio.IncompleteReadError, RfbError) as exc:
+        if not ws.prepared:
+            raise
         if isinstance(exc, RfbAuthError):
             code = "vnc_auth"
         elif isinstance(exc, TimeoutError):
@@ -553,8 +563,10 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
         sessions.vnc_issue = code
         await ws.close(code=1011, message=ISSUES[code].encode())
     finally:
-        await backend.close()
-        sessions.release(session_id)
+        try:
+            await backend.close()
+        finally:
+            sessions.release_vnc()
     return ws
 
 

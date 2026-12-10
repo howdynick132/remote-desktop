@@ -303,8 +303,8 @@ cadButton.addEventListener('click',async()=>{
   if(gaming || preparing){
     policy.pauseUntil=Date.now()+8000;pendingCad=true;
     await stopGaming('Opening Windows login controls');
-  }else if(rfb){rfb.sendCtrlAltDel();rfb.focus();}
-  else{pendingCad=true;connect();}
+  }else if(rfb && vncConnectedAt){rfb.sendCtrlAltDel();rfb.focus();}
+  else{pendingCad=true;if(!rfb)connect();}
 });
 retryButton.addEventListener('click',async()=>{
   if(vncLoadFailed){location.reload();return;}
