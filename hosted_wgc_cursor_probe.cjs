@@ -10,6 +10,7 @@ const hidden = process.argv[2] === 'hidden';
 const integration = process.env.PREVNC_PROBE_INTEGRATION === '1';
 assert(hidden || process.argv[2] === 'visible');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const password = crypto.randomBytes(18).toString('hex');
 
 function serverUrl(process) {
   return new Promise((resolve, reject) => {
@@ -97,7 +98,6 @@ async function findPointerInDecodedFrame(page, point) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rd-wgc-fixture-'));
   const control = path.join(directory, 'pending-command');
   const state = path.join(directory, 'surface-state.json');
-  const password = crypto.randomBytes(18).toString('hex');
   const surface = spawn('powershell.exe',[
     '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'hosted_wgc_cursor_surface.ps1'),
     '-ControlPath',control,'-StatePath',state,
@@ -200,4 +200,4 @@ async function findPointerInDecodedFrame(page, point) {
     surface.kill();
     await fs.rm(directory,{recursive:true,force:true});
   }
-})().catch(error=>{console.error(error.name+': '+error.message);process.exitCode=1;});
+})().catch(error=>{console.error(error.name+': '+String(error.message).replaceAll(password,'[redacted]'));process.exitCode=1;});
