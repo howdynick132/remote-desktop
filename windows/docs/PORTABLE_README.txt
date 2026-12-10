@@ -160,10 +160,11 @@ it does not revoke an otherwise healthy lease or reset the monitor layout.
 CURSOR SETTINGS
 
 Cursor settings opens below its toolbar button. Select Hide local cursor or
-Hide host cursor, or click the selected option again for neither. The choice
-resets on page reload. Hide host cursor removes Sunshine's captured cursor,
-not the physical Windows pointer. Standard Windows cursor shapes (text,
-resize, hand, etc.) mirror to the client; custom game cursors use an arrow.
+Hide host cursor, or click the selected option again for neither. The host
+cursor choice survives reload and reconnect in that viewer tab. When selected,
+the viewer uses the VNC desktop, which negotiates the pointer separately.
+Clear the choice to return to the accelerated Fast desktop. Standard Windows
+cursor shapes mirror to the client in Fast desktop.
 
 Fast desktop automatically requests relative mouse capture when Windows
 reports a hidden cursor in a confined or fullscreen application, and releases

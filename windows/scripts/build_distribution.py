@@ -37,7 +37,7 @@ FIXED_FILES = (
     "web/assets/app.css", "web/assets/desktop.js", "web/assets/gaming.js",
     "web/assets/microphone.js", "web/assets/microphone-worklet.js",
     "web/assets/input-control.js", "web/assets/input-pressure.js", "web/assets/top-edge.js", "web/assets/transport-memory.js", "web/assets/controller.js", "web/assets/performance.js",
-    "web/assets/session-policy.js", "web/assets/cursor-toggle.js", "web/assets/host-cursor.js", "web/assets/auto-mouse.js",
+    "web/assets/session-policy.js", "web/assets/cursor-toggle.js", "web/assets/recovery-rfb.js", "web/assets/auto-mouse.js",
     "web/assets/cursor-toggle.css", "web/public/login.css", "web/public/favicon.svg",
 )
 RENAMED_FILES = {

@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-exports.checkCursorToggle=async(page,{screenshot}={})=>{
+exports.checkCursorToggle=async(page,{screenshot,whileHostHidden}={})=>{
   const toggle=page.locator('#cursor-settings');
   const local=page.locator('#hide-local-cursor'),host=page.locator('#hide-host-cursor');
   const cursor=()=>page.locator('#screen').evaluate(e=>getComputedStyle(e).cursor);
@@ -28,6 +28,10 @@ exports.checkCursorToggle=async(page,{screenshot}={})=>{
   assert.equal(await local.getAttribute('aria-checked'),'false');
   assert.equal(await host.getAttribute('aria-checked'),'true');
   assert.notEqual(await cursor(),'none');
+  await page.reload();
+  assert.equal(await toggle.getAttribute('data-cursor-mode'),'host','Reload preserves host capture preference');
+  await whileHostHidden?.();
+  await toggle.click();
   await host.click();
   assert.equal(await toggle.getAttribute('data-cursor-mode'),'none');
   await local.click();
@@ -45,5 +49,5 @@ exports.checkCursorToggle=async(page,{screenshot}={})=>{
   await page.reload();
   assert.equal(await toggle.getAttribute('data-cursor-mode'),'none','Reload defaults to off');
   assert.notEqual(await cursor(),'none');
-  console.log('PASS cursor toggle: default off, on/off, scoped controls, dynamic renderer, fullscreen, reload reset');
+  console.log('PASS cursor toggle: default off, on/off, scoped controls, dynamic renderer, fullscreen, host preference survives reload');
 };

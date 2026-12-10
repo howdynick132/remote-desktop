@@ -10,7 +10,7 @@ const python = process.env.PREVNC_TEST_PYTHON || path.join(root, '.venv', 'Scrip
 const output = process.env.PREVNC_TEST_OUTPUT;
 if (!output) throw new Error('Set PREVNC_TEST_OUTPUT to a screenshot directory outside the project.');
 fs.mkdirSync(output, { recursive: true });
-const fixture = spawn(python, [path.join(__dirname, 'browser_fixture.py')], { cwd: root });
+const fixture = spawn(python, [path.join(__dirname, 'browser_fixture.py'), '--cursor-shapes'], { cwd: root });
 fixture.stderr.on('data', data => process.stderr.write(data));
 
 (async () => {
@@ -96,7 +96,41 @@ fixture.stderr.on('data', data => process.stderr.write(data));
       console.log(name, JSON.stringify(boxes));
     }
     await fits('desktop-fit');
-    await checkCursorToggle(page,{screenshot:path.join(output,'cursor-toggle-on.png')});
+    const hostCursor = page.locator('.recovery-host-cursor');
+    const cursorButton = page.locator('#cursor-settings');
+    const hideHost = page.locator('#hide-host-cursor');
+    await hostCursor.waitFor({state: 'visible'});
+    const firstShape = await hostCursor.getAttribute('src');
+    await cursorButton.click();
+    await hideHost.click();
+    await hostCursor.waitFor({state: 'hidden'});
+    assert((await page.request.post(base + '/__fixture/cursor')).ok());
+    await page.reload();
+    await page.locator('#status[data-state="connected"]').waitFor();
+    assert.equal(await cursorButton.getAttribute('data-cursor-mode'), 'host');
+    await hostCursor.waitFor({state: 'attached'});
+    assert.equal(await hostCursor.isVisible(), false, 'new connection painted a host cursor');
+    assert((await page.request.post(base + '/__fixture/cursor')).ok());
+    await cursorButton.click();
+    await hideHost.click();
+    await hostCursor.waitFor({state: 'visible'});
+    assert.notEqual(await hostCursor.getAttribute('src'), firstShape, 'latest host shape was not restored');
+    assert((await (await page.request.get(base + '/__fixture/state')).json()).cursor_negotiations >= 2);
+    await page.keyboard.press('Escape');
+    console.log('PASS recovery cursor: RichCursor and PointerPos negotiated, shape hidden across updates and reload, latest shape restored');
+    await checkCursorToggle(page,{screenshot:path.join(output,'cursor-toggle-on.png'),async whileHostHidden(){
+      let fastStarts=0;
+      const state='**/api/bridge/state', start='**/api/bridge/start';
+      await page.route(start,route=>{fastStarts++;return route.fulfill({status:503,body:'Fixture has no fast engine'});});
+      await page.route(state,route=>route.fulfill({json:{enabled:true,host_ready:true,phase:'ready',available:true,unlocked:true}}));
+      try{
+        await page.waitForFunction(()=>window.bridgeDiagnostics?.().state.host_ready && window.bridgeDiagnostics().rfbConnected);
+        assert.equal(fastStarts,0,'Host-hidden mode selected unverified accelerated capture');
+      }finally{
+        await page.unroute(state);await page.unroute(start);
+        await page.waitForFunction(()=>window.bridgeDiagnostics?.().state.enabled===false);
+      }
+    }});
     await page.locator('#status[data-state="connected"]').waitFor();
     await page.locator('#cad').click();
     await page.waitForFunction(async base => (await (await fetch(base + '/__fixture/state')).json()).inputs >= 6, base);

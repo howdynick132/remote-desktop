@@ -8,32 +8,6 @@ const load=async name=>import(uri(source(name).replace("'./input-control.js'",JS
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
 (async()=>{
-  const {HostCursor}=await load('host-cursor.js');
-  const values=new Map();const storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)};
-  let keys=[];const input={connected:false,keyboard:{channel:{readyState:'open',ordered:true}},raiseAllKeys(){keys.push('release');},sendKey(...args){keys.push(args);}};
-  const cursor=new HostCursor('epoch-one',storage);
-  cursor.setHidden(true);cursor.sync(input);assert.equal(keys.length,0);
-  input.connected=true;cursor.sync(input);
-  assert.deepEqual(keys,['release',...[0x11,0x12,0x10,0x4e].map(k=>[true,k,0]),...[0x4e,0x10,0x12,0x11].map(k=>[false,k,0])]);
-  cursor.sync(input);assert.equal(keys.length,9,'unchanged mode sends nothing');
-  keys=[];new HostCursor('epoch-one',storage).sync(input);assert.equal(keys.length,9,'reload restores default on same engine');
-  keys=[];new HostCursor('epoch-two',storage).sync(input);assert.equal(keys.length,0,'new engine starts visible');
-  assert.throws(()=>new HostCursor(null,storage).setHidden(true),/Restart/);
-  // A connected flag alone is stale during reconnect. Never commit a dropped
-  // toggle, or accept a channel that can reorder a multi-key shortcut.
-  const pendingCursor=new HostCursor('epoch-three',storage);pendingCursor.setHidden(true);
-  keys=[];input.keyboard.channel.readyState='closed';
-  assert.equal(pendingCursor.sync(input),false);assert.equal(pendingCursor.applied,false);assert.equal(keys.length,0);
-  input.keyboard.channel.readyState='open';input.keyboard.channel.ordered=false;
-  assert.equal(pendingCursor.sync(input),false);input.keyboard.channel.ordered=true;
-  input.keyboard.channel.maxRetransmits=0;
-  assert.equal(pendingCursor.sync(input),false,'Shortcut accepted a lossy key channel');
-  input.keyboard.channel.maxRetransmits=null;
-  assert.equal(pendingCursor.sync(input),true);assert.equal(keys.length,9);
-  // A replacement tab uses the same engine state; old/new instances reread it.
-  new HostCursor('epoch-three',storage).sync(input);keys=[];
-  pendingCursor.sync(input);assert.equal(keys.length,9);
-
   const {AutoMouse}=await load('auto-mouse.js');
   const doc=new EventTarget(),win=new EventTarget(),parent=new EventTarget();
   let mode='follow',requests=0,removed=false;
@@ -92,5 +66,5 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   move(0);assert.equal(views,1,'edge repeated without leaving');move(40);move(0);win.dispatchEvent(new Event('blur'));assert.equal(timer,null);
   move(0);move(3);assert.equal(timer,null);move(0,1);assert.equal(timer,null);
   move(0);edge.setEnabled(false);assert.equal(timer,null);assert(cleared>=3);edge.stop();
-  console.log('PASS cursor logic: exclusive shortcut transitions, reconnect epoch, automatic capture, menu release, Escape, gesture denial/retry, blur, disconnect and late cleanup');
+  console.log('PASS cursor logic: automatic capture, menu release, Escape, gesture denial/retry, blur, disconnect and late cleanup');
 })().catch(error=>{console.error(error);process.exitCode=1;});

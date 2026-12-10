@@ -1,4 +1,3 @@
-import {HostCursor} from './host-cursor.js';
 import {AutoMouse} from './auto-mouse.js';
 import {keyboardReady} from './input-control.js';
 import {TransportMemory} from './transport-memory.js';
@@ -46,9 +45,6 @@ export async function createGaming(parent, ready, callbacks) {
   const mediaClock=new MediaClock();
   let clockPipe,clockOriginal,clockWrapper;
   inputPressure.observe(input);
-  let cursorStorage;
-  try{cursorStorage=localStorage;}catch{}
-  const hostCursor=new HostCursor(ready.cursor_epoch,cursorStorage);
   const autoMouse=new AutoMouse(parent,input,{onRelease:()=>releaseKeys()});
   let cursorSocket,cursorRetry;
   const connectCursor=()=>{
@@ -69,7 +65,6 @@ export async function createGaming(parent, ready, callbacks) {
   };
   const frame = () => {
     if (stopped) return;
-    if(first)try{hostCursor.sync(input);}catch(error){callbacks.status(error.message);}
     frames++; lastFrame = Date.now();
     measuredFrames++;
     const elapsed=performance.now()-measuredAt;
@@ -83,9 +78,6 @@ export async function createGaming(parent, ready, callbacks) {
   // must never be mistaken for a visibly presented frame.
   const observeRenderer = () => {
     inputPressure.observe(input);
-    // Storage/cursor control is not per-frame rendering work. UI changes still
-    // sync immediately; this handles reconnect/state reconciliation only.
-    if(frames&&Date.now()-lastFrame<1000)try{hostCursor.sync(input);}catch(error){callbacks.status(error.message);}
     const peer = stream.transport?.peer;
     if (peer) for (const receiver of peer.getReceivers()) {
       if ('jitterBufferTarget' in receiver && receiver.jitterBufferTarget !== 0) {
@@ -213,14 +205,8 @@ export async function createGaming(parent, ready, callbacks) {
     performanceTimeline:()=>health.timeline(),
     mouseState:()=>({relative:autoMouse.relative,captureRequired:autoMouse.relative||autoMouse.captureRequired,
       locked:document.pointerLockElement===parent,mode:input.getConfig().mouseMode}),
-    cursorState:()=>({desiredHidden:hostCursor.desired,appliedHidden:hostCursor.applied,
-      keyboardReady:keyboardReady(input),ordered:input.keyboard?.channel?.ordered??null}),
     stats: () => ({...stream.getStats().getCurrentStats(),inputPressure:inputPressure.stats(),health:health.snapshot()}),
     audio: interaction,
-    setHostCursorHidden(hidden){
-      const previous=hostCursor.desired;hostCursor.setHidden(hidden);
-      if(!hostCursor.sync(input)){hostCursor.setHidden(previous);throw Error('Cursor control is reconnecting. Try again when connected.');}
-    },
     prepareTaskView(){autoMouse.suspend();releaseKeys();},
     get inputReady(){return keyboardReady(input);},
     async mouse() {
@@ -230,7 +216,6 @@ export async function createGaming(parent, ready, callbacks) {
     async stop() {
       if(stopped)return;
       controllers.stop();
-      try{hostCursor.setHidden(false);hostCursor.sync(input);}catch{ /* disconnected */ }
       stopped=true; listeners.abort(); clearInterval(probe); clearInterval(healthTimer); cancelAnimationFrame(gamepadRequest);
       clearTimeout(cursorRetry);cursorSocket?.close();autoMouse.stop();
       renderedVideo?.cancelVideoFrameCallback?.(frameRequest);

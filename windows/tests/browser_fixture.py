@@ -27,6 +27,9 @@ PASSWORD = "fixture8"
 
 async def main() -> None:
     state = {"connections": 0, "inputs": 0}
+    cursor_clients: set[asyncio.StreamWriter] = set()
+    cursor_revision = 0
+    cursor_test = "--cursor-shapes" in sys.argv
     release_frame = asyncio.Event()
     if "--hold-frame" not in sys.argv:
         release_frame.set()
@@ -36,6 +39,14 @@ async def main() -> None:
     row = edge[:32] + row[32:-32] + edge[-32:]
     pixels = edge * 8 + row * (HEIGHT - 16) + edge * 8
     pixel_format = struct.pack(">4B3H3B3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+
+    def cursor_update() -> bytes:
+        size = 8 + cursor_revision
+        shape = struct.pack(">HHHHi", 2, 2, size, size, -239)
+        color = b"\x20\x30\xfa\x00" if cursor_revision % 2 else b"\xd0\xc0\x10\x00"
+        mask = (b"\xff" * ((size + 7) // 8)) * size
+        position = struct.pack(">HHHHi", 80 + cursor_revision, 120, 0, 0, -232)
+        return b"\x00\x00\x00\x02" + shape + color * (size * size) + mask + position
 
     async def backend(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         state["connections"] += 1
@@ -70,7 +81,11 @@ async def main() -> None:
                     await reader.readexactly(19)
                 elif kind == 2:
                     count = struct.unpack(">xH", await reader.readexactly(3))[0]
-                    await reader.readexactly(count * 4)
+                    encoding_data = await reader.readexactly(count * 4)
+                    if cursor_test:
+                        encodings = struct.unpack(f">{count}i", encoding_data)
+                        assert -239 in encodings and -232 in encodings
+                        state["cursor_negotiations"] = state.get("cursor_negotiations", 0) + 1
                 elif kind == 3:
                     request = await reader.readexactly(9)
                     if not sent or not request[0]:
@@ -80,6 +95,9 @@ async def main() -> None:
                             + struct.pack(">HHHHi", 0, 0, WIDTH, HEIGHT, 0)
                             + pixels
                         )
+                        if cursor_test and not sent:
+                            writer.write(cursor_update())
+                            cursor_clients.add(writer)
                         await writer.drain()
                         sent = True
                 elif kind == 4:
@@ -96,6 +114,7 @@ async def main() -> None:
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
+            cursor_clients.discard(writer)
             writer.close()
             with contextlib.suppress(ConnectionError):
                 await writer.wait_closed()
@@ -131,6 +150,16 @@ async def main() -> None:
         return web.json_response(state)
 
     app.router.add_get("/__fixture/state", fixture_state)
+    if cursor_test:
+        async def change_cursor(_request):
+            nonlocal cursor_revision
+            cursor_revision += 1
+            for writer in cursor_clients:
+                if not writer.is_closing():
+                    writer.write(cursor_update())
+            return web.json_response({"revision": cursor_revision})
+
+        app.router.add_post("/__fixture/cursor", change_cursor)
     if "--hold-frame" in sys.argv:
         async def allow_frame(_request):
             release_frame.set()
