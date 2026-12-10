@@ -1,0 +1,123 @@
+name: Experimental Sunshine WGC compile
+on:
+  push:
+    branches: [codex/cursor-wgc-compile-20261210]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 8
+        with:
+          repository: SunshineStream/Sunshine
+          ref: 63d35f702ee9e362e43263742981836ec0710384
+          path: sunshine
+          submodules: recursive
+          persist-credentials: false
+      - name: Probe runner capabilities
+        shell: powershell
+        timeout-minutes: 2
+        run: |
+          Write-Host "Runner image: $env:ImageVersion"
+          Write-Host "Interactive: $([Environment]::UserInteractive)"
+          Write-Host "Session: $((Get-Process -Id $PID).SessionId)"
+          Get-CimInstance Win32_VideoController -OperationTimeoutSec 10 | Select-Object Name
+          try {
+            $capture = [Windows.Graphics.Capture.GraphicsCaptureSession, Windows.Graphics.Capture, ContentType=WindowsRuntime]
+            Write-Host "WGC IsSupported: $($capture::IsSupported())"
+          } catch {
+            Write-Host "WGC capability unavailable on this runner: $($_.Exception.GetType().Name)"
+          }
+      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884
+        timeout-minutes: 15
+        with:
+          msystem: ucrt64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-doxygen
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-graphviz
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-qt6-static
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nsis
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        timeout-minutes: 5
+        with:
+          node-version: '24.20.0'
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        id: setup-python
+        timeout-minutes: 5
+        with:
+          python-version: '3.14.7'
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4
+        timeout-minutes: 3
+        with:
+          enable-cache: false
+      - name: Verify provenance and apply experimental patch
+        shell: msys2 {0}
+        timeout-minutes: 3
+        working-directory: sunshine
+        run: |
+          set -euo pipefail
+          mkdir -p ../build-evidence
+          test "$(git rev-parse HEAD)" = 63d35f702ee9e362e43263742981836ec0710384
+          echo 'c79274f6133cf788fc4d892ec0a9cc38fdbfec2932b94638d9b36eee4a0ef0f6  ../sunshine-wgc-cursor-exclusion.patch' | sha256sum --check
+          git apply --check ../sunshine-wgc-cursor-exclusion.patch
+          git apply ../sunshine-wgc-cursor-exclusion.patch
+          git diff --check
+          git submodule status --recursive > ../build-evidence/submodules.txt
+          pacman -Q > ../build-evidence/packages.txt
+          for pin in 'gcc 16.2.0-7' 'gcc-libs 16.2.0-7' 'binutils 2.47-5' 'cmake 4.5.1-2' 'cppwinrt 3.0.260818.1-3' 'ninja 1.13.2-1' 'headers 14.0.0.r777.g38da246f8-2' 'crt 14.0.0.r777.g38da246f8-2'; do
+            grep -Fx "mingw-w64-ucrt-x86_64-$pin" ../build-evidence/packages.txt
+          done
+      - name: Compile
+        shell: msys2 {0}
+        timeout-minutes: 45
+        working-directory: sunshine
+        env:
+          MSYS2_PATH_TYPE: inherit
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          BRANCH: cursor-wgc-compile
+          BUILD_VERSION: 2026.914.233613
+          COMMIT: 63d35f702ee9e362e43263742981836ec0710384
+        run: |
+          set -euo pipefail
+          timeout --kill-after=20s 5m uv sync --locked --no-python-downloads --no-install-project
+          timeout --kill-after=20s 10m cmake -B cmake-build-wgc -G Ninja -S . -DBUILD_WERROR=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSUNSHINE_ASSETS_DIR=assets
+          timeout --kill-after=20s 33m cmake --build cmake-build-wgc
+          sha256sum cmake-build-wgc/sunshine.exe | tee ../build-evidence/sunshine.sha256
+      - name: Native smoke tests
+        shell: msys2 {0}
+        timeout-minutes: 4
+        working-directory: sunshine/cmake-build-wgc
+        run: |
+          set -euo pipefail
+          timeout --kill-after=5s 20s ./sunshine.exe --version
+          timeout --kill-after=5s 2m ./tests/test_sunshine.exe --gtest_filter='-SystemTrayTest.*'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: sunshine-wgc-build-evidence
+          path: |
+            build-evidence/
+            sunshine/cmake-build-wgc/sunshine.exe
+          retention-days: 2

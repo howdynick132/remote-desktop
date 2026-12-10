@@ -1,0 +1,166 @@
+diff --git a/src/platform/windows/display.h b/src/platform/windows/display.h
+index 514cb31035eeb953884706ca2f660033ea6ec056..275cd658c9f39d35b704a502a75503951819a89f 100644
+--- a/src/platform/windows/display.h
++++ b/src/platform/windows/display.h
+@@ -719,6 +719,12 @@ namespace platf::dxgi {
+ 
+     void on_frame_arrived(winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool const &sender, winrt::Windows::Foundation::IInspectable const &);
+ 
++    /**
++     * @brief Verify that Windows is excluding the pointer from this capture session.
++     * @return True when Windows confirms that cursor composition is disabled.
++     */
++    bool cursor_is_excluded() const;
++
+   public:
+     wgc_capture_t();
+     ~wgc_capture_t();
+@@ -746,13 +752,6 @@ namespace platf::dxgi {
+      * @return Capture status after releasing the current frame.
+      */
+     capture_e release_frame();
+-    /**
+-     * @brief Enable or disable cursor composition in Windows.Graphics.Capture frames.
+-     *
+-     * @param cursor_visible Whether the cursor should be included in captured frames.
+-     * @return Zero when the cursor visibility state was accepted by the capture session.
+-     */
+-    int set_cursor_visible(bool cursor_visible);
+   };
+ 
+   /**
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index 151b8a6803744c2c53ca929eaf25e9dd18c75e91..f1bc615ae0b0b93382d4ad7f7240d68f7655170a 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -1014,39 +1014,22 @@ namespace platf {
+    * @param hwdevice_type enables possible use of hardware encoder
+    */
+   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+-    if (config::video.capture == "ddx" || config::video.capture.empty()) {
+-      if (hwdevice_type == mem_type_e::dxgi) {
+-        auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
++    // The cursor-excluding build uses WGC exclusively. Desktop Duplication
++    // may return a source surface with the desktop pointer already composed.
++    if (hwdevice_type == mem_type_e::dxgi) {
++      auto disp = std::make_shared<dxgi::display_wgc_vram_t>();
+ 
+-        if (!disp->init(config, display_name)) {
+-          return disp;
+-        }
+-      } else if (hwdevice_type == mem_type_e::system) {
+-        auto disp = std::make_shared<dxgi::display_ddup_ram_t>();
+-
+-        if (!disp->init(config, display_name)) {
+-          return disp;
+-        }
++      if (!disp->init(config, display_name)) {
++        return disp;
+       }
+-    }
++    } else if (hwdevice_type == mem_type_e::system) {
++      auto disp = std::make_shared<dxgi::display_wgc_ram_t>();
+ 
+-    if (config::video.capture == "wgc" || config::video.capture.empty()) {
+-      if (hwdevice_type == mem_type_e::dxgi) {
+-        auto disp = std::make_shared<dxgi::display_wgc_vram_t>();
+-
+-        if (!disp->init(config, display_name)) {
+-          return disp;
+-        }
+-      } else if (hwdevice_type == mem_type_e::system) {
+-        auto disp = std::make_shared<dxgi::display_wgc_ram_t>();
+-
+-        if (!disp->init(config, display_name)) {
+-          return disp;
+-        }
++      if (!disp->init(config, display_name)) {
++        return disp;
+       }
+     }
+ 
+-    // ddx and wgc failed
+     return nullptr;
+   }
+ 
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+index 558c3bfd1429fec659976691d6b37ef5eecc2a09..b44cff53cdcbb44a30733322bfa9bd3e96c57637 100644
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -1843,10 +1843,9 @@ namespace platf::dxgi {
+   /**
+    * Get the next frame from the Windows.Graphics.Capture API and copy it into a new snapshot texture.
+    */
+-  capture_e display_wgc_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
++  capture_e display_wgc_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool /* cursor_visible */) {
+     texture2d_t src;
+     uint64_t frame_qpc;
+-    dup.set_cursor_visible(cursor_visible);
+     auto capture_status = dup.next_frame(timeout, &src, frame_qpc);
+     if (capture_status != capture_e::ok) {
+       return capture_status;
+diff --git a/src/platform/windows/display_wgc.cpp b/src/platform/windows/display_wgc.cpp
+index b85dbd232d6fb9daf3f057338822faecb2368c82..a6113e242e5b215083ee8174fc33ac999f7e0014 100644
+--- a/src/platform/windows/display_wgc.cpp
++++ b/src/platform/windows/display_wgc.cpp
+@@ -141,6 +141,13 @@ namespace platf::dxgi {
+     try {
+       frame_pool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(uwp_device, static_cast<winrt::Windows::Graphics::DirectX::DirectXPixelFormat>(display->capture_format), 2, item.Size());
+       capture_session = frame_pool.CreateCaptureSession(item);
++      // Each new capture session defaults to cursor-visible. Configure it before
++      // subscribing or starting, so the frame pool never sees the old policy.
++      capture_session.IsCursorCaptureEnabled(false);
++      if (!cursor_is_excluded()) {
++        BOOST_LOG(error) << "Windows did not disable cursor composition for this capture session";
++        return -1;
++      }
+       frame_pool.FrameArrived({this, &wgc_capture_t::on_frame_arrived});
+     } catch (winrt::hresult_error &e) {
+       BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to create capture session: [0x"sv << util::hex(e.code()).to_string_view() << ']';
+@@ -224,6 +231,14 @@ namespace platf::dxgi {
+       return capture_e::timeout;
+     }
+ 
++    if (!cursor_is_excluded()) {
++      // Recreate the entire pool after a lost policy. Reapplying in place would
++      // allow frames queued under the old policy to reach the encoder.
++      release_frame();
++      BOOST_LOG(error) << "Windows cursor exclusion was lost; recreating capture";
++      return capture_e::reinit;
++    }
++
+     auto capture_access = consumed_frame.Surface().as<winrt::IDirect3DDxgiInterfaceAccess>();
+     if (capture_access == nullptr) {
+       return capture_e::error;
+@@ -241,14 +256,11 @@ namespace platf::dxgi {
+     return capture_e::ok;
+   }
+ 
+-  int wgc_capture_t::set_cursor_visible(bool x) {
++  bool wgc_capture_t::cursor_is_excluded() const {
+     try {
+-      if (capture_session.IsCursorCaptureEnabled() != x) {
+-        capture_session.IsCursorCaptureEnabled(x);
+-      }
+-      return 0;
+-    } catch (winrt::hresult_error &) {
+-      return -1;
++      return !capture_session.IsCursorCaptureEnabled();
++    } catch (const winrt::hresult_error &) {
++      return false;
+     }
+   }
+ 
+@@ -264,11 +276,10 @@ namespace platf::dxgi {
+   /**
+    * @brief Get the next frame from the Windows.Graphics.Capture API and copy it into a new snapshot texture.
+    */
+-  capture_e display_wgc_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
++  capture_e display_wgc_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool /* cursor_visible */) {
+     HRESULT status;
+     texture2d_t src;
+     uint64_t frame_qpc;
+-    dup.set_cursor_visible(cursor_visible);
+     auto capture_status = dup.next_frame(timeout, &src, frame_qpc);
+     if (capture_status != capture_e::ok) {
+       return capture_status;
