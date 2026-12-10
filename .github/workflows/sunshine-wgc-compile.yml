@@ -20,6 +20,23 @@ jobs:
           path: sunshine
           submodules: recursive
           persist-credentials: false
+      - name: Verify and apply patch against upstream Git blobs
+        shell: bash
+        timeout-minutes: 3
+        working-directory: sunshine
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 63d35f702ee9e362e43263742981836ec0710384
+          git -C .. show HEAD:sunshine-wgc-cursor-exclusion.patch > ../source.patch
+          echo '206c8f5f7d47f5ad7c3ce88d3c500294a9368743b967c3f3a0cce1cdd0262371  ../source.patch' | sha256sum --check
+          git apply --cached --check ../source.patch
+          git apply --cached ../source.patch
+          git diff --cached --check
+          git -c core.autocrlf=false checkout-index --force -- \
+            src/platform/windows/display.h \
+            src/platform/windows/display_base.cpp \
+            src/platform/windows/display_vram.cpp \
+            src/platform/windows/display_wgc.cpp
       - name: Probe runner capabilities
         shell: powershell
         timeout-minutes: 2
@@ -71,19 +88,13 @@ jobs:
         timeout-minutes: 3
         with:
           enable-cache: false
-      - name: Verify provenance and apply experimental patch
+      - name: Verify installed toolchain provenance
         shell: msys2 {0}
         timeout-minutes: 3
         working-directory: sunshine
         run: |
           set -euo pipefail
           mkdir -p ../build-evidence
-          test "$(git rev-parse HEAD)" = 63d35f702ee9e362e43263742981836ec0710384
-          git -C .. show HEAD:sunshine-wgc-cursor-exclusion.patch > ../source.patch
-          echo '206c8f5f7d47f5ad7c3ce88d3c500294a9368743b967c3f3a0cce1cdd0262371  ../source.patch' | sha256sum --check
-          git apply --check ../source.patch
-          git apply ../source.patch
-          git diff --check
           git submodule status --recursive > ../build-evidence/submodules.txt
           pacman -Q > ../build-evidence/packages.txt
           for pin in 'gcc 16.2.0-7' 'cc-libs 16.2.0-7' 'binutils 2.47-5' 'cmake 4.5.1-2' 'cppwinrt 3.0.260818.1-3' 'ninja 1.13.2-1' 'headers 14.0.0.r777.g38da246f8-2' 'crt 14.0.0.r777.g38da246f8-2'; do
