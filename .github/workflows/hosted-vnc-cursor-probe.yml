@@ -1,0 +1,41 @@
+name: Isolated UltraVNC cursor probe
+on:
+  push:
+    branches: ['codex/rd-vnc-cursor-probe-1210']
+permissions:
+  contents: read
+jobs:
+  cursor:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: windows
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare pinned dependencies
+        timeout-minutes: 4
+        run: |
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --prefix "$env:RUNNER_TEMP\rd-probe-js" playwright@1.53.2 --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\install_novnc.ps1
+          . .\setup.ps1
+          $SetupRoot = (Get-Location).Path
+          $lock = Get-Content config/setup.lock.json -Raw | ConvertFrom-Json
+          $installer = Get-VerifiedDownload $lock.ultravnc
+          Copy-Item -LiteralPath $installer -Destination "$env:RUNNER_TEMP\rd-ultravnc.exe"
+      - name: Real UltraVNC, synthetic local desktop and real Chrome
+        timeout-minutes: 7
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP\rd-probe-js\node_modules"
+          python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe"
+          exit $LASTEXITCODE

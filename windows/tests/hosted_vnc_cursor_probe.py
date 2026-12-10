@@ -1,0 +1,102 @@
+"""Disposable hosted Windows runner only. No tunnel and no persistent credentials."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import secrets
+import string
+import subprocess
+import sys
+import tempfile
+
+from aiohttp import web
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from pre_vnc.config import Settings
+from pre_vnc.gateway import create_app
+from pre_vnc.streaming import StreamingController
+
+
+def power_shell(*script: str) -> list[str]:
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", *script]
+
+
+async def main(installer: Path) -> int:
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Windows":
+        raise RuntimeError("Use a disposable Windows GitHub-hosted runner.")
+    password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
+    environment = {**os.environ, "RD_PROBE_PASSWORD": password}
+    os.environ["RD_PROBE_INSTALLER"] = str(installer)
+    subprocess.run(power_shell("-Command",
+        "& .\\scripts\\bootstrap.ps1 -InstallerPath $env:RD_PROBE_INSTALLER "
+        "-VncPassword (ConvertTo-SecureString $env:RD_PROBE_PASSWORD -AsPlainText -Force); "
+        "(Get-Service uvnc_service).Start(); "
+        "(Get-Service uvnc_service).WaitForStatus('Running',[TimeSpan]::FromSeconds(12))"),
+        env={**environment, "RD_PROBE_INSTALLER": str(installer)}, timeout=100, check=True, cwd=ROOT)
+    print("Pinned UltraVNC installed. Loopback service running.", flush=True)
+    with tempfile.TemporaryDirectory(prefix="rd-vnc-probe-") as temp:
+        control = Path(temp) / "control"
+        state = Path(temp) / "state.json"
+        surface = subprocess.Popen(power_shell("-File", str(ROOT / "tests/hosted_cursor_surface.ps1"),
+                                               str(control), str(state)))
+        controller = StreamingController(ROOT)
+        controller.enabled = False
+        app = create_app(Settings(ROOT, password, password, port=0), controller)
+        sequence = 0
+
+        async def change_surface(request: web.Request) -> web.Response:
+            nonlocal sequence
+            data = await request.json()
+            mode, shape = data["mode"], data["shape"]
+            assert mode in {"fullscreen", "windowed", "lock"}
+            assert shape in {"arrow", "text", "cross", "busy", "resize"}
+            sequence += 1
+            current = sequence
+            new_control = control.with_suffix(".new")
+            new_control.write_text(f"{current},{mode},{shape}", encoding="ascii")
+            new_control.replace(control)
+            for _ in range(80):
+                try:
+                    result = json.loads(state.read_text(encoding="ascii"))
+                    if result["sequence"] == current:
+                        return web.json_response(result)
+                except (OSError, ValueError, KeyError):
+                    pass
+                if surface.poll() is not None:
+                    raise RuntimeError("The interactive synthetic surface exited.")
+                await asyncio.sleep(0.1)
+            raise web.HTTPServiceUnavailable(text="Interactive display did not apply fixture state.")
+
+        app.router.add_post("/__probe/surface", change_surface)
+        runner = web.AppRunner(app, access_log=None)
+        try:
+            await runner.setup()
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = runner.addresses[0][1]
+            browser = await asyncio.create_subprocess_exec("node", "tests/hosted_vnc_cursor_probe.cjs",
+                cwd=ROOT, env={**environment, "RD_PROBE_URL": f"http://127.0.0.1:{port}"})
+            try:
+                return await asyncio.wait_for(browser.wait(), 120)
+            finally:
+                if browser.returncode is None:
+                    browser.kill()
+                    await asyncio.wait_for(browser.wait(), 5)
+        finally:
+            await runner.cleanup()
+            if surface.poll() is None:
+                surface.kill()
+                surface.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(asyncio.run(main(Path(sys.argv[1]))))
+    finally:
+        if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_OS") == "Windows":
+            subprocess.run(power_shell("-Command", "Stop-Service uvnc_service -Force -ErrorAction SilentlyContinue"),
+                           timeout=18, check=False)

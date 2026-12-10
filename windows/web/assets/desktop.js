@@ -51,7 +51,13 @@ const topEdge=new TopEdge(openTaskView,{canOpen:()=>!gaming?.mouseState().captur
 taskViewButton.disabled=true;
 taskViewButton.addEventListener('click',()=>void openTaskView());
 const cursorSettings=setupCursorSettings({screen,button:document.getElementById('cursor-settings'),
-  onChange:async mode=>{if(gaming)gaming.setHostCursorHidden(mode==='host');},
+  onChange:(mode,previous)=>{
+    rfb?.setCursorMode(mode);
+    if((mode==='host')===(previous==='host'))return;
+    // Drop the old renderer before committing a different capture policy.
+    if(gamingLayer)gamingLayer.hidden=true;
+    if(gaming||preparing)void stopGaming('Applying cursor setting',false,false);
+  },
   refocus:()=>{if(gaming)gamingLayer?.focus({preventScroll:true});else rfb?.focus();}});
 
 async function requestJson(url,options={},timeout=4000){
@@ -94,7 +100,8 @@ function controls(active){for(const id of ['mouse','audio','stats-toggle'])docum
 function needsRecovery(state=latestState){
   // Skip the slower renderer during a normal warm reconnect, but retain it
   // for protected desktops, real host loss, or media incompatibility.
-  return !state.host_ready||!state.unlocked||policy.pauseUntil>Date.now()||policy.failures>0;
+  return cursorSettings.mode==='host'||
+    !state.host_ready||!state.unlocked||policy.pauseUntil>Date.now()||policy.failures>0;
 }
 async function connect(){
   if(gaming || preparing || loadingVnc || vncLoadFailed || videoOnly || document.hidden)return;
@@ -103,7 +110,7 @@ async function connect(){
   vncConnectedAt=0;vncVisible=false;emptyVncSince=0;lastFrameHash='';lastInputAt=0;
   loadingVnc=true;
   try{
-    const {default:RFB}=await import('/novnc/core/rfb.js');
+    const {default:RFB}=await import('./recovery-rfb.js');
     if(gaming || preparing || document.hidden)return;
     connectVnc(RFB);
   }catch{
@@ -118,6 +125,7 @@ function connectVnc(RFB){
   setStatus('Connecting to VNC','connecting');
   vncStartedAt=Date.now();
   const instance=new RFB(screen,endpoint());rfb=instance;
+  instance.setCursorMode(cursorSettings.mode);
   instance.scaleViewport=true;instance.resizeSession=false;instance.focusOnClick=true;
   instance.addEventListener('connect',()=>{
     if(rfb!==instance)return;
@@ -174,7 +182,9 @@ async function stopGaming(reason,failed=false,release=true){
   try{await stopping;}finally{stopping=null;}
 }
 async function startGaming(){
-  if(gaming || preparing || stopping || document.hidden)return;
+  // Stock Sunshine/DXGI can include the pointer in desktop pixels. The
+  // recovery renderer negotiates the pointer as a separate RFB encoding.
+  if(gaming || preparing || stopping || document.hidden || cursorSettings.mode==='host')return;
   const epoch=++gamingEpoch;
   fastImageSeen=false;fastBlackSince=0;
   preparing=true;modeLabel.textContent='Fast desktop';
@@ -216,8 +226,6 @@ async function startGaming(){
     });
     if(epoch!==gamingEpoch){await candidate.stop();return;}
     gaming=candidate;lastGamingInput=0;
-    try{candidate.setHostCursorHidden(cursorSettings.mode==='host');}
-    catch{await cursorSettings.select('none');}
     preparedAt=Date.now();
   }catch(error){
     if(epoch!==gamingEpoch)return;
@@ -262,7 +270,7 @@ async function poll(){
       }
       if(state.phase==='recovery' && gaming && Date.now()-preparedAt>1500)
         await stopGaming(state.reason,true,false);
-    }else if(!stopping && policy.canStart(state,!document.hidden)){
+    }else if(!stopping && cursorSettings.mode!=='host' && policy.canStart(state,!document.hidden)){
       void startGaming();
     }else if(!rfb && !videoOnly && !document.hidden && needsRecovery(state) &&
       (state.available || !state.enabled || Date.now()-openedAt>3000)){

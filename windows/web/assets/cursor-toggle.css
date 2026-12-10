@@ -1,8 +1,8 @@
 /* Applies to future renderer layers, but never the toolbar. */
 #screen:not(.hide-local-cursor), #screen:not(.hide-local-cursor) canvas { cursor:var(--remote-cursor,default) !important; }
 #screen.hide-local-cursor, #screen.hide-local-cursor * { cursor:none !important; }
-/* noVNC sends host shapes as CSS cursors. Keep the client's plain arrow. */
-#screen.hide-host-cursor:not(:has(.gaming-layer)), #screen.hide-host-cursor:not(:has(.gaming-layer)) * { cursor:default !important; }
+/* Keep the client's plain arrow, including during overlapping renderer mounts. */
+#screen.hide-host-cursor, #screen.hide-host-cursor * { cursor:default !important; }
 .cursor-settings { position:relative; }
 .cursor-panel { position:absolute; top:calc(100% + 8px); left:0; z-index:100; box-sizing:border-box; width:244px; max-width:calc(100vw - 24px); padding:8px; border:1px solid #4a545e; border-radius:9px; background:#20262c; box-shadow:0 10px 28px #0008; }
 .controls .cursor-option { display:flex; align-items:center; gap:10px; width:100%; padding:10px; text-align:left; background:transparent; border-color:transparent; }
