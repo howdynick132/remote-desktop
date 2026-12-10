@@ -11,6 +11,7 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from functools import partial
+from urllib.parse import urlsplit
 
 
 class StatusMonitor:
@@ -529,8 +530,42 @@ def dependency_update_screen(title, install, *, terminal_factory=Terminal, repor
         raise
 
 
-def run_settings(terminal, read_port, save_port, change_password):
+def settings_info(version, status):
+    rows = [f'Installed version  {version}']
+    current = status or {}
+    if current.get('phase') not in {'running', 'legacy'}:
+        return rows + ['Current public port  No active session']
+    try:
+        url = urlsplit(current.get('url') or '')
+        host, port = url.hostname, url.port
+    except (AttributeError, TypeError, ValueError):
+        return rows + ['Current public port  Unavailable']
+    if (not host or not re.fullmatch(r'[a-z0-9.-]+', host) or port == 0
+            or url.username is not None or url.password is not None):
+        return rows + ['Current public port  Unavailable']
+    if url.scheme == 'https':
+        rows.append(f'Current public port  {port or 443}')
+    elif url.scheme == 'http' and host in {'localhost', '127.0.0.1'}:
+        rows.append('Current public port  Local session')
+    else:
+        return rows + ['Current public port  Unavailable']
+    authority = f'{host}:{port}' if port else host
+    return rows + [f'Link  {url.scheme}://{authority}']
+
+
+def settings_version(read_version):
+    try:
+        version = read_version()
+        if isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+            return version
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 'Unavailable'
+
+
+def run_settings(terminal, read_port, save_port, change_password, read_version, *, status):
     port = read_port()
+    version = settings_version(read_version)
     ports = (443, 80)
     selection = 0
     choosing_port = False
@@ -545,7 +580,10 @@ def run_settings(terminal, read_port, save_port, change_password):
         lead = ['Settings', '', 'Public HTTPS port'] if choosing_port else ['Settings', '']
         choices = [('> ' if index == selection else '  ') + option for index, option in enumerate(options)]
         notes = [*wrap_cells(message, width), ''] if message else []
-        frame = '\n'.join(short(row, width) for row in [*lead, *choices, '', *notes, 'Arrows Move   Enter Select   Esc Back'])
+        rows = [*lead, *choices, '', *notes, 'Arrows Move   Enter Select   Esc Back']
+        if not choosing_port:
+            rows.extend(['', *(row for line in settings_info(version, status()) for row in wrap_cells(line, width))])
+        frame = '\n'.join(short(row, width) for row in rows)
         if (frame, size) != previous:
             terminal.draw(frame)
             previous = (frame, size)
@@ -628,7 +666,7 @@ def run_menu(title, status, start, stop, *, update=None, settings=None, message=
                     if action == 'close':
                         return
                     if action == 'settings':
-                        settings(terminal)
+                        run_settings(terminal, *settings, status=monitor.get)
                         last_frame = None
                         continue
                     label = {'start': 'Preparing the bridge', 'stop': 'Restoring the host desktop',

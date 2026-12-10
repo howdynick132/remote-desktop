@@ -6,7 +6,7 @@ import time
 from unittest.mock import patch
 
 from pre_vnc.terminal import (ANSI, Progress, Terminal, cell_width, dependency_update_screen,
-                              menu_actions, render, run_menu, run_settings)
+                              menu_actions, render, run_menu, settings_info)
 
 
 class MenuTests(unittest.TestCase):
@@ -155,12 +155,22 @@ class MenuTests(unittest.TestCase):
             calls.append('password')
             return 'Password saved.'
 
-        run_menu('PC Remote Desktop', lambda: {'phase': 'running'}, self.fail, self.fail, update=self.fail,
-                 settings=lambda terminal: run_settings(terminal, lambda: 443, calls.append, password),
+        state = {'phase': 'running', 'url': 'https://r1-fixture.example:8444'}
+        run_menu('PC Remote Desktop', lambda: state, self.fail, self.fail, update=self.fail,
+                 settings=(lambda: 443, calls.append, password, lambda: '0.5.24'),
                  terminal_factory=FakeTerminal, interactive=True)
         self.assertEqual(calls, [80, 'password'])
         self.assertTrue(any('Public HTTPS port' in frame and '443 (saved)' in frame for frame in frames))
-        self.assertTrue(any('Port  80' in frame and 'Password saved.' in frame for frame in frames))
+        self.assertTrue(any('Port  80' in frame and 'Password saved.' in frame
+                            and 'Installed version  0.5.24' in frame and 'Current public port  8444' in frame
+                            and 'Link  https://r1-fixture.example:8444' in frame for frame in frames))
+
+    def test_settings_excludes_query_tokens_and_stale_links(self):
+        self.assertEqual(settings_info('0.5.24', {'phase': 'running',
+                         'url': 'https://pc.example:80/login?token=private#fragment'}),
+                         ['Installed version  0.5.24', 'Current public port  80', 'Link  https://pc.example:80'])
+        self.assertEqual(settings_info('0.5.24', {'phase': 'stopped', 'url': 'https://old.example'}),
+                         ['Installed version  0.5.24', 'Current public port  No active session'])
 
     def test_update_notice_appears_under_update_without_moving_the_buttons(self):
         regular = render('Remote', {}, 0, with_update=True).splitlines()

@@ -1,5 +1,4 @@
-Remote Desktop for Windows 0.5.23
+Remote Desktop for Windows 0.5.24
 
-- Settings opens from the terminal menu between Update and Exit.
-- Port saves a preference for TunnelRunner HTTPS on public TCP 443 or 80. Port 80 is advertised only after a successful HTTPS login check. The launcher verifies the existing TCP 8444 backup if port 80 is unavailable.
-- Change password uses the existing hidden UltraVNC password prompt. Stop the bridge first and open the menu as an administrator to change it.
+- Settings shows the installed version, the current public port, and the link for a running session.
+- Port still saves the preference for the next TunnelRunner session. The current port can differ when the verified connection uses the backup.

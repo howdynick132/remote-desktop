@@ -4,6 +4,10 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.24
+
+- Settings shows the installed version and the actual public port and link for a running session, including when the session uses the backup port.
+
 ### 0.5.23
 
 - Settings lets you choose TunnelRunner's preferred public HTTPS port, 443 or 80, for the next session. The launcher keeps the verified HTTPS backup when the preferred path is unavailable.

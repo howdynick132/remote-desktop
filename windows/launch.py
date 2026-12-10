@@ -31,8 +31,13 @@ UPDATE_COMPLETED = "PREVNC_MENU_UPDATE_COMPLETED"
 UPDATE_WARNING = "PREVNC_MENU_UPDATE_WARNING"
 HANDOFF_COMMANDS = ([], ["--upgrade"], ["--start"])
 
+
+def project_version(root):
+    return json.loads((root / "project.json").read_text(encoding="utf-8"))["version"]
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
-    print("Remote Desktop " + json.loads((PROJECT_ROOT / "project.json").read_text())["version"])
+    print("Remote Desktop " + project_version(PROJECT_ROOT))
     raise SystemExit(0)
 
 if __name__ == "__main__" and sys.argv[1:] == ["--diagnose"]:
@@ -192,7 +197,7 @@ from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
 from pre_vnc import access  # noqa: E402
-from pre_vnc.terminal import run_menu, run_settings, update_bar  # noqa: E402
+from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
 from pre_vnc.direct import DirectUnavailable, ensure_firewall, listen_port, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import (  # noqa: E402
     TunnelRunnerUnavailable, preferred_port, recover_tunnelrunner_route, run_tunnelrunner, save_public_port,
@@ -1114,9 +1119,8 @@ def main() -> None:
                          root, args.skip_ultravnc_preflight, args.tunnel, output=output),
                      lambda *, output: stop_background(root, output=output), message=message,
                      initial_error=os.environ.pop(UPDATE_WARNING, None),
-                     settings=lambda terminal: run_settings(
-                         terminal, lambda: preferred_port(root), lambda port: save_public_port(root, port),
-                         lambda: set_password(root)),
+                     settings=(lambda: preferred_port(root), lambda port: save_public_port(root, port),
+                               lambda: set_password(root), lambda: project_version(root)),
                      update_check=lambda: menu_update_available(root),
                      update=lambda progress, *, output: repository_update(
                          root, progress=progress, output=output, skip_ultravnc=args.skip_ultravnc_preflight,
