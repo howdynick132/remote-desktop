@@ -67,33 +67,28 @@ async function findPointerInDecodedFrame(page, point) {
     canvas.height = height;
     const context = canvas.getContext('2d', {willReadFrequently:true});
     context.drawImage(renderer, 0, 0);
-    const frame = context.getImageData(0, 0, width, height).data;
     const green = (r,g,b) => g > 130 && r < 107 && b < 150 && g > r + 55 && g > b + 40;
-    let left = width, right = 0, top = height, bottom = 0;
-    for (let y=0; y<height; y+=5) {
-      for (let x=0; x<width; x+=5) {
-        const i = 4 * (width * y + x);
-        if (green(frame[i],frame[i+1],frame[i+2])) {
-          left = Math.min(left,x); right = Math.max(right,x); top = Math.min(top,y); bottom = Math.max(bottom,y);
-        }
-      }
-    }
-    if (right-left < 170 || bottom-top < 110) return null;
-    const px = Math.round(left + (state.x - state.left) / state.width * (right-left));
-    const py = Math.round(top + (state.y - state.top) / state.height * (bottom-top));
+    // The product's H.264 encoder letterboxes the captured desktop dimensions.
+    // Use the known Win32 source geometry rather than scanning the wallpaper
+    // for colors similar to the fixture.
+    const scale = Math.min(width/state.screenWidth,height/state.screenHeight);
+    const left = (width-state.screenWidth*scale)/2;
+    const top = (height-state.screenHeight*scale)/2;
+    const captureX = x => Math.round(left + x*scale);
+    const captureY = y => Math.round(top + y*scale);
+    const px = captureX(state.x), py = captureY(state.y);
     const sample = context.getImageData(px-23,py-23,46,46).data;
     let colored = 0, neutral = 0;
     for (let i=0; i<sample.length; i+=4) {
       if (green(sample[i],sample[i+1],sample[i+2])) colored++;
       if (Math.max(sample[i],sample[i+1],sample[i+2]) - Math.min(sample[i],sample[i+1],sample[i+2]) < 30) neutral++;
     }
-    const drawnX = Math.round(left + 388 / state.width * (right-left));
-    const drawnY = Math.round(top + 155 / state.height * (bottom-top));
+    const drawnX = captureX(state.left+388), drawnY = captureY(state.top+155);
     const appCursor = context.getImageData(drawnX-12,drawnY-12,24,24).data;
     let magenta = 0;
     for (let i=0; i<appCursor.length; i+=4)
       if (appCursor[i] > 139 && appCursor[i+1] < 100 && appCursor[i+2] > 127) magenta++;
-    return {width,height,colored,neutral,px,py,magenta,bounds:[left,top,right,bottom]};
+    return {width,height,colored,neutral,px,py,magenta,bounds:[left,top,state.screenWidth*scale,state.screenHeight*scale]};
   }, point);
 }
 

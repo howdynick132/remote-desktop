@@ -62,18 +62,20 @@ $form.FormBorderStyle = 'None'
 $form.StartPosition = 'Manual'
 $form.TopMost = $true
 $form.BackColor = [Drawing.Color]::FromArgb(34, 185, 74)
-$script:drawAppPointer = $false
 $script:cursorShowCalls = 0
 $form.Add_FormClosed({
     for ($i=0; $i -lt $script:cursorShowCalls; $i++) { [void] [CursorFixture]::ShowCursor($false) }
 })
-$form.Add_Paint({
-    param($formSender, $paintArgs)
-    if ($script:drawAppPointer) {
-        $paintArgs.Graphics.FillRectangle([Drawing.Brushes]::Magenta, 385, 140, 6, 30)
-        $paintArgs.Graphics.FillRectangle([Drawing.Brushes]::Magenta, 373, 152, 30, 6)
-    }
-})
+$vertical = [Windows.Forms.Label]::new()
+$vertical.SetBounds(385, 140, 6, 30)
+$vertical.BackColor = [Drawing.Color]::Magenta
+$vertical.Visible = $false
+$form.Controls.Add($vertical)
+$horizontal = [Windows.Forms.Label]::new()
+$horizontal.SetBounds(373, 152, 30, 6)
+$horizontal.BackColor = [Drawing.Color]::Magenta
+$horizontal.Visible = $false
+$form.Controls.Add($horizontal)
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 50
 $script:lastRequest = ''
@@ -97,7 +99,7 @@ $timer.Add_Tick({
     } else {
         $form.Bounds = [Drawing.Rectangle]::new($bounds.Left + 80, $bounds.Top + 60, 500, 350)
     }
-    $script:drawAppPointer = $parts[2] -eq 'app-drawn'
+    $vertical.Visible = $horizontal.Visible = $parts[2] -eq 'app-drawn'
     $form.Cursor = switch ($parts[2]) {
         'cross' { [Windows.Forms.Cursors]::Cross }
         'text' { [Windows.Forms.Cursors]::IBeam }
@@ -142,6 +144,7 @@ $timer.Add_Tick({
     @{ sequence = [int]$parts[0]; x = $x - $bounds.Left; y = $y - $bounds.Top;
        left = $form.Bounds.Left - $bounds.Left; top = $form.Bounds.Top - $bounds.Top;
        width = $form.Bounds.Width; height = $form.Bounds.Height;
+       screenWidth = $bounds.Width; screenHeight = $bounds.Height;
        native = $native; nativePointerVisible = ($pointer[0] -ge 0 -and ($pointer[0] -band 1) -eq 1 -and $pointer[1] -eq $x -and $pointer[2] -eq $y);
        pointerFlags = $pointer[0]; pointerCoords = @($pointer[1], $pointer[2]); expectedCoords = @($x,$y);
        acceptedMove = $moved; showCalls = $script:cursorShowCalls; fixtureSession = (Get-Process -Id $PID).SessionId;
