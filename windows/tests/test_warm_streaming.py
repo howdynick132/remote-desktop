@@ -114,6 +114,40 @@ async def test_cursor_policy_swap_retires_the_renderer_and_keeps_the_display_lea
     assert not any(path == '/restore' for path, _ in calls)
 
 
+async def test_timed_out_visible_swap_cannot_reuse_previous_hidden_policy(tmp_path):
+    controller, state, calls = warm_controller(tmp_path)
+    state.update(fast_cursor_exclusion=True, cursor_capture_policy=1)
+    original = controller.agent
+
+    async def agent(method, path, body=None):
+        if path == '/capture-policy':
+            calls.append((path, body))
+            hidden = body['host_cursor_hidden']
+            engine = {'host_id': 10, 'app_id': 20, 'cursor_epoch': str(len(calls)),
+                      'host_cursor_hidden': hidden}
+            state.update(engine, preparing=not hidden)
+            if not hidden:
+                raise asyncio.TimeoutError()
+            return engine
+        return await original(method, path, body)
+
+    controller.agent = agent
+    await controller.check_once()
+    nonce = controller.nonce
+    await controller.prepare('viewer', 'hidden', host_cursor_hidden=True)
+    with pytest.raises(asyncio.TimeoutError):
+        await controller.prepare('viewer', 'visible')
+    assert controller.capture_policy_unknown and not controller.public_state()['host_ready']
+    with pytest.raises(RuntimeError, match='exclude the host cursor'):
+        await controller.prepare('viewer', 'retry', host_cursor_hidden=True)
+    state['preparing'] = False
+    result = await controller.prepare('viewer', 'retry', host_cursor_hidden=True)
+    assert result['host_cursor_hidden'] is True and controller.nonce == nonce
+    assert [body['host_cursor_hidden'] for path, body in calls if path == '/capture-policy'] == [
+        True, False, True,
+    ]
+
+
 @pytest.mark.parametrize('fault', ['lock', 'engine', 'native-expired', 'session-change'])
 async def test_real_host_fault_releases_and_recovers_without_browser(tmp_path, fault):
     controller, state, calls = warm_controller(tmp_path)

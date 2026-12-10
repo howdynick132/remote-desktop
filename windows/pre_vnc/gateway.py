@@ -389,7 +389,8 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
         generation = request.query.get("generation")
 
         def authorized():
-            if not request.app[SESSIONS_KEY].valid_id(session) or session != controller.owner_session:
+            if (not request.app[SESSIONS_KEY].valid_id(session) or session != controller.owner_session
+                    or controller.capture_policy_unknown or controller.phase == "preparing"):
                 return False
             if client_id is None and generation is None:
                 return controller.stream_info.get("host_cursor_hidden") is not True

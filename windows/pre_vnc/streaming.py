@@ -52,6 +52,7 @@ class StreamingController:
         self.last_agent_restart = float("-inf")
         self.client_id = None
         self.renderer_generation = 0
+        self.capture_policy_unknown = False
         self.client_health = {}
         self.active_relay = None
         self.health_history = deque(maxlen=120)
@@ -117,7 +118,7 @@ class StreamingController:
             method,
             base + path,
             json=body,
-            timeout=aiohttp.ClientTimeout(total=65 if path == "/prepare" else 3),
+            timeout=aiohttp.ClientTimeout(total=65 if path in {"/prepare", "/capture-policy"} else 3),
         ) as response:
             if response.status == 403:
                 raise VideoError("agent_auth")
@@ -145,7 +146,7 @@ class StreamingController:
         return {
             "enabled": self.enabled,
             "phase": self.phase,
-            "host_ready": self.host_ready,
+            "host_ready": self.host_ready and not self.capture_policy_unknown,
             "viewer_attached": self.owner_session is not None,
             "keep_fast_desktop_ready": bool(self.keep_ready),
             "ws_relay": self.active_relay.snapshot() if self.active_relay else None,
@@ -177,6 +178,8 @@ class StreamingController:
                 raise RuntimeError('Fast desktop is activating or stopping')
             if host_cursor_hidden and self.status.get("fast_cursor_exclusion") is not True:
                 raise VideoError("fast_cursor_mode")
+            if self.capture_policy_unknown:
+                await self._confirm_current_capture_policy()
             if (self.keep_ready and self.owner_session and self.owner_session != session
                     and (not self.validate_session(self.owner_session)
                          or time.monotonic() - self.last_browser_ping > BROWSER_LEASE_SECONDS)):
@@ -235,6 +238,7 @@ class StreamingController:
     async def _change_cursor_policy(self, hidden):
         """Replace the capture job while preserving the console display lease."""
         self.phase = "preparing"
+        self.capture_policy_unknown = True
         try:
             engine = await self.agent("POST", "/capture-policy", {
                 "nonce": self.nonce, "host_cursor_hidden": hidden,
@@ -245,7 +249,22 @@ class StreamingController:
             self.phase = "recovery"
             raise
         self.stream_info.update(engine)
+        self.capture_policy_unknown = False
         self.issue = None
+
+    async def _confirm_current_capture_policy(self):
+        # A control timeout does not prove that the console kept the old mode.
+        # Re-read native state before serving either mode again.
+        status = await self.agent("GET", "/status")
+        if (status.get("cursor_capture_policy") != 1 or status.get("preparing")
+                or not status.get("active") or not status.get("engine_alive")
+                or type(status.get("host_cursor_hidden")) is not bool
+                or not isinstance(status.get("cursor_epoch"), str)
+                or type(status.get("host_id")) is not int or type(status.get("app_id")) is not int):
+            raise VideoError("fast_cursor_mode")
+        for key in ("host_id", "app_id", "host_cursor_hidden", "cursor_epoch"):
+            self.stream_info[key] = status[key]
+        self.capture_policy_unknown = False
 
     async def _prepare_native(self, host_cursor_hidden=False):
         """Caller holds lock. Works without any browser/password session."""
@@ -387,6 +406,7 @@ class StreamingController:
             self.owner_session = self.nonce = None
             self.client_id = None
             self.stream_info = {}
+            self.capture_policy_unknown = False
             self.phase = "recovery"
             self.reason = reason
 

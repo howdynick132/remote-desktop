@@ -93,6 +93,8 @@ class ConsoleAgent:
                 "cursor_protocol": 1,
                 "cursor_capture_policy": 1,
                 "fast_cursor_exclusion": self.engines.supports_hidden_cursor,
+                "host_cursor_hidden": self.engines.cursor_hidden,
+                "cursor_epoch": self.engines.cursor_epoch,
                 "display_protocol": 3,
                 "display": self.display.current_mode(),
                 "microphone_protocol": 1,

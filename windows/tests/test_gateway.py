@@ -261,9 +261,12 @@ async def test_login_rate_limit(tmp_path: Path, monkeypatch) -> None:
         await client.close()
 
 
-async def test_websocket_reaches_server_init_through_ultravnc_rfb33_fallback(
-    tmp_path: Path,
+@pytest.mark.parametrize("hidden,marked", [(False, False), (True, False), (True, True)])
+async def test_websocket_checks_cursor_policy_after_ultravnc_rfb33_fallback(
+    tmp_path: Path, hidden: bool, marked: bool,
 ) -> None:
+    from pre_vnc.rfb import CURSOR_EXCLUDED_SUFFIX
+
     web = tmp_path / "web"
     (web / "assets").mkdir(parents=True)
     (web / "public").mkdir(parents=True)
@@ -296,6 +299,8 @@ async def test_websocket_reaches_server_init_through_ultravnc_rfb33_fallback(
         await writer.drain()
         assert await reader.readexactly(1) == b"\x01"
         name = b"Test framebuffer"
+        if marked:
+            name += CURSOR_EXCLUDED_SUFFIX
         server_init = struct.pack(
             ">HHBBBBHHHBBBxxxI",
             800,
@@ -312,7 +317,7 @@ async def test_websocket_reaches_server_init_through_ultravnc_rfb33_fallback(
             0,
             len(name),
         ) + name
-        writer.write(server_init)
+        writer.write(server_init + (b"pending-frame" if hidden and not marked else b""))
         await writer.drain()
         backend_completed.set()
         await reader.read()
@@ -333,7 +338,7 @@ async def test_websocket_reaches_server_init_through_ultravnc_rfb33_fallback(
         cookie = login.cookies["pre-vnc-local"].value
         origin = str(client.make_url("")).rstrip("/")
         ws = await client.ws_connect(
-            "/websockify",
+            "/websockify?cursor=hidden" if hidden else "/websockify",
             headers={
                 "Origin": origin,
                 "Cookie": f"pre-vnc-local={cookie}",
@@ -346,8 +351,15 @@ async def test_websocket_reaches_server_init_through_ultravnc_rfb33_fallback(
         assert (await ws.receive(timeout=1)).data == b"\x00\x00\x00\x00"
         await ws.send_bytes(b"\x01")
         server_init = await ws.receive(timeout=1)
-        assert server_init.type is WSMsgType.BINARY
-        assert server_init.data.startswith(struct.pack(">HH", 800, 600))
+        if hidden and not marked:
+            assert server_init.type is WSMsgType.CLOSE
+            state = await (await client.get("/api/bridge/state")).json()
+            assert "exclude the host cursor" in state["vnc_issue"]
+        else:
+            assert server_init.type is WSMsgType.BINARY
+            assert server_init.data.startswith(struct.pack(">HH", 800, 600))
+            assert server_init.data.endswith(b"Test framebuffer")
+            assert CURSOR_EXCLUDED_SUFFIX not in server_init.data
         await asyncio.wait_for(backend_completed.wait(), timeout=1)
         await ws.close()
     finally:
