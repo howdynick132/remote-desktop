@@ -213,7 +213,8 @@ async def test_missing_probe_is_replaced_without_resuming_stale_video():
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path):
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path, hidden):
     """Real supervisor+gateway WS hops, owned native endpoint, no host engines."""
     native_received = []
     start_options = asyncio.Queue()
@@ -244,6 +245,10 @@ async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path):
                          'width': 2560, 'height': 1440, 'fps': 120, 'bitrate_kbps': 40000}
     token = app[SESSIONS_KEY].issue()
     controller.owner_session = app[SESSIONS_KEY].validate(token)
+    controller.client_id = "current-viewer"
+    controller.renderer_generation = 2
+    controller.phase = "ready"
+    controller.stream_info["host_cursor_hidden"] = hidden
     child = TestServer(app)
     # Avoid create_app's native startup hooks; this is an owned fake engine.
     app.on_startup.clear()
@@ -264,8 +269,19 @@ async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path):
             # The stable supervisor deliberately sanitizes upstream handshake
             # failures to 503. Both origins still MUST refuse the upgrade.
             assert denied.value.status in (403, 503)
-        socket = await proxy.ws_connect('/stream/api/host/stream', compress=15,
-            headers={'Origin': origin, 'Cookie': f'pre-vnc-local={token}'})
+        endpoint = '/stream/api/host/stream'
+        headers = {'Origin': origin, 'Cookie': f'pre-vnc-local={token}'}
+        if hidden:
+            for query in ("", "?client_id=old-viewer&generation=2",
+                          "?client_id=current-viewer&generation=1"):
+                with pytest.raises(WSServerHandshakeError):
+                    await proxy.ws_connect(endpoint + query, headers=headers)
+            endpoint += '?client_id=current-viewer&generation=2'
+            controller.capture_policy_unknown = True
+            with pytest.raises(WSServerHandshakeError):
+                await proxy.ws_connect(endpoint, headers=headers)
+            controller.capture_policy_unknown = False
+        socket = await proxy.ws_connect(endpoint, compress=15, headers=headers)
         assert socket.compress == 0, 'Already encoded media negotiated deflate'
         assert (await socket.receive(timeout=2)).data == '{"owned":"signaling"}'
         await socket.send_json({"StartStream": {"settings": {"width": 800, "height": 600, "fps": 30}}})
