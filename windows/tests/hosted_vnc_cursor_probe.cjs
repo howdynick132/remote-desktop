@@ -6,6 +6,7 @@ const marker = [43, 104, 185];
 const sample = async (page, point, duration) => page.evaluate(async ({point,duration,marker}) => {
   const started = performance.now();
   let frames = 0, dirty = 0, flat = 0, center, canvasSize;
+  window.rdProbeSampling = true;
   do {
     const canvas = document.querySelector('#screen canvas');
     if (canvas?.width > point.x + 24 && canvas.height > point.y + 24) {
@@ -23,6 +24,7 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     }
     await new Promise(resolve => requestAnimationFrame(resolve));
   } while (performance.now() - started < duration);
+  window.rdProbeSampling = false;
   return {frames, dirty, flat, center, canvasSize};
 }, {point,duration,marker});
 
@@ -39,27 +41,43 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
       return response.json();
     };
     const firstPoint = await command('fullscreen','arrow');
+    await page.addInitScript(() => {
+      const key = 'windows-remote-hide-host-cursor';
+      if (location.pathname === '/desktop' && sessionStorage.getItem(key) === null) {
+        sessionStorage.setItem(key, 'true');
+      }
+    });
     await page.goto(base);
     await page.locator('input[name=password]').fill(process.env.RD_PROBE_PASSWORD);
     await page.locator('button[type=submit]').click();
+    await page.waitForURL('**/desktop');
     const status = page.locator('#status[data-state=connected]');
+    const initial = await sample(page, firstPoint, 4000);
     await status.waitFor();
-    const initial = await sample(page, firstPoint, 3000);
-    console.log('Fixture and initial captured region', JSON.stringify({firstPoint, initial}));
+    console.log('Fixture and cold-hidden capture', JSON.stringify({firstPoint, initial}));
     assert(initial.frames > 0, 'no actual Windows fixture pixels');
     const overlay = page.locator('.recovery-host-cursor');
-    await overlay.waitFor({state:'visible'});
     const cursorButton = page.locator('#cursor-settings');
+    const hideHost = page.locator('#hide-host-cursor');
+    assert.equal(await cursorButton.getAttribute('data-cursor-mode'), 'host');
+    await overlay.waitFor({state:'hidden'});
     await cursorButton.click();
-    await page.locator('#hide-host-cursor').click();
+    await hideHost.click();
+    await overlay.waitFor({state:'visible'});
+    await hideHost.click();
     await overlay.waitFor({state:'hidden'});
     const outcomes = [];
+    let sequence = firstPoint.sequence;
     for (const [mode, shape] of [
       ['fullscreen','cross'], ['windowed','text'], ['windowed','resize'],
       ['fullscreen','busy'], ['windowed','arrow'],
     ]) {
+      const expected = {x: 300 + ++sequence % 10 * 4, y: 200};
+      const samples = sample(page, expected, 900);
+      await page.waitForFunction(() => window.rdProbeSampling === true);
       const point = await command(mode, shape);
-      const result = await sample(page, point, 500);
+      assert.deepEqual([point.x, point.y], [expected.x, expected.y]);
+      const result = await samples;
       assert(result.frames > 5, `missing Windows pixels in ${mode}/${shape}`);
       assert.equal(await overlay.isVisible(), false);
       outcomes.push({mode,shape,...result});
@@ -82,6 +100,7 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     assert.equal(await overlay.isVisible(), false);
     console.log('Windows locked desktop produced a new image through the recovery viewer.');
     assert.deepEqual(errors, []);
+    assert.equal(initial.dirty, 0, 'UltraVNC composited cursor-correlated pixels during a cold hidden connection.');
     assert(outcomes.every(outcome => outcome.dirty === 0), 'UltraVNC composited cursor-correlated pixels into the framebuffer.');
   } finally {
     await browser.close();

@@ -57,14 +57,19 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git -C $source apply $patch
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:CL = '/DPREVNC_CURSOR_FREE_CAPTURE=1'
           $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
           if (!(Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
             choco install nasm -y --no-progress --execution-timeout=110
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $env:Path += ';C:\Program Files\NASM;C:\ProgramData\chocolatey\bin'
           }
-          msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$source\winvnc\" /p:PreBuildEventUseInBuild=false /p:PostBuildEventUseInBuild=false
+          $vcpkg = Join-Path $env:VCPKG_ROOT 'vcpkg.exe'
+          & $vcpkg install --triplet=x64-windows-static "--x-manifest-root=$source" "--x-install-root=$source\vcpkg_installed"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $deps = "$source\vcpkg_installed\x64-windows-static"
+          $env:CL = "/DPREVNC_CURSOR_FREE_CAPTURE=1 /I$deps\include"
+          $env:LINK = "/LIBPATH:$deps\lib"
+          msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$source\winvnc\" /p:VcpkgEnabled=false /p:PreBuildEventUseInBuild=false /p:PostBuildEventUseInBuild=false
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath "$source\winvnc\winvnc\x64\Release\winvnc.exe" -Destination "$env:RUNNER_TEMP\rd-candidate-winvnc.exe"
       - name: Real UltraVNC, synthetic local desktop and real Chrome

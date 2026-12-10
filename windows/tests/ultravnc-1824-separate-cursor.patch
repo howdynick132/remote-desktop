@@ -1,3 +1,37 @@
+diff --git a/winvnc/winvnc/SettingsManager.h b/winvnc/winvnc/SettingsManager.h
+index 6b4680f..4632324 100644
+--- a/winvnc/winvnc/SettingsManager.h
++++ b/winvnc/winvnc/SettingsManager.h
+@@ -52,7 +52,13 @@ public:
+ 	UINT getQueryAccept() { return m_pref_QueryAccept; };
+ 	UINT getMaxViewerSetting() { return m_pref_MaxViewerSetting; };
+ 	UINT getMaxViewers() { return m_pref_MaxViewers; };
+-	BOOL getCollabo() { return m_pref_Collabo; };
++	BOOL getCollabo() {
++#ifdef PREVNC_CURSOR_FREE_CAPTURE
++		return FALSE;
++#else
++		return m_pref_Collabo;
++#endif
++	}
+ 	BOOL getFrame() { return m_pref_Frame; };
+ 	BOOL getNotification() { return m_pref_Notification; };
+ 	BOOL getOSD() { return m_pref_OSD; };
+@@ -222,7 +228,13 @@ public:
+ 	BOOL getHook() { return m_pref_Hook; };
+ 
+ 	void setDriver(BOOL value) { m_pref_Driver = value; };
+-	BOOL getDriver() { return m_pref_Driver; };
++	BOOL getDriver() {
++#ifdef PREVNC_CURSOR_FREE_CAPTURE
++		return FALSE;
++#else
++		return m_pref_Driver;
++#endif
++	}
+ 
+ 	void setddEngine(BOOL value) { m_pref_ddEngine = value; };
+ 	BOOL getddEngine() { return m_pref_ddEngine; };
 diff --git a/winvnc/winvnc/vncclient.cpp b/winvnc/winvnc/vncclient.cpp
 index 6ef834d..af3bcfb 100644
 --- a/winvnc/winvnc/vncclient.cpp
