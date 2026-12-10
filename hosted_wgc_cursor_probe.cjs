@@ -77,6 +77,10 @@ async function findPointerInDecodedFrame(page, point) {
     const captureX = x => Math.round(left + x*scale);
     const captureY = y => Math.round(top + y*scale);
     const px = captureX(state.x), py = captureY(state.y);
+    const control = context.getImageData(captureX(state.x+60)-6,captureY(state.y+65)-6,12,12).data;
+    let fixturePixels = 0;
+    for (let i=0; i<control.length; i+=4)
+      if (green(control[i],control[i+1],control[i+2])) fixturePixels++;
     const sample = context.getImageData(px-23,py-23,46,46).data;
     let colored = 0, neutral = 0;
     for (let i=0; i<sample.length; i+=4) {
@@ -88,7 +92,7 @@ async function findPointerInDecodedFrame(page, point) {
     let magenta = 0;
     for (let i=0; i<appCursor.length; i+=4)
       if (appCursor[i] > 139 && appCursor[i+1] < 100 && appCursor[i+2] > 127) magenta++;
-    return {width,height,colored,neutral,px,py,magenta,bounds:[left,top,state.screenWidth*scale,state.screenHeight*scale]};
+    return {width,height,colored,neutral,px,py,magenta,fixturePixels,bounds:[left,top,state.screenWidth*scale,state.screenHeight*scale]};
   }, point);
 }
 
@@ -142,16 +146,18 @@ async function findPointerInDecodedFrame(page, point) {
       const samples = [];
       for (let sample=0; sample<9; sample++) {
         const pixels = await findPointerInDecodedFrame(page,point);
-        if (pixels && pixels.colored > 1700) samples.push(pixels);
+        if (pixels && pixels.fixturePixels >= 130) samples.push(pixels);
         await sleep(125);
       }
       assert(samples.length >= 4, 'browser did not decode the Windows fixture during '+mode+'/'+shape);
       const peak = Math.max(...samples.map(pixels=>pixels.neutral));
       if (peak >= 8) positiveSamples++;
-      if (hidden) assert(peak < 8, 'system cursor pixels in hidden WGC capture '+mode+'/'+shape);
+      const peakNonBackground = Math.max(...samples.map(pixels=>46*46-pixels.colored));
+      if (hidden) assert(peak < 8 && peakNonBackground < 20, 'system cursor pixels in hidden WGC capture '+mode+'/'+shape +
+        ' (neutral '+peak+', non-background '+peakNonBackground+')');
       const peakMagentaPixels = Math.max(...samples.map(pixels=>pixels.magenta));
       console.log(JSON.stringify({
-        mode,shape,frames:samples.length,peakNeutralPixels:peak,peakMagentaPixels,
+        mode,shape,frames:samples.length,peakNeutralPixels:peak,peakNonBackground,peakMagentaPixels,
         sceneBounds:samples[samples.length-1].bounds,
         frame:[samples[0].width,samples[0].height],nativePointerFlags:point.pointerFlags,
       }));
