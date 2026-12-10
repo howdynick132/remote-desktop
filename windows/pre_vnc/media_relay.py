@@ -17,6 +17,7 @@ import time
 
 VIDEO, AUDIO, STATS, RTT = 2, 3, 1, 26
 PROBE_TYPE = 1  # Upstream's type 0 / sequence is never changed or consumed.
+PROBE_TIMEOUT = 1.0
 MAX_VIDEO_FRAMES = 5
 MAX_VIDEO_BYTES = 8 * 1024 * 1024
 MAX_VIDEO_AGE = .080
@@ -47,6 +48,7 @@ class MediaRelay:
         self.probe_sequence = 0
         self.probe_queued = False
         self.pending_probe = None
+        self.first_unanswered_probe_at = None
         self.probe_supported = False
         self.base_rtt = self.rtt = None
         self.recent_rtt = deque(maxlen=4)
@@ -149,6 +151,7 @@ class MediaRelay:
         now = self.clock()
         self.rtt = max(0.0, now - self.pending_probe[1])
         self.pending_probe = None
+        self.first_unanswered_probe_at = None
         self.probe_supported = True
         self.base_rtt = min(self.base_rtt, self.rtt) if self.base_rtt is not None else self.rtt
         self.recent_rtt.append(self.rtt)
@@ -166,7 +169,10 @@ class MediaRelay:
     def _extra_delay(self, now):
         if not self.probe_supported or self.base_rtt is None:
             return 0.0
-        elapsed = now - self.pending_probe[1] if self.pending_probe else 0
+        since = self.first_unanswered_probe_at
+        if since is None and self.pending_probe:
+            since = self.pending_probe[1]
+        elapsed = now - since if since is not None else 0
         return max(0.0, max(self.rtt or 0, elapsed) - self.base_rtt)
 
     def _update_pressure(self, now):
@@ -176,7 +182,8 @@ class MediaRelay:
             self.paused_at = now
             self.recent_rtt.clear()
             self._discard_video()
-        elif self.congested and self.pending_probe is None and extra < .050:
+        elif (self.congested and self.pending_probe is None
+                and self.first_unanswered_probe_at is None and extra < .050):
             self.congested = False
             self.paused_at = None
             self.resume_grace = now + .300
@@ -212,8 +219,10 @@ class MediaRelay:
                 continue
             if message.kind == 'probe':
                 self.probe_queued = False
-                self.pending_probe = (message.data, self.clock())
                 self.last_probe = self.clock()
+                self.pending_probe = (message.data, self.last_probe)
+                if self.first_unanswered_probe_at is None:
+                    self.first_unanswered_probe_at = self.last_probe
             self.writing = True
             try:
                 if isinstance(message.data, str):
@@ -229,6 +238,11 @@ class MediaRelay:
             self._update_pressure(now)
             if self.video and now - self.video[0].at > MAX_VIDEO_AGE:
                 self._discard_video()
+            if self.pending_probe and now - self.pending_probe[1] >= PROBE_TIMEOUT:
+                # Retry with a new sequence. Keep the accumulated delay and wait
+                # for a fresh reply before letting dependent video frames through.
+                self.pending_probe = None
+                self.recent_rtt.clear()
             if (self.active and self.pending_probe is None and not self.probe_queued
                     and now - self.last_probe >= .100):
                 self.probe_sequence = (self.probe_sequence + 1) % (1 << 64)
@@ -248,5 +262,6 @@ class MediaRelay:
         self.control.clear()
         self.stats.clear()
         self.pending_probe = None
+        self.first_unanswered_probe_at = None
         self.video_bytes = self.control_bytes = 0
         self.ready.set()

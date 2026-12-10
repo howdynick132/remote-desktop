@@ -14,7 +14,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, web
 
 from .config import Settings, load_settings
 from .rfb import RfbAuthError, RfbBackend, RfbError
@@ -112,6 +112,7 @@ SETTINGS_KEY = web.AppKey("settings", Settings)
 SESSIONS_KEY = web.AppKey("sessions", SessionStore)
 THROTTLE_KEY = web.AppKey("throttle", LoginThrottle)
 STREAMING_KEY = web.AppKey("streaming", StreamingController)
+STREAM_ASSETS_KEY = web.AppKey("stream_assets", ClientSession)
 
 
 def _client_ip(request: web.Request) -> str:
@@ -245,12 +246,15 @@ async def diagnostic(request: web.Request) -> web.Response:
     return web.json_response({"recorded": True})
 
 
-async def bridge_state(request: web.Request) -> web.Response:
-    session = await _require_session(request)
+def _bridge_state(request: web.Request, session: str) -> dict:
     sessions = request.app[SESSIONS_KEY]
     issue = "vnc_busy" if sessions.active_session not in (None, session) else sessions.vnc_issue
-    state = {**request.app[STREAMING_KEY].public_state(), "vnc_issue": ISSUES.get(issue)}
-    return web.json_response(state, headers={"Cache-Control": "no-store"})
+    return {**request.app[STREAMING_KEY].public_state(), "vnc_issue": ISSUES.get(issue)}
+
+
+async def bridge_state(request: web.Request) -> web.Response:
+    session = await _require_session(request)
+    return web.json_response(_bridge_state(request, session), headers={"Cache-Control": "no-store"})
 
 
 async def bridge_cursor(request: web.Request) -> web.StreamResponse:
@@ -326,7 +330,7 @@ async def bridge_action(request: web.Request) -> web.Response:
             controller.ping(session, presented=body.get("presented", False), visible=body.get("visible", True),
                             frame_count=max(0, min(2**53, int(body.get("frame_count", 0)))),
                             client_id=body.get("client_id"), health=body.get('health'))
-            result = {"ok": True}
+            result = {"ok": True, "state": _bridge_state(request, session)}
         elif operation == "stop":
             body = await request.json() if request.can_read_body else {}
             await controller.restore(session, client_id=body.get("client_id"))
@@ -400,8 +404,10 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                                     init["audio_sample_queue_size"] = 4
                                 if "StartStream" in value:
                                     options = value["StartStream"]["settings"]
-                                    options.update(fps=60, width=1920, height=1080,
-                                                   bitrate_kbps=min(30000, controller.config.get("bitrate_kbps", 20000)), hdr=False)
+                                    profile = controller.stream_profile()
+                                    options.update(fps=profile["fps"], width=profile["width"],
+                                                   height=profile["height"], bitrate_kbps=profile["bitrate"],
+                                                   hdr=False)
                                 await upstream.send_str(json.dumps(value))
                             elif message.type == WSMsgType.BINARY:
                                 if relay.consume_echo(message.data):
@@ -442,14 +448,17 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                 LOG.info("Video signaling closed; retaining display lease for browser reconnect")
             await ws.close()
         return ws
+    for name in ("If-None-Match", "If-Modified-Since"):
+        if name in request.headers:
+            headers[name] = request.headers[name]
     try:
-        async with ClientSession(timeout=ClientTimeout(total=15), headers=headers) as client:
-            async with client.get(backend, allow_redirects=False) as response:
-                body = await response.read()
-                return web.Response(body=body, status=response.status,
-                                    headers={"Content-Type": response.headers.get("Content-Type", "application/octet-stream"),
-                                             "Cache-Control": "private, no-cache"})
-    except (OSError, asyncio.TimeoutError) as exc:
+        async with request.app[STREAM_ASSETS_KEY].get(backend, headers=headers, allow_redirects=False) as response:
+            asset_headers = {"Cache-Control": "private, no-cache"}
+            for name in ("Content-Type", "ETag", "Last-Modified"):
+                if name in response.headers:
+                    asset_headers[name] = response.headers[name]
+            return web.Response(body=await response.read(), status=response.status, headers=asset_headers)
+    except (ClientError, OSError, asyncio.TimeoutError) as exc:
         raise web.HTTPServiceUnavailable(text="Gaming engine is unavailable") from exc
 
 
@@ -548,14 +557,16 @@ def create_app(settings: Settings, controller: StreamingController | None = None
     app[STREAMING_KEY].validate_session = app[SESSIONS_KEY].valid_id
 
     async def streaming_lifetime(app):
-        await app[STREAMING_KEY].start()
-        try:
-            yield
-        finally:
-            socket = getattr(app[STREAMING_KEY], "active_socket", None)
-            if socket:
-                await socket.close(code=1001, message=b"Launcher stopped")
-            await app[STREAMING_KEY].close()
+        async with ClientSession(timeout=ClientTimeout(total=15), cookie_jar=DummyCookieJar()) as assets:
+            app[STREAM_ASSETS_KEY] = assets
+            await app[STREAMING_KEY].start()
+            try:
+                yield
+            finally:
+                socket = getattr(app[STREAMING_KEY], "active_socket", None)
+                if socket:
+                    await socket.close(code=1001, message=b"Launcher stopped")
+                await app[STREAMING_KEY].close()
 
     app.cleanup_ctx.append(streaming_lifetime)
     app.router.add_get("/", login_get)

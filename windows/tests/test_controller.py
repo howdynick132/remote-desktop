@@ -31,17 +31,21 @@ def test_gamepad_driver_is_part_of_setup_and_dependency_updates():
     assert source.index('publisher signature verification failed') < source.index('Start-Process')
 
 
-def test_live_gamepad_config_migration_preserves_unrelated_runtime(tmp_path):
-    from pre_vnc.engines import configure_gamepads
+def test_sunshine_config_migration_preserves_unrelated_runtime(tmp_path):
+    from pre_vnc.engines import configure_sunshine
     target = tmp_path/'sunshine.conf'
-    unrelated = b'bitrate = 20000\r\n# custom preference\r\nfps = 60\r\ncredentials_file = keep-this-file\r\n'
-    target.write_bytes(unrelated+b'controller = disabled\r\ngamepad = auto\r\ngamepad = ds4\r\n')
-    configure_gamepads(target)
+    unrelated = (b'bitrate = 20000\r\n# custom preference\r\nfps = 60\r\n'
+                 b'nvenc_twopass = quarter_res\r\ncredentials_file = keep-this-file\r\n')
+    target.write_bytes(unrelated+b'controller = disabled\r\ngamepad = auto\r\ngamepad = ds4\r\n'
+                       b'hevc_mode = 3\r\nav1_mode = 2\r\n')
+    configure_sunshine(target)
     result = target.read_bytes()
     assert result.startswith(unrelated)
     assert result.count(b'gamepad = ') == 1
     assert b'controller = enabled\r\n' in result
     assert b'gamepad_driver = vigembus\r\n' in result
     assert b'gamepad = x360\r\n' in result
-    configure_gamepads(target)
+    assert result.count(b'hevc_mode = ') == result.count(b'av1_mode = ') == 1
+    assert b'hevc_mode = 1\r\n' in result and b'av1_mode = 1\r\n' in result
+    configure_sunshine(target)
     assert target.read_bytes() == result

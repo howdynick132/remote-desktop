@@ -23,6 +23,9 @@ LOG = logging.getLogger(__name__)
 BROWSER_LEASE_SECONDS = 30
 STARTUP_GRACE_SECONDS = 75
 IPC_GRACE_SECONDS = 10
+STREAM_WIDTH, STREAM_HEIGHT, STREAM_FPS = 1920, 1080, 60
+DEFAULT_BITRATE_KBPS = 20_000
+MAX_BITRATE_KBPS = 30_000
 
 
 class StreamingController:
@@ -130,6 +133,13 @@ class StreamingController:
                 raise RuntimeError("The capture agent rejected the request")
             return await response.json()
 
+    def stream_profile(self):
+        bitrate = self.config.get("bitrate_kbps")
+        if type(bitrate) is not int or bitrate <= 0:
+            bitrate = DEFAULT_BITRATE_KBPS
+        return {"width": STREAM_WIDTH, "height": STREAM_HEIGHT, "fps": STREAM_FPS,
+                "bitrate": min(bitrate, MAX_BITRATE_KBPS)}
+
     def public_state(self):
         return {
             "enabled": self.enabled,
@@ -148,14 +158,11 @@ class StreamingController:
             # Startup session={} must not flash a Winlogon/recovery renderer.
             "available": 'unlocked' in self.status.get('session', {}),
             "profile": {
-                "fps": self.config.get("fps", 60),
-                "width": self.config.get("width", 1920),
-                "height": self.config.get("height", 1080),
-                "host_width": self.config.get("host_width", self.config.get("width", 1920)),
-                "host_height": self.config.get("host_height", self.config.get("height", 1080)),
+                **self.stream_profile(),
+                "host_width": self.config.get("host_width", self.config.get("width", STREAM_WIDTH)),
+                "host_height": self.config.get("host_height", self.config.get("height", STREAM_HEIGHT)),
                 "game_width": self.config.get("game_width", 0),
                 "game_height": self.config.get("game_height", 0),
-                "bitrate": self.config.get("bitrate_kbps", 20000),
             },
             **self.stream_info,
         }
@@ -213,8 +220,8 @@ class StreamingController:
         try:
             self.stream_info = await self.agent('POST', '/prepare', {
                 'owner_pid': self.owner_pid, 'nonce': self.nonce,
-                'width': self.config.get('host_width', self.config.get('width', 1920)),
-                'height': self.config.get('host_height', self.config.get('height', 1080)),
+                'width': self.config.get('host_width', self.config.get('width', STREAM_WIDTH)),
+                'height': self.config.get('host_height', self.config.get('height', STREAM_HEIGHT)),
                 'game_width': self.config.get('game_width', 0),
                 'game_height': self.config.get('game_height', 0),
             })

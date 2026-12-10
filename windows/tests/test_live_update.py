@@ -127,6 +127,7 @@ async def test_real_gateway_push_keeps_origin_cookie_and_old_build_on_bad_update
             assert manager.port == int(origin.rsplit(':', 1)[1])
             assert manager.active.process.pid != child.process.pid
             assert child.process.returncode is not None
+            assert not child.build.exists()
             response = await client.get(origin + '/desktop', allow_redirects=False)
             assert response.status == 200, 'Login cookie did not survive update'
             assert 'Updated Desktop' in await response.text()
@@ -144,9 +145,11 @@ async def test_real_gateway_push_keeps_origin_cookie_and_old_build_on_bad_update
             with pytest.raises(RuntimeError, match='failed preflight'):
                 await manager.update()
             assert manager.active is good_child and good_child.process.returncode is None
+            assert list(good_child.build.parent.iterdir()) == [good_child.build]
     finally:
         await manager.close()
     assert manager.active.process.returncode is not None
+    assert not manager.active.build.exists()
 
 
 async def test_tunnelrunner_public_origin_keeps_port_at_gateway(tmp_path):
@@ -259,6 +262,7 @@ async def test_cancelled_push_does_not_leave_candidate_process(tmp_path, monkeyp
         update.cancel()
         await asyncio.gather(update, return_exceptions=True)
         assert candidates[0].process.returncode is not None
+        assert not candidates[0].build.exists()
         assert manager.active.process.returncode is None
     finally:
         update.cancel()

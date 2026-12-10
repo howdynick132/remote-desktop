@@ -19,7 +19,8 @@ export async function createGaming(parent, ready, callbacks) {
   const transport = new URLSearchParams(location.search).get('transport');
   let transportStorage;try{transportStorage=sessionStorage;}catch{}
   const transportMemory=new TransportMemory(transportStorage);
-  const settings = { ...defaults, fps:60, bitrate:ready.profile.bitrate,
+  const profile = ready.profile;
+  const settings = { ...defaults, fps:profile.fps, bitrate:profile.bitrate,
     videoSize:'1080p', videoCodec:'h264', hdr:false,
     videoFrameQueueSize:1, audioSampleQueueSize:4, canvasVsync:false,
     webrtcConnectTimeoutMs:transport==='webrtc'?15000:4000,
@@ -28,7 +29,7 @@ export async function createGaming(parent, ready, callbacks) {
     allow_codec_h264:true, allow_codec_h265:false, allow_codec_av1:false,
     allow_hdr:false, allow_transport_webrtc:true, allow_transport_websockets:true};
   const api = {host_url:location.origin + '/stream/api', bearer:null};
-  const stream = new Stream(api, ready.host_id, ready.app_id, settings, [1920,1080], permissions);
+  const stream = new Stream(api, ready.host_id, ready.app_id, settings, [profile.width,profile.height], permissions);
   stream.divElement.classList.add('bridge-media');
   stream.mount(parent);
   parent.tabIndex = 0;

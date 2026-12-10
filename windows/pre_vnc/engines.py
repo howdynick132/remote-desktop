@@ -16,13 +16,17 @@ from .processes import OwnedJob
 from .video_status import VideoError, engine_install_issue, log_tail, native_issue
 
 
-def configure_gamepads(path: Path) -> None:
-    """Migrate only our three input settings on an older installed runtime.
+def configure_sunshine(path: Path) -> None:
+    """Set the browser viewer's codec and controller policy on the local engine.
 
     Live-update startup must not require rerunning all provisioning (which can
     rewrite unrelated stream preferences). Pairing files are never touched.
     """
-    values = {'controller': 'enabled', 'gamepad_driver': 'vigembus', 'gamepad': 'x360'}
+    values = {
+        'controller': 'enabled', 'gamepad_driver': 'vigembus', 'gamepad': 'x360',
+        # Mode 1 disables both advertisement and probing of these optional codecs.
+        'hevc_mode': '1', 'av1_mode': '1',
+    }
     source = path.read_bytes().decode('utf-8')
     newline = '\r\n' if '\r\n' in source else '\n'
     lines = [line for line in source.splitlines(keepends=True)
@@ -33,7 +37,7 @@ def configure_gamepads(path: Path) -> None:
     text += ''.join(f'{key} = {value}{newline}' for key, value in values.items())
     if text == source:
         return
-    fd, temporary = tempfile.mkstemp(prefix='controller-config-', dir=path.parent)
+    fd, temporary = tempfile.mkstemp(prefix='sunshine-config-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(text.encode('utf-8'))
@@ -83,7 +87,7 @@ class Engines:
             raise VideoError(issue)
         secrets = json.loads((self.runtime / "engine-secrets.json").read_text(encoding="utf-8"))
         conf = self.runtime / "sunshine.conf"
-        configure_gamepads(conf)
+        configure_sunshine(conf)
         if not (self.runtime / "sunshine-state.json").exists():
             result = await asyncio.to_thread(
                 subprocess.run,

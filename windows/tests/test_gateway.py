@@ -3,14 +3,73 @@ import struct
 from pathlib import Path
 from types import SimpleNamespace
 
-from aiohttp import WSMsgType
+from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
 from pre_vnc.config import Settings
-from pre_vnc.gateway import create_app
+from pre_vnc.gateway import create_app, SESSIONS_KEY, STREAMING_KEY
 from pre_vnc.rfb import vnc_auth_response
 from pre_vnc.video_status import ISSUES
+
+
+async def test_heartbeat_returns_current_state_to_the_viewer(tmp_path):
+    app = create_app(Settings(tmp_path, "fixture", "fixture8"))
+    token = app[SESSIONS_KEY].issue()
+    controller = app[STREAMING_KEY]
+    controller.owner_session = app[SESSIONS_KEY].validate(token)
+    controller.client_id = "fixture-viewer"
+    async with TestClient(TestServer(app)) as client:
+        controller.status = {"session": {"unlocked": False}}
+        origin = str(client.make_url("")).rstrip("/")
+        response = await client.post("/api/bridge/heartbeat",
+            headers={"Origin": origin, "Cookie": f"pre-vnc-local={token}"},
+            json={"client_id": "fixture-viewer"})
+        assert response.status == 200
+        result = await response.json()
+        assert result["ok"] is True
+        assert result["state"]["available"] is True
+        assert result["state"]["unlocked"] is False
+        assert result["state"] == await (await client.get("/api/bridge/state",
+            headers={"Cookie": f"pre-vnc-local={token}"})).json()
+
+
+async def test_stream_assets_reuse_backend_connection_and_revalidate(tmp_path):
+    traffic = []
+
+    async def asset(request):
+        assert request.headers["X-PreVNC-User"] == "bridge"
+        assert "Cookie" not in request.headers
+        traffic.append(request.transport)
+        if request.headers.get("If-None-Match") == '"fixture"':
+            return web.Response(status=304, headers={"ETag": '"fixture"'})
+        return web.Response(text="export {};", content_type="application/javascript",
+                            headers={"ETag": '"fixture"', "Set-Cookie": "engine=fixture"})
+
+    engine = web.Application()
+    engine.router.add_get("/stream/{name}", asset)
+    async with TestServer(engine) as server:
+        app = create_app(Settings(tmp_path, "fixture", "fixture8"))
+        token = app[SESSIONS_KEY].issue()
+        async with TestClient(TestServer(app)) as client:
+            controller = app[STREAMING_KEY]
+            controller.enabled = True
+            controller.config["backend"] = str(server.make_url("")).rstrip("/")
+            unauthenticated = await client.get("/stream/first.js", allow_redirects=False)
+            assert unauthenticated.status == 302
+            assert not traffic
+            headers = {"Cookie": f"pre-vnc-local={token}"}
+            for name in ("first.js", "second.js"):
+                response = await client.get("/stream/" + name, headers=headers)
+                assert response.status == 200
+                assert await response.text() == "export {};"
+                assert response.headers["ETag"] == '"fixture"'
+                assert "Set-Cookie" not in response.headers
+            cached = await client.get("/stream/first.js",
+                                      headers={**headers, "If-None-Match": '"fixture"'})
+            assert cached.status == 304
+            assert cached.headers["Cache-Control"] == "private, no-cache"
+            assert traffic == [traffic[0]] * 3
 
 
 @pytest.mark.parametrize("fault", ["authentication", "unavailable"])

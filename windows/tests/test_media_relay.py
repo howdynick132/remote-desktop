@@ -174,9 +174,49 @@ async def test_real_async_blocked_sender_keeps_control_and_requests_fresh_key():
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def test_missing_probe_is_replaced_without_resuming_stale_video():
+    clock = [0.0]
+    relay = MediaRelay(clock=lambda: clock[0])
+    probes = asyncio.Queue()
+    key_requests = asyncio.Queue()
+
+    async def send(data):
+        if data.startswith(bytes((26, 1))):
+            probes.put_nowait(data)
+
+    async def request_idr(data):
+        key_requests.put_nowait(data)
+
+    tasks = [asyncio.create_task(relay.send(send, send)),
+             asyncio.create_task(relay.monitor(request_idr))]
+    try:
+        relay.offer(packet(True))
+        initial = await asyncio.wait_for(probes.get(), 1)
+        clock[0] += .020
+        assert relay.consume_echo(initial)
+        clock[0] += .11
+        missed = await asyncio.wait_for(probes.get(), 1)
+        clock[0] += 1.01
+        retry = await asyncio.wait_for(probes.get(), 1)
+        assert retry != missed
+        assert relay.congested and relay.wait_keyframe
+        assert relay.consume_echo(missed)
+        assert relay.congested, 'A delayed reply to a retired probe cannot resume video'
+        clock[0] += .020
+        assert relay.consume_echo(retry)
+        assert not relay.congested and relay.wait_keyframe
+        assert await asyncio.wait_for(key_requests.get(), 1) == bytes((2, 0))
+    finally:
+        relay.close()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path):
     """Real supervisor+gateway WS hops, owned native endpoint, no host engines."""
     native_received = []
+    start_options = asyncio.Queue()
     native_ready = asyncio.Event()
 
     async def native(request):
@@ -189,6 +229,8 @@ async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path):
         async for message in socket:
             if message.type == WSMsgType.BINARY:
                 native_received.append(message.data)
+            elif message.type == WSMsgType.TEXT:
+                start_options.put_nowait(json.loads(message.data)["StartStream"]["settings"])
         return socket
 
     native_app = web.Application()
@@ -198,7 +240,8 @@ async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path):
     app = create_app(Settings(tmp_path, 'owned-only', 'owned-vnc'))
     controller = app[STREAMING_KEY]
     controller.enabled = True
-    controller.config = {'backend': str(native_server.make_url('')).rstrip('/')}
+    controller.config = {'backend': str(native_server.make_url('')).rstrip('/'),
+                         'width': 2560, 'height': 1440, 'fps': 120, 'bitrate_kbps': 40000}
     token = app[SESSIONS_KEY].issue()
     controller.owner_session = app[SESSIONS_KEY].validate(token)
     child = TestServer(app)
@@ -225,6 +268,10 @@ async def test_actual_two_proxy_websocket_echo_and_identity(tmp_path):
             headers={'Origin': origin, 'Cookie': f'pre-vnc-local={token}'})
         assert socket.compress == 0, 'Already encoded media negotiated deflate'
         assert (await socket.receive(timeout=2)).data == '{"owned":"signaling"}'
+        await socket.send_json({"StartStream": {"settings": {"width": 800, "height": 600, "fps": 30}}})
+        assert await asyncio.wait_for(start_options.get(), 2) == {
+            "width": 1920, "height": 1080, "fps": 60, "bitrate_kbps": 30000, "hdr": False,
+        }
         seen_video = seen_native_rtt = False
         async with asyncio.timeout(2):
             while not (controller.active_relay.probe_supported and seen_video and seen_native_rtt):

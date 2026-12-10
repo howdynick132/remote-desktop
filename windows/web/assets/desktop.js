@@ -31,7 +31,7 @@ const micButton=document.createElement('button');
 micButton.id='microphone';micButton.type='button';
 document.getElementById('audio').after(micButton);
 const microphone=setupMicrophone({button:micButton,clientId,notify:showFullscreenHint});
-let heartbeating=false, nextVideoRetry=0;
+let nextVideoRetry=0;
 let bridgeRevision=null;
 const recoveries=[];
 const taskViewButton=document.createElement('button');
@@ -76,7 +76,10 @@ async function requestJson(url,options={},timeout=4000){
 }
 
 function endpoint(){return `${location.protocol==='https:'?'wss':'ws'}://${location.host}/websockify`;}
-function setStatus(text,state){status.textContent=text; status.dataset.state=state;}
+function setStatus(text,state){
+  if(status.textContent!==text)status.textContent=text;
+  if(status.dataset.state!==state)status.dataset.state=state;
+}
 function showVideoNotice(){
   const issues=[latestState.video_issue || fastProblem, latestState.vnc_issue || vncProblem, stateProblem];
   videoNotice.textContent=issues.filter(Boolean).join(' · ');
@@ -228,16 +231,31 @@ window.bridgeDiagnostics=()=>({revision:bridgeRevision,microphone:microphone.act
   recoveries:[...recoveries],performanceTimeline:gaming?.performanceTimeline?.(),
   state:latestState,rfbConnected:!!rfb?._rfbConnectionState && rfb._rfbConnectionState==='connected'});
 async function poll(){
-  if(polling)return;
+  const active=(gaming || preparing) && !stopping;
+  if(polling || (active && Date.now()<nextHeartbeat))return;
   polling=true;
   try{
-    const state=await requestJson('/api/bridge/state',{cache:'no-store'});latestState=state;policy.observe(state);
+    let state;
+    if(active){
+      const renderer=gaming,input=renderer?.inputAt || 0;
+      nextHeartbeat=Date.now()+1000;
+      try{
+        const reply=await action('heartbeat',{presented:!!renderer?.frames,frame_count:renderer?.frames || 0,
+          visible:!document.hidden,input:input>lastGamingInput,health:renderer?.health?.()});
+        if(renderer===gaming)lastGamingInput=input;
+        state=reply.state;
+      }catch(error){status.title='Retrying connection check: '+error.message;}
+    }
+    // Handles recovery and older gateway builds that reply with only {ok:true}.
+    state ??= await requestJson('/api/bridge/state',{cache:'no-store'});
+    latestState=state;policy.observe(state);
     stateProblem='';showVideoNotice();
     if((gaming || preparing) && state.available && !state.unlocked && !stopping)
       await stopGaming('Windows login / protected desktop');
     if((gaming || preparing) && !stopping){
       if(gaming?.frames){
-        const data=gaming.stats(),fps=gaming.fps || data.transport?.webrtcFps;
+        const data=(!statsPanel.hidden || !gaming.fps)?gaming.stats():null;
+        const fps=gaming.fps || data?.transport?.webrtcFps;
         if(fps)setStatus('Connected · 1080p · '+Math.round(fps)+' FPS','connected');
         if(!statsPanel.hidden)statsPanel.textContent=`1080p · ${fps?.toFixed(1) || '60 target'} FPS · ${data.videoCodec || 'H264'}\n${data.videoPipeline || ''}\nRecent interval (signals are clues, not a root-cause verdict):\n${JSON.stringify(data.health || {},null,2)}\n${JSON.stringify(data.transport || {},null,2)}`;
       }
@@ -256,21 +274,9 @@ async function poll(){
     stateProblem='Could not check the host video state.';showVideoNotice();
   }finally{polling=false;}
 }
-async function heartbeat(){
-  if(heartbeating || stopping || !(gaming || preparing) || Date.now()<nextHeartbeat)return;
-  heartbeating=true;nextHeartbeat=Date.now()+1000;
-  try{
-    const input=gaming?.inputAt || 0;
-    await action('heartbeat',{presented:!!gaming?.frames,frame_count:gaming?.frames || 0,
-      visible:!document.hidden,input:input>lastGamingInput,health:gaming?.health?.()});
-    lastGamingInput=input;
-  }catch(error){status.title='Retrying connection check: '+error.message;}
-  finally{heartbeating=false;}
-}
 // No rendered frames is a media problem: retry the renderer on the same
 // display lease, rather than restoring/reapplying both physical monitors.
 setInterval(()=>{
-  void heartbeat();
   if(gaming && !stopping && !document.hidden && Date.now()>=nextVideoRetry){
     const now=Date.now(),age=now-(gaming.lastFrame || preparedAt);
     if(age>(gaming.frames?12000:25000)){

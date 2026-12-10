@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,32 +23,63 @@ from multidict import CIMultiDict
 HOP = {'connection', 'upgrade', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
        'te', 'trailer', 'transfer-encoding', 'content-length'}
 MAX_IPC = 1024 * 1024
+LOG = logging.getLogger(__name__)
+
+
+def _discard_snapshot(root: Path, path: Path) -> None:
+    parent = root.resolve() / 'logs' / 'runtime' / 'update-builds'
+    if not path.name.startswith('build-') or path.resolve() != parent / path.name:
+        LOG.warning('Refusing to remove a gateway snapshot outside the build directory')
+        return
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        LOG.warning('Could not remove retired gateway snapshot', exc_info=True)
 
 
 def snapshot_source(root: Path) -> Path:
     parent = root / 'logs/runtime/update-builds'
     parent.mkdir(parents=True, exist_ok=True)
     target = Path(tempfile.mkdtemp(prefix='build-', dir=parent))
-    for directory in ('pre_vnc', 'web'):
-        directory_root = root / directory
-        if directory_root.is_symlink() or (hasattr(directory_root, 'is_junction') and directory_root.is_junction()):
-            raise RuntimeError('Linked application source directory')
-        for source in (root / directory).rglob('*'):
-            if source.is_symlink() or (hasattr(source, 'is_junction') and source.is_junction()):
-                raise RuntimeError('Linked application sources are not supported for live updates')
-            if not source.is_file() or '__pycache__' in source.parts:
-                continue
-            if source.suffix not in {'.py', '.js', '.css', '.html', '.svg'}:
-                continue
-            if not source.resolve().is_relative_to((root / directory).resolve()):
-                raise RuntimeError('Application source escaped its directory')
-            data = source.read_bytes()
-            if source.suffix == '.py':
-                compile(data.decode('utf-8-sig'), str(source), 'exec')
-            destination = target / source.relative_to(root)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
+    try:
+        for directory in ('pre_vnc', 'web'):
+            directory_root = root / directory
+            if directory_root.is_symlink() or (hasattr(directory_root, 'is_junction') and directory_root.is_junction()):
+                raise RuntimeError('Linked application source directory')
+            resolved_root = directory_root.resolve()
+            for source in directory_root.rglob('*'):
+                if source.is_symlink() or (hasattr(source, 'is_junction') and source.is_junction()):
+                    raise RuntimeError('Linked application sources are not supported for live updates')
+                if not source.is_file() or '__pycache__' in source.parts:
+                    continue
+                if source.suffix not in {'.py', '.js', '.css', '.html', '.svg'}:
+                    continue
+                if not source.resolve().is_relative_to(resolved_root):
+                    raise RuntimeError('Application source escaped its directory')
+                data = source.read_bytes()
+                if source.suffix == '.py':
+                    compile(data.decode('utf-8-sig'), str(source), 'exec')
+                destination = target / source.relative_to(root)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+    except BaseException:
+        _discard_snapshot(root, target)
+        raise
     return target
+
+
+async def _snapshot_child(root: Path):
+    copying = asyncio.create_task(asyncio.to_thread(snapshot_source, root))
+    try:
+        build = await asyncio.shield(copying)
+    except asyncio.CancelledError:
+        (result,) = await asyncio.gather(copying, return_exceptions=True)
+        if isinstance(result, Path):
+            await asyncio.to_thread(_discard_snapshot, root, result)
+        raise
+    return GatewayChild(root, build)
 
 
 class GatewayChild:
@@ -113,6 +146,10 @@ class GatewayChild:
                 self.process.kill()
                 await self.process.wait()
 
+    async def retire(self):
+        await self.stop()
+        await asyncio.to_thread(_discard_snapshot, self.root, self.build)
+
 
 class GatewayManager:
     def __init__(self, settings, runtime=None):
@@ -132,13 +169,11 @@ class GatewayManager:
             self.runtime.publish(**fields)
 
     async def start(self):
-        build = await asyncio.to_thread(snapshot_source, self.root)
-        child = GatewayChild(self.root, build)
-        await child.start()
-        self.active = child
-        self.client = ClientSession(timeout=ClientTimeout(total=None, sock_connect=3), auto_decompress=False)
-        self.runner = web.AppRunner(self.app(), access_log=None, shutdown_timeout=3)
+        self.active = child = await _snapshot_child(self.root)
         try:
+            await child.start()
+            self.client = ClientSession(timeout=ClientTimeout(total=None, sock_connect=3), auto_decompress=False)
+            self.runner = web.AppRunner(self.app(), access_log=None, shutdown_timeout=3)
             await self.runner.setup()
             await web.TCPSite(self.runner, self.settings.host, self.settings.port).start()
             self.port = self.runner.addresses[0][1]
@@ -223,8 +258,7 @@ class GatewayManager:
             promoted = False
             self.publish(update_state='preflighting', update_error=None)
             try:
-                build = await asyncio.to_thread(snapshot_source, self.root)
-                candidate = GatewayChild(self.root, build)
+                candidate = await _snapshot_child(self.root)
                 await candidate.start()
                 state = (await old.command('sessions'))['state']
                 await candidate.command('import', state=state)
@@ -251,15 +285,17 @@ class GatewayManager:
                 self.publish(update_state='failed', update_error=str(exc))
                 raise
             finally:
-                if candidate and not promoted:
-                    await candidate.stop()
+                if promoted:
+                    await asyncio.to_thread(_discard_snapshot, self.root, old.build)
+                elif candidate:
+                    await candidate.retire()
 
     async def close(self):
         self.closed = True
         for ws in list(self.sockets):
             await ws.close(code=1001)
         if self.active:
-            await self.active.stop()
+            await self.active.retire()
         if self.runner:
             await self.runner.cleanup()
         if self.client:
