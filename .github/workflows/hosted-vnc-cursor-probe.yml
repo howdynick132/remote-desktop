@@ -40,6 +40,7 @@ jobs:
       - uses: microsoft/setup-msbuild@v2
         if: ${{ matrix.candidate }}
       - name: Build exact patched UltraVNC source for this runner only
+        id: native
         if: ${{ matrix.candidate }}
         timeout-minutes: 14
         run: |
@@ -151,13 +152,23 @@ jobs:
           python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe" "$artifact\winvnc.exe" | Tee-Object -FilePath $captureLog
           $testExit = $LASTEXITCODE
           Get-Content -LiteralPath $captureLog |
-            Where-Object { $_ -match '^(Fixture and cold-hidden capture|Real Windows cursor sample results|Windows locked desktop produced|Authenticated RFB marker verified)' } |
+            Where-Object { $_ -match '^(Fixture and cold-hidden capture|Real Windows cursor sample results|Visible mode restored|Windows locked desktop produced|Authenticated RFB marker verified)' } |
             Set-Content -LiteralPath "$artifact\validation.log" -Encoding UTF8
           exit $testExit
       - uses: actions/upload-artifact@v4
         with:
           name: ultravnc-1824-cursor-capability-tested
           retention-days: 5
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}\rd-cursor-artifact\winvnc.exe
+            ${{ runner.temp }}\rd-cursor-artifact\manifest.json
+            ${{ runner.temp }}\rd-cursor-artifact\validation.log
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() && steps.native.outcome == 'success' }}
+        with:
+          name: ultravnc-1824-cursor-capability-unverified
+          retention-days: 2
           if-no-files-found: error
           path: |
             ${{ runner.temp }}\rd-cursor-artifact\winvnc.exe

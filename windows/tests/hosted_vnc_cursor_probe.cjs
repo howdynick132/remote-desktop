@@ -8,7 +8,8 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
   let frames = 0, dirty = 0, flat = 0, center, canvasSize;
   window.rdProbeSampling = true;
   do {
-    const canvas = document.querySelector('#screen canvas');
+    const canvas = [...document.querySelectorAll('#screen canvas')]
+      .find(candidate => getComputedStyle(candidate).visibility === 'visible');
     if (canvas?.width > point.x + 24 && canvas.height > point.y + 24) {
       const pixels = canvas.getContext('2d').getImageData(point.x - 24, point.y - 24, 48, 48).data;
       const offset = (24 * 48 + 24) * 4;
@@ -40,11 +41,23 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
       assert(response.ok(), `interactive fixture returned ${response.status()}`);
       return response.json();
     };
-    async function verifyMarker(stage) {
-      await page.waitForFunction(async ({base,stage}) => {
+    async function verifyMarker(stage, minimum = 1) {
+      const count = await page.waitForFunction(async ({base,stage,minimum}) => {
         const response = await fetch(`${base}/__probe/marker?stage=${stage}`);
-        return response.ok && (await response.json()).confirmed;
-      }, {base,stage}, {timeout:20000, polling:500});
+        if (!response.ok) return false;
+        const data = await response.json();
+        return data.confirmed && data.count >= minimum && data.count;
+      }, {base,stage,minimum}, {timeout:20000, polling:500});
+      return count.jsonValue();
+    }
+    async function waitForMarkerPixels(point) {
+      await page.waitForFunction(({point,marker}) => {
+        const canvas = [...document.querySelectorAll('#screen canvas')]
+          .find(candidate => getComputedStyle(candidate).visibility === 'visible');
+        if (!(canvas?.width > point.x && canvas.height > point.y)) return false;
+        const pixel = canvas.getContext('2d').getImageData(point.x, point.y, 1, 1).data;
+        return marker.every((value, index) => Math.abs(pixel[index] - value) < 40);
+      }, {point,marker}, {timeout:12000});
     }
     const firstPoint = await command('fullscreen','arrow');
     await page.addInitScript(() => {
@@ -71,14 +84,10 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     }
     assert.equal(await cursorButton.getAttribute('data-cursor-mode'), 'host');
     await overlay.waitFor({state:'hidden'});
-    await verifyMarker('unlocked');
-    await toggleHost();
-    await overlay.waitFor({state:'visible'});
-    await toggleHost();
-    await overlay.waitFor({state:'hidden'});
-    await status.waitFor();
+    const originallyConfirmed = await verifyMarker('unlocked');
     const outcomes = [];
     let sequence = firstPoint.sequence;
+    let lastPoint = firstPoint;
     for (const [mode, shape] of [
       ['fullscreen','cross'], ['windowed','text'], ['windowed','resize'],
       ['fullscreen','busy'], ['windowed','arrow'],
@@ -88,16 +97,24 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
       await page.waitForFunction(() => window.rdProbeSampling === true);
       const point = await command(mode, shape);
       assert.deepEqual([point.x, point.y], [expected.x, expected.y]);
+      lastPoint = point;
       const result = await samples;
       assert(result.frames > 5, `missing Windows pixels in ${mode}/${shape}`);
       assert.equal(await overlay.isVisible(), false);
       outcomes.push({mode,shape,...result});
     }
+    console.log('Real Windows cursor sample results', JSON.stringify(outcomes));
+    await toggleHost();
+    await overlay.waitFor({state:'visible'});
+    await toggleHost();
+    await overlay.waitFor({state:'hidden'});
+    await verifyMarker('unlocked', originallyConfirmed + 1);
+    await waitForMarkerPixels(lastPoint);
+    console.log('Visible mode restored the host overlay, and re-hiding revalidated a fresh RFB connection.');
     await page.reload();
     await status.waitFor();
     assert.equal(await cursorButton.getAttribute('data-cursor-mode'), 'host');
     assert.equal(await overlay.isVisible(), false);
-    console.log('Real Windows cursor sample results', JSON.stringify(outcomes));
     const locked = await command('lock','arrow');
     assert.equal(locked.locked, true, 'runner has no lockable interactive desktop');
     await page.waitForFunction(() => {
