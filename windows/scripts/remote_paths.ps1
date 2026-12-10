@@ -35,35 +35,40 @@ function Get-RemoteWrapperRoot([string]$Path) {
 }
 
 function Get-RemoteSearchDirectories([string[]]$Extra, [string[]]$PathValues, [string[]]$RelativeBases) {
+    function Resolve-LocalPath([string]$Directory) {
+        # Windows skips malformed PATH entries. Setup must still check the rest.
+        try { [IO.Path]::GetFullPath($Directory) }
+        catch [ArgumentException], [NotSupportedException], [IO.PathTooLongException] { return }
+    }
     $bases = @($RelativeBases | Where-Object { $_ -match '^[a-z]:[\\/]' } | Select-Object -Unique)
     $values = @($Extra) + @($PathValues -split ';')
     $values | ForEach-Object {
         if (!$_) { return }
         $directory = [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"'))
-        if (!$directory) { return }
+        if (!$directory -or $directory -match '^[\\/]{2}' -or
+            $directory -notmatch '^(?:[a-z]:)?[^:*?"<>|\x00-\x1f]*$') { return }
         if ($directory -match '^[a-z]:[\\/]') {
-            [IO.Path]::GetFullPath($directory)
+            Resolve-LocalPath $directory
             return
         }
         # Command Prompt also searches local PATH entries relative to its
         # working directory, which may differ from the installer's own directory.
-        if ($directory -match '^(?<drive>[a-z]:)(?<tail>[^:*?"<>|]*)$') {
+        if ($directory -match '^(?<drive>[a-z]:)(?<tail>.*)$') {
             $drive = $Matches['drive']
             $tail = $Matches['tail']
-            [IO.Path]::GetFullPath($directory)
+            Resolve-LocalPath $directory
             foreach ($base in $bases) {
                 if ($base.StartsWith($drive, [StringComparison]::OrdinalIgnoreCase)) {
-                    [IO.Path]::GetFullPath([IO.Path]::Combine($base, $tail))
+                    Resolve-LocalPath ([IO.Path]::Combine($base, $tail))
                 }
             }
             return
         }
-        if ($directory -match '^[\\/]{2}|[:*?"<>|]') { return }
         foreach ($base in $bases) {
             if ($directory -match '^[\\/]') {
-                [IO.Path]::GetFullPath([IO.Path]::Combine([IO.Path]::GetPathRoot($base), $directory.Substring(1)))
+                Resolve-LocalPath ([IO.Path]::Combine([IO.Path]::GetPathRoot($base), $directory.Substring(1)))
             } else {
-                [IO.Path]::GetFullPath([IO.Path]::Combine($base, $directory))
+                Resolve-LocalPath ([IO.Path]::Combine($base, $directory))
             }
         }
     } | Select-Object -Unique

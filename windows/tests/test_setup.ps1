@@ -280,7 +280,8 @@ try {
             $first = @(& "$env:SystemRoot\System32\where.exe" remote)[0]
             Assert ($first -eq $relativeAlias) "CMD finds the stale wrapper through PATH entry $entry"
         } finally { Pop-Location }
-        & $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -CallerDirectory $caller -SearchPath @($entry)
+        $invalidPath = "$caller\bad|folder"
+        & $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -CallerDirectory $caller -SearchPath @($invalidPath, $entry)
         Assert ((Get-RemoteWrapperRoot $relativeAlias) -eq $fixtureApp) "Update finds the wrapper through PATH entry $entry"
         Push-Location -LiteralPath $caller
         try {
@@ -291,6 +292,8 @@ try {
 $rootRelative = $relativeToolDir.Substring([IO.Path]::GetPathRoot($relativeToolDir).Length - 1)
 Assert ($relativeToolDir -in @(Get-RemoteSearchDirectories @() @($rootRelative) @($caller))) 'root-relative PATH is resolved on the caller drive'
 Assert (@(Get-RemoteSearchDirectories @() @('\\example.invalid\share') @($caller)).Count -eq 0) 'UNC entries remain outside local launcher discovery'
+$discovered = @(Get-RemoteSearchDirectories @() @($invalidPath, $relativeToolDir) @($caller))
+Assert ($discovered.Count -eq 1 -and $discovered[0] -eq $relativeToolDir) 'one malformed PATH entry does not block subsequent valid entries'
 Write-Host 'PASS: remote command quoting and argument forwarding without PATH modification.'
 
 & {
