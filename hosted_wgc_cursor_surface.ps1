@@ -61,17 +61,17 @@ $form.Text = 'Synthetic cursor capture fixture'
 $form.FormBorderStyle = 'None'
 $form.StartPosition = 'Manual'
 $form.TopMost = $true
-$form.BackColor = [Drawing.Color]::FromArgb(43, 104, 185)
+$form.BackColor = [Drawing.Color]::FromArgb(34, 185, 74)
 $script:drawAppPointer = $false
 $script:cursorShowCalls = 0
 $form.Add_FormClosed({
     for ($i=0; $i -lt $script:cursorShowCalls; $i++) { [void] [CursorFixture]::ShowCursor($false) }
 })
 $form.Add_Paint({
-    param($sender, $event)
+    param($formSender, $paintArgs)
     if ($script:drawAppPointer) {
-        $event.Graphics.FillRectangle([Drawing.Brushes]::Magenta, 385, 140, 6, 30)
-        $event.Graphics.FillRectangle([Drawing.Brushes]::Magenta, 373, 152, 30, 6)
+        $paintArgs.Graphics.FillRectangle([Drawing.Brushes]::Magenta, 385, 140, 6, 30)
+        $paintArgs.Graphics.FillRectangle([Drawing.Brushes]::Magenta, 373, 152, 30, 6)
     }
 })
 $timer = [Windows.Forms.Timer]::new()
@@ -105,7 +105,7 @@ $timer.Add_Tick({
         'busy' { [Windows.Forms.Cursors]::WaitCursor }
         default { [Windows.Forms.Cursors]::Arrow }
     }
-    $form.BackColor = [Drawing.Color]::FromArgb(43 + (([int]$parts[0] % 2) * 16), 104, 185)
+    $form.BackColor = [Drawing.Color]::FromArgb(34 + (([int]$parts[0] % 2) * 16), 185, 74)
     $form.Activate()
     $form.Refresh()
     $x = $bounds.Left + 300 + ([int]$parts[0] % 10) * 4

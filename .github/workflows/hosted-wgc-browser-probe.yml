@@ -8,7 +8,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 34
+    timeout-minutes: 40
     defaults:
       run:
         shell: powershell
@@ -72,12 +72,12 @@ jobs:
           node "$env:GITHUB_WORKSPACE\hosted_wgc_cursor_probe.cjs" visible
           exit $LASTEXITCODE
       - name: Await the exact linked WGC build
-        timeout-minutes: 15
+        timeout-minutes: 19
         env:
           BUILD_RUN: ${{ steps.candidate.outputs.run }}
           ARTIFACT_READER: ${{ github.token }}
         run: |
-          $deadline = (Get-Date).AddMinutes(13)
+          $deadline = (Get-Date).AddMinutes(17)
           $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN"
           $expected = (Get-Content -LiteralPath compile-sha.txt -Raw).Trim()
           $headers = @{Accept='application/vnd.github+json';Authorization="Bearer $env:ARTIFACT_READER"}

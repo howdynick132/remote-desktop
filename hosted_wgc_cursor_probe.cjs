@@ -68,12 +68,12 @@ async function findPointerInDecodedFrame(page, point) {
     const context = canvas.getContext('2d', {willReadFrequently:true});
     context.drawImage(renderer, 0, 0);
     const frame = context.getImageData(0, 0, width, height).data;
-    const blue = (r,g,b) => r < 108 && g >= 55 && g < 163 && b > 122 && b > r + 75;
+    const green = (r,g,b) => g > 130 && r < 107 && b < 150 && g > r + 55 && g > b + 40;
     let left = width, right = 0, top = height, bottom = 0;
     for (let y=0; y<height; y+=5) {
       for (let x=0; x<width; x+=5) {
         const i = 4 * (width * y + x);
-        if (blue(frame[i],frame[i+1],frame[i+2])) {
+        if (green(frame[i],frame[i+1],frame[i+2])) {
           left = Math.min(left,x); right = Math.max(right,x); top = Math.min(top,y); bottom = Math.max(bottom,y);
         }
       }
@@ -84,7 +84,7 @@ async function findPointerInDecodedFrame(page, point) {
     const sample = context.getImageData(px-23,py-23,46,46).data;
     let colored = 0, neutral = 0;
     for (let i=0; i<sample.length; i+=4) {
-      if (blue(sample[i],sample[i+1],sample[i+2])) colored++;
+      if (green(sample[i],sample[i+1],sample[i+2])) colored++;
       if (Math.max(sample[i],sample[i+1],sample[i+2]) - Math.min(sample[i],sample[i+1],sample[i+2]) < 30) neutral++;
     }
     const drawnX = Math.round(left + 388 / state.width * (right-left));
@@ -93,7 +93,7 @@ async function findPointerInDecodedFrame(page, point) {
     let magenta = 0;
     for (let i=0; i<appCursor.length; i+=4)
       if (appCursor[i] > 139 && appCursor[i+1] < 100 && appCursor[i+2] > 127) magenta++;
-    return {width,height,colored,neutral,px,py,magenta};
+    return {width,height,colored,neutral,px,py,magenta,bounds:[left,top,right,bottom]};
   }, point);
 }
 
@@ -143,7 +143,7 @@ async function findPointerInDecodedFrame(page, point) {
       const previousFrames = await page.evaluate(()=>window.bridgeDiagnostics().frames);
       const point = index ? await command(control,state,index+1,mode,shape) : first;
       if (index) await page.waitForFunction(count=>window.bridgeDiagnostics().frames>count, previousFrames, {timeout:6000});
-      assert(point.native[2] > point.native[0] + 75, 'test window did not provide a blue capture target');
+      assert(point.native[1] > point.native[0] + 75, 'test window did not provide a green capture target');
       const samples = [];
       for (let sample=0; sample<9; sample++) {
         const pixels = await findPointerInDecodedFrame(page,point);
@@ -154,8 +154,13 @@ async function findPointerInDecodedFrame(page, point) {
       const peak = Math.max(...samples.map(pixels=>pixels.neutral));
       if (peak >= 8) positiveSamples++;
       if (hidden) assert(peak < 8, 'system cursor pixels in hidden WGC capture '+mode+'/'+shape);
-      if (shape === 'app-drawn') assert(samples.some(pixels=>pixels.magenta > 8),'application-drawn content should remain part of the image');
-      console.log(JSON.stringify({mode,shape,frames:samples.length,peakNeutralPixels:peak,frame:[samples[0].width,samples[0].height]}));
+      const peakMagentaPixels = Math.max(...samples.map(pixels=>pixels.magenta));
+      console.log(JSON.stringify({
+        mode,shape,frames:samples.length,peakNeutralPixels:peak,peakMagentaPixels,
+        sceneBounds:samples[samples.length-1].bounds,
+        frame:[samples[0].width,samples[0].height],nativePointerFlags:point.pointerFlags,
+      }));
+      if (shape === 'app-drawn') assert(peakMagentaPixels > 8,'application-drawn content should remain part of the image');
     }
     if (!hidden) assert(positiveSamples >= 2, 'visible stock WGC control did not positively detect multiple system cursor shapes');
     if (integration && hidden) {
