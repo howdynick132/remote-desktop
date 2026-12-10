@@ -8,7 +8,7 @@ import pytest
 
 from pre_vnc.updater import (
     DependencyUpdateStarted, assert_bridge_stopped, check_updates,
-    dependency_digest, git_binary, install_dependencies, install_state,
+    dependency_digest, git_binary, install_dependencies, install_state, menu_update_available,
     record_dependency_install, require_dependencies_ready, save_install_state, update,
 )
 
@@ -403,6 +403,21 @@ def test_mac_only_commit_is_not_a_windows_update(shared_repository):
     assert check_updates(root)['behind'] == 0
     assert 'Already' in update(root)
     assert (root.parent/'mac/app.py').read_text() == 'version = 1\n'
+
+
+def test_menu_check_only_announces_windows_updates_without_changing_refs(shared_repository):
+    publisher, root = shared_repository
+    original = command(root.parent, 'show-ref')
+    fetch_head = root.parent / '.git' / 'FETCH_HEAD'
+    assert not fetch_head.exists()
+    assert not menu_update_available(root)
+    publish(publisher, 'mac/app.py')
+    assert not menu_update_available(root)
+    publish(publisher, 'windows/app.py')
+    assert menu_update_available(root)
+    assert command(root.parent, 'show-ref') == original
+    assert not fetch_head.exists()
+    assert (root / 'app.py').read_text() == 'version = 1\n'
 
 
 def test_windows_commit_updates_windows_folder(shared_repository):

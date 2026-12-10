@@ -471,6 +471,24 @@ $script:fakeTaskState = 'Disabled'
 Assert ($script:stoppedTasks -eq 1) 'disabled task remains disabled and does not cause an infinite wait'
 Write-Host 'PASS: owned-worker quiescence and live-process/foreign-task refusal (Windows inventories mocked).'
 
+$script:exitingWorker = [pscustomobject]@{Name='python.exe'; ProcessId=4100
+    ExecutablePath=(Join-Path $sandbox '.venv\Scripts\python.exe'); CommandLine='python.exe launch.py --worker'}
+$script:workerPolls = 0
+function Get-CimInstance {
+    param($ClassName, $OperationTimeoutSec)
+    $script:workerPolls++
+    if ($script:workerPolls -eq 1) { return $script:exitingWorker }
+    return $script:fakeProcesses
+}
+Wait-UserUpdateBridgeExit ($sandbox.TrimEnd('\') + '\') -Seconds 3
+Assert ($script:workerPolls -eq 2) 'dependency update waits for the exiting bridge instead of failing immediately'
+$script:fakeProcesses = @($script:exitingWorker)
+$refused = $false
+try { Wait-UserUpdateBridgeExit ($sandbox.TrimEnd('\') + '\') -Seconds 0 }
+catch { $refused = $_.Exception.Message -match 'still running .*python\.exe.*4100' }
+Assert $refused 'a live bridge still blocks dependency changes and the error names it'
+$script:fakeProcesses = @()
+
 # Exercise real directory moves inside the disposable fixture, including a
 # failed rebuild. Nothing outside the fixture should move.
 $oldMarker=Join-Path $sandbox '.venv\stale-runtime.txt'

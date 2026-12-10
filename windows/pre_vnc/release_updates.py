@@ -150,7 +150,7 @@ def feed_url(name, tag=None):
     return f"https://github.com/{FEED}/releases/latest/download/{name}"
 
 
-def fetch(url, limit, *, on_bytes=None):
+def fetch(url, limit, *, on_bytes=None, timeout=30):
     target = urllib.parse.urlsplit(url)
     override = feed_override()
     if override and url.startswith(override + "/") and target.scheme in {"http", "https"}:
@@ -167,7 +167,7 @@ def fetch(url, limit, *, on_bytes=None):
     )
     try:
         opener = urllib.request.build_opener() if override else urllib.request.build_opener(SafeRedirect())
-        with opener.open(request, timeout=30) as response:
+        with opener.open(request, timeout=timeout) as response:
             if on_bytes is None:
                 data = response.read(limit + 1)
             else:

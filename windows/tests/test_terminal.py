@@ -1,5 +1,6 @@
 import contextlib
 import io
+import threading
 import unittest
 import time
 from unittest.mock import patch
@@ -136,6 +137,42 @@ class MenuTests(unittest.TestCase):
                         color=False, glyphs=False)
         self.assertIn('< [Update] >', narrow)
         self.assertNotIn('Restart', narrow)
+
+    def test_update_notice_appears_under_update_without_moving_the_buttons(self):
+        regular = render('Remote', {}, 0, with_update=True).splitlines()
+        changed = render('Remote', {}, 0, with_update=True, update_available=True).splitlines()
+        row = next(index for index, line in enumerate(regular) if 'Update' in line)
+        self.assertEqual(regular[row], changed[row])
+        self.assertIn('★ New update available', changed[row + 1])
+        self.assertEqual([index for index, pair in enumerate(zip(regular, changed)) if pair[0] != pair[1]],
+                         [row + 1])
+        frame = render('Remote', {}, 0, with_update=True, update_available=True, busy='updating')
+        self.assertNotIn('New update available', frame)
+
+    def test_menu_can_close_while_the_automatic_check_is_blocked(self):
+        checking, release = threading.Event(), threading.Event()
+        frames = []
+
+        class Fake:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read_key(self, timeout):
+                assert checking.wait(1)
+                assert not release.is_set()
+                return 'close'
+            def draw(self, frame): frames.append(frame)
+
+        def check():
+            checking.set()
+            return release.wait(2)
+
+        try:
+            run_menu('Remote', lambda: {}, self.fail, self.fail, update=self.fail,
+                     update_check=check, terminal_factory=Fake, interactive=True)
+        finally:
+            release.set()
+        self.assertEqual(len(frames), 1)
+        self.assertNotIn('New update available', frames[0])
 
     def test_download_progress_uses_real_samples_and_plain_fallback(self):
         progress = Progress(0, 'Checking')

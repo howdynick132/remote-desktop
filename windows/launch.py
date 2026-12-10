@@ -27,6 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
 LAUNCH_CHILD = "PREVNC_LAUNCH_CHILD"
 UPDATE_COMPLETED = "PREVNC_MENU_UPDATE_COMPLETED"
+UPDATE_WARNING = "PREVNC_MENU_UPDATE_WARNING"
 HANDOFF_COMMANDS = ([], ["--upgrade"], ["--start"])
 
 if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
@@ -48,14 +49,25 @@ def forward_to_project_python() -> int:
     Both CLI processes share the console; the actual worker is independently
     detached and breaks away from this terminal's process job.
     """
+    from pre_vnc.terminal import (
+        SHARED_SCREEN, Terminal, clean, dependency_update_screen, interactive_terminal, update_bar,
+    )
+
     if Path(sys.executable).resolve() != VENV_PYTHON.resolve():
         print("[boot] Starting with project Python...", flush=True)
 
-    def run_cli(*, updated=False):
+    interactive = not sys.argv[1:] and interactive_terminal()
+
+    def run_cli(*, updated=False, warning=''):
         env = {**os.environ, LAUNCH_CHILD: "1"}
         env.pop(UPDATE_COMPLETED, None)
+        env.pop(UPDATE_WARNING, None)
         if updated:
             env[UPDATE_COMPLETED] = "1"
+        if warning:
+            env[UPDATE_WARNING] = warning
+        if interactive:
+            env[SHARED_SCREEN] = "1"
         child = subprocess.Popen(
             [str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), *sys.argv[1:]],
             env=env,
@@ -67,52 +79,57 @@ def forward_to_project_python() -> int:
                 # Let the child finish cleanup or its update handoff.
                 continue
 
+    resume_command = [str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), "--resume-bridge"]
+    child_env = {**os.environ, LAUNCH_CHILD: "1"}
+    marker = PROJECT_ROOT / "logs/runtime/restart-after-update.json"
     updated = False
-    while True:
-        result = run_cli(updated=updated)
-        # The child may have replaced updater.py with the newly verified release.
-        from pre_vnc import updater
-        if result != updater.DEPENDENCY_HANDOFF_EXIT:
-            return result
-        if updated:
-            from importlib import reload
-            updater = reload(updater)
-        from pre_vnc.terminal import dependency_update_screen, interactive_terminal, update_bar
-        resume_command = [str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), "--resume-bridge"]
-        child_env = {**os.environ, LAUNCH_CHILD: "1"}
-        marker = PROJECT_ROOT / "logs/runtime/restart-after-update.json"
-        try:
-            if not sys.argv[1:] and interactive_terminal():
-                resume_warning = ''
+    resume_warning = ''
+    diagnostics = []
+    # Keep the alternate buffer alive even after the child unloads its native
+    # dependencies and before the replacement menu draws its first frame.
+    screen = Terminal(owns_screen=True, input_enabled=False) if interactive else contextlib.nullcontext()
+    with screen:
+        while True:
+            result = run_cli(updated=updated, warning=resume_warning)
+            resume_warning = ''
+            # The child may have replaced updater.py with the newly verified release.
+            from pre_vnc import updater
+            if result != updater.DEPENDENCY_HANDOFF_EXIT:
+                return result
+            if updated:
+                from importlib import reload
+                updater = reload(updater)
+            try:
+                if interactive:
+                    def install_and_resume(*, progress, output):
+                        nonlocal resume_warning
+                        updater.finish_pending_dependency_install(PROJECT_ROOT, progress=progress, output=output)
+                        if marker.is_file():
+                            progress(4, 'Restarting the bridge')
+                            resumed = subprocess.run(resume_command, env=child_env, stdout=subprocess.DEVNULL,
+                                                     stderr=subprocess.PIPE, text=True, errors='replace')
+                            if resumed.returncode:
+                                resume_warning = clean(resumed.stderr.strip())[:240] or 'Could not restart the bridge.'
 
-                def install_and_resume(*, progress, output):
-                    nonlocal resume_warning
-                    updater.finish_pending_dependency_install(PROJECT_ROOT, progress=progress, output=output)
+                    dependency_update_screen('PC Remote Desktop', install_and_resume,
+                                             terminal_factory=lambda: Terminal(owns_screen=False),
+                                             report_error=diagnostics.append)
+                else:
+                    updater.finish_pending_dependency_install(PROJECT_ROOT,
+                        progress=lambda step, label: print(update_bar(step, label), flush=True))
                     if marker.is_file():
-                        progress(4, 'Restarting the bridge')
-                        resumed = subprocess.run(resume_command, env=child_env, stdout=subprocess.DEVNULL,
-                                                 stderr=subprocess.PIPE, text=True, errors='replace')
-                        if resumed.returncode:
-                            resume_warning = resumed.stderr.strip() or 'Could not restart the bridge.'
+                        subprocess.run(resume_command, env=child_env)
+            except (RuntimeError, OSError) as exc:
+                diagnostics.append(f"Update failed: {exc}")
+                break
+            if sys.argv[1:] and sys.argv[1:] != ["--start"]:
+                print(update_bar(4, 'Update complete. Dependencies verified; preferences kept.'), flush=True)
+                return 0
+            updated = True
 
-                dependency_update_screen('PC Remote Desktop', install_and_resume)
-                if resume_warning:
-                    print(resume_warning, file=sys.stderr, flush=True)
-            else:
-                updater.finish_pending_dependency_install(PROJECT_ROOT,
-                    progress=lambda step, label: print(update_bar(step, label), flush=True))
-                if marker.is_file():
-                    subprocess.run(resume_command, env=child_env)
-        except (RuntimeError, OSError) as exc:
-            print(f"Update failed: {exc}", file=sys.stderr, flush=True)
-            return 1
-        if sys.argv[1:]:
-            if sys.argv[1:] == ["--start"]:
-                updated = True
-                continue
-            print(update_bar(4, 'Update complete. Dependencies verified; preferences kept.'), flush=True)
-            return 0
-        updated = True
+    for detail in diagnostics:
+        print(detail, file=sys.stderr, flush=True)
+    return 1
 
 
 if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
@@ -180,7 +197,8 @@ from pre_vnc.tunnelrunner import (  # noqa: E402
     TunnelRunnerUnavailable, recover_tunnelrunner_route, run_tunnelrunner,
 )
 from pre_vnc.updater import (  # noqa: E402
-    DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, repair_installation, require_dependencies_ready,
+    DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, menu_update_available,
+    repair_installation, require_dependencies_ready,
 )
 
 URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
@@ -1085,6 +1103,8 @@ def main() -> None:
                      lambda *, output: start_background(
                          root, args.skip_ultravnc_preflight, args.tunnel, output=output),
                      lambda *, output: stop_background(root, output=output), message=message,
+                     initial_error=os.environ.pop(UPDATE_WARNING, None),
+                     update_check=lambda: menu_update_available(root),
                      update=lambda progress, *, output: repository_update(
                          root, progress=progress, output=output, skip_ultravnc=args.skip_ultravnc_preflight,
                          tunnel=args.tunnel))

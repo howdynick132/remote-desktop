@@ -874,6 +874,28 @@ function Repair-InstallHealth([string]$Python, $Health) {
     }
 }
 
+function Wait-UserUpdateBridgeExit([string]$Prefix, [int]$Seconds = 12) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $announced = $false
+    while ($true) {
+        $owned = @(Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($Prefix, [StringComparison]::OrdinalIgnoreCase) -and
+            ($_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe','caddy.exe') -or
+             $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)(?=["\s]|$)')
+        })
+        if (!$owned.Count) { return }
+        if ((Get-Date) -ge $deadline) {
+            $names = ($owned | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', '
+            throw "Remote Desktop is still running ($names). Stop the bridge and retry Update after cleanup."
+        }
+        if (!$announced) {
+            Write-Host 'Waiting for the bridge and display helpers to finish shutting down...'
+            $announced = $true
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
 function Invoke-RemoteDesktopUserUpdate {
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         # PowerShell 7 or a remote-shell wrapper can pass its module search path
@@ -909,12 +931,7 @@ function Invoke-RemoteDesktopUserUpdate {
         }
         Assert-PackageIntegrity -RestoreProgramInheritance
         $prefix = $SetupRoot.TrimEnd('\') + '\'
-        $ownedProcess = @(Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
-            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -and
-            ($_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe') -or
-             $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)')
-        })
-        if ($ownedProcess) { throw 'Stop the bridge and wait for display restoration before updating.' }
+        Wait-UserUpdateBridgeExit $prefix
         $preflightPython = if ($healthyVenv) { $python } else { Get-SetupBasePython -PerUser }
         Invoke-SetupCommand $preflightPython @('-c','from pathlib import Path; from pre_vnc.updater import assert_bridge_stopped; assert_bridge_stopped(Path.cwd())')
         if (!$healthyVenv) {

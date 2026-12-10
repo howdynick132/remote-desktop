@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+from functools import partial
 import os
 from pathlib import Path
 import re
@@ -266,7 +267,7 @@ def _git_receiving(command, options, receive):
                         process.kill()
 
 
-def git(root, *args, receive=None):
+def git(root, *args, receive=None, timeout=90):
     command = [git_binary(), '-c', 'safe.directory=*', '-C', str(root), *args]
     options = {
         'env': {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'never'},
@@ -275,7 +276,7 @@ def git(root, *args, receive=None):
     try:
         if receive is None:
             result = subprocess.run(command, text=True, encoding='utf-8', errors='replace',
-                                    capture_output=True, timeout=90, **options)
+                                    capture_output=True, timeout=timeout, **options)
         else:
             options['env']['LC_ALL'] = 'C'
             result = _git_receiving(command, options, receive)
@@ -314,8 +315,8 @@ def check_updates(root):
     return latest(root)
 
 
-def _check_git(root, top, *, receive=None):
-    resolved = git(top, 'rev-parse', '--show-toplevel')
+def _git_update_branch(root, top, run_git):
+    resolved = run_git(top, 'rev-parse', '--show-toplevel')
     try:
         matches = top.samefile(resolved)
     except OSError:
@@ -323,7 +324,7 @@ def _check_git(root, top, *, receive=None):
     if not matches:
         raise RuntimeError('Git reported a different checkout root. Run the Windows repair command in README.md.')
     config = json.loads((root/'project.json').read_text())
-    remote = git(top, 'remote', 'get-url', 'origin')
+    remote = run_git(top, 'remote', 'get-url', 'origin')
     expected = config['repository']
     if expected.startswith('https://github.com/'):
         name = expected.removeprefix('https://github.com/').removesuffix('.git')
@@ -335,7 +336,44 @@ def _check_git(root, top, *, receive=None):
         valid = remote == expected
     if not valid:
         raise RuntimeError('Git origin does not match this software repository. Run the Windows repair command in README.md.')
-    branch = config['branch']
+    return config['branch']
+
+
+def menu_update_available(root):
+    """One bounded, read-only check from the menu. Never reset or refresh shared Git refs."""
+    top = checkout_top(root)
+    if top is not None:
+        try:
+            quick_git = partial(git, timeout=5)
+            branch = _git_update_branch(root, top, quick_git)
+            remote_ref = 'refs/heads/' + branch
+            response = quick_git(top, 'ls-remote', '--exit-code', 'origin', remote_ref)
+            target, _, name = response.partition('\t')
+            if name != remote_ref or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', target):
+                raise RuntimeError('GitHub did not return the update branch')
+            installed = quick_git(top, 'rev-parse', 'HEAD')
+            if installed == target:
+                return False
+            try:
+                quick_git(top, 'cat-file', '-e', target + '^{commit}')
+            except GitUnavailable:
+                raise
+            except RuntimeError:
+                # A new tip may be needed to check Windows paths. Store only
+                # its objects so this probe cannot race the manual updater's ref.
+                quick_git(top, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head',
+                          '--no-auto-maintenance', '--refmap=', 'origin', target)
+            paths = () if top == root else ('--', *WATCHED)
+            behind = int(quick_git(top, 'rev-list', '--count', installed + '..' + target, *paths))
+            return behind > 0
+        except GitUnavailable:
+            pass
+    from .release_updates import fetch, latest
+    return bool(latest(root, get=partial(fetch, timeout=5))['behind'])
+
+
+def _check_git(root, top, *, receive=None):
+    branch = _git_update_branch(root, top, git)
     ref = 'refs/remotes/origin/' + branch
     refspec = f'+refs/heads/{branch}:{ref}'
     if receive is None:

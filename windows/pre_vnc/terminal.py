@@ -56,6 +56,7 @@ def clean(value):
 
 
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
+SHARED_SCREEN = 'PREVNC_PARENT_TERMINAL_SCREEN'
 PALETTE = {
     'title': '1;97', 'muted': '90', 'text': '97', 'link': '94',
     'action': '97;48;2;32;43;57',
@@ -110,7 +111,7 @@ def centered(value, width):
     return ' ' * max(0, (width - cell_width(value)) // 2) + value
 
 
-def action_strip(actions, selected, width, *, color, glyphs):
+def action_strip(actions, selected, width, *, color, glyphs, update_available):
     names = [action.capitalize() for action in actions]
     roomy_width = sum(len(name) + 4 for name in names) + 2 * (len(names) - 1)
     pad, gap = ('  ', '  ') if roomy_width <= width else (' ', ' ')
@@ -123,15 +124,31 @@ def action_strip(actions, selected, width, *, color, glyphs):
         else:
             buttons.append(f'{pad}{name}{pad}')
     row = gap.join(buttons)
+    notice = ''
+    if update_available and 'update' in actions:
+        star = '★' if glyphs else '*'
+        notice = f'{star} New update available'
+        if cell_width(notice) > width:
+            notice = short(f'{star} Update available', width)
+
     if cell_width(row) <= width:
-        return row
+        if notice:
+            index = actions.index('update')
+            strip_left = (width - cell_width(row)) // 2
+            button_center = (strip_left + sum(cell_width(button) + len(gap) for button in buttons[:index])
+                             + cell_width(buttons[index]) // 2)
+            notice_width = cell_width(notice)
+            left = max(0, min(width - notice_width, button_center - notice_width // 2))
+            notice = ' ' * left + paint(notice, 'busy', color)
+        return centered(row, width), notice
 
     name = short(names[selected], max(1, width - 6))
     if width < 3:
-        return name
+        return centered(name, width), ''
     chosen = paint(f' {name} ', 'focus', color) if color else f'[{name}]'
     left, right = ('←', '→') if glyphs else ('<', '>')
-    return f'{left} {chosen} {right}' if cell_width(chosen) + 4 <= width else chosen
+    row = f'{left} {chosen} {right}' if cell_width(chosen) + 4 <= width else chosen
+    return centered(row, width), centered(paint(notice, 'busy', color), width) if notice else ''
 
 
 def duration(seconds):
@@ -208,7 +225,7 @@ def update_bar(completed, label, *, transfer=None):
 
 def render(title, status, selected, message='', with_update=False, *, size=(84, 26),
            color=False, glyphs=True, busy=None, progress=None, note='', error=None,
-           elapsed=0, frame=0):
+           elapsed=0, frame=0, update_available=False):
     state = status or {}
     width, height = max(1, size[0] - 1), max(1, size[1])
     panel = min(68, width)
@@ -240,6 +257,7 @@ def render(title, status, selected, message='', with_update=False, *, size=(84, 
                    *[styled(row, url_style) for row in wrap_cells(url, panel)]]
 
     actions = []
+    update_notice = ''
     if busy:
         activity = progress.label if progress else clean(message)
         notes = [align(styled(row, 'text')) for row in wrap_cells(activity, panel)[:2] if row]
@@ -254,8 +272,10 @@ def render(title, status, selected, message='', with_update=False, *, size=(84, 
         detail = issue or clean(message)
         notes = [align(styled(row, 'error' if issue else 'success'))
                  for row in wrap_cells(('Error  ' if issue else '') + detail, panel)[:3] if row]
-        actions = [align(action_strip(menu_actions(state, with_update), selected, panel,
-                                      color=color, glyphs=glyphs))]
+        action_row, update_notice = action_strip(menu_actions(state, with_update), selected, panel,
+                                                 color=color, glyphs=glyphs,
+                                                 update_available=update_available)
+        actions = [action_row]
         directions = '← →' if glyphs else 'Left / Right'
         move = styled(directions, 'key') + ' Move'
         shortcuts = styled('Enter', 'key') + ' Select   ' + styled('Esc', 'key') + ' Close menu'
@@ -268,11 +288,13 @@ def render(title, status, selected, message='', with_update=False, *, size=(84, 
                 compact = '←→ ↵ Esc' if glyphs else '< > Enter'
             controls = [align(styled(short(compact, panel), 'key'))]
 
-    rows = [*header, '', *address, '', *notes, *actions, '', *controls]
+    rows = [*header, '', *address, '', *notes, *actions, update_notice, *controls]
     if len(rows) > height:
-        rows = [*header, *address, *notes, *actions, *controls]
+        rows = [*header, *address, *notes, *actions, update_notice, *controls]
     if len(rows) > height:
         footer = actions + controls if height >= len(header) + len(actions) + 2 else []
+        if actions and footer and height >= len(header) + len(actions) + 4:
+            footer = [*actions, update_notice, *controls]
         rows = [*rows[:height - len(footer)], *footer]
     offset = ' ' * max(0, (width - panel) // 2)
     top = max(0, (height - len(rows)) // 2)
@@ -280,15 +302,17 @@ def render(title, status, selected, message='', with_update=False, *, size=(84, 
 
 
 class Terminal:
-    def __init__(self):
+    def __init__(self, *, owns_screen=None, input_enabled=True):
         self.saved = None
         self.win_mode = None
         self.input_mode = None
+        self.owns_screen = (os.environ.get(SHARED_SCREEN) != '1' if owns_screen is None else owns_screen)
+        self.input_enabled = input_enabled
         self.previous_lines = None
         self.previous_size = None
         self.color = 'NO_COLOR' not in os.environ
         try:
-            '●←→↵█░—⠋'.encode(sys.stdout.encoding or 'utf-8')
+            '●←→↵█░—⠋★'.encode(sys.stdout.encoding or 'utf-8')
             self.glyphs = True
         except UnicodeEncodeError:
             self.glyphs = False
@@ -307,24 +331,27 @@ class Terminal:
             if self.kernel.GetConsoleMode(self.handle, ctypes.byref(mode)):
                 self.win_mode = mode.value
                 self.kernel.SetConsoleMode(self.handle, mode.value | 4)
-            self.input_handle = self.kernel.GetStdHandle(-10)
-            if self.kernel.GetConsoleMode(self.input_handle, ctypes.byref(mode)):
-                self.input_mode = mode.value
-                self.kernel.SetConsoleMode(self.input_handle, (mode.value & ~(2 | 4 | 0x40)) | 0x80)
-        else:
+            if self.input_enabled:
+                self.input_handle = self.kernel.GetStdHandle(-10)
+                if self.kernel.GetConsoleMode(self.input_handle, ctypes.byref(mode)):
+                    self.input_mode = mode.value
+                    self.kernel.SetConsoleMode(self.input_handle, (mode.value & ~(2 | 4 | 0x40)) | 0x80)
+        elif self.input_enabled:
             import termios
             import tty
             self.fd = sys.stdin.fileno()
             self.saved = termios.tcgetattr(self.fd)
             tty.setcbreak(self.fd)
-        sys.stdout.write('\033[?1049h\033[?25l')
-        sys.stdout.flush()
+        if self.owns_screen:
+            sys.stdout.write('\033[?1049h\033[?25l')
+            sys.stdout.flush()
         return self
 
     def __exit__(self, *_):
         try:
-            sys.stdout.write('\033[?25h\033[?1049l')
-            sys.stdout.flush()
+            if self.owns_screen:
+                sys.stdout.write('\033[?25h\033[?1049l')
+                sys.stdout.flush()
         finally:
             if self.saved is not None:
                 import termios
@@ -470,7 +497,7 @@ class BusyScreen:
                 self.tail.append(value[:240])
 
 
-def dependency_update_screen(title, install, *, terminal_factory=Terminal):
+def dependency_update_screen(title, install, *, terminal_factory=Terminal, report_error=None):
     """Draw in the same SSH terminal without keeping application DLLs loaded."""
     screen = None
     try:
@@ -482,11 +509,15 @@ def dependency_update_screen(title, install, *, terminal_factory=Terminal):
     except (RuntimeError, OSError):
         if screen:
             for value in screen.tail:
-                print(value, file=sys.stderr, flush=True)
+                if report_error is None:
+                    print(value, file=sys.stderr, flush=True)
+                else:
+                    report_error(value)
         raise
 
 
-def run_menu(title, status, start, stop, *, update=None, message='', terminal_factory=Terminal, interactive=None):
+def run_menu(title, status, start, stop, *, update=None, message='', initial_error=None, update_check=None,
+             terminal_factory=Terminal, interactive=None):
     """Read-only until Enter selects Start/Stop/Restart; exit never stops a worker."""
     if interactive is None:
         interactive = interactive_terminal()
@@ -494,15 +525,26 @@ def run_menu(title, status, start, stop, *, update=None, message='', terminal_fa
         state = status() or {}
         phase = PHASES.get(state.get('phase'), PHASES['stopped'])[0]
         print(f'{clean(title)}\nStatus: {phase.upper()}\nURL: {clean(state.get("url") or "-")}')
-        if state.get('error') or message:
-            print(clean(state.get('error') or message))
+        if initial_error or state.get('error') or message:
+            print(clean(initial_error or state.get('error') or message))
         print('For the arrow-key menu use an interactive terminal (SSH: ssh -t).')
         print('Commands: --start, --stop, --restart, --status, --upgrade. Nothing was started.')
         return
     selected_action = None
     last_frame = None
-    error = None
+    error = initial_error
     monitor = StatusMonitor(status)
+    update_available = threading.Event()
+    update_finished = False
+    if update is not None and update_check is not None:
+        def check_once():
+            try:
+                if update_check():
+                    update_available.set()
+            except (OSError, RuntimeError, ValueError):
+                pass  # Offline launches stay quiet, and manual Update can still be used.
+
+        threading.Thread(target=check_once, name='remote-update-check', daemon=True).start()
     try:
         with terminal_factory() as terminal:
             while True:
@@ -511,7 +553,8 @@ def run_menu(title, status, start, stop, *, update=None, message='', terminal_fa
                 selected = actions.index(selected_action) if selected_action in actions else 0
                 selected_action = actions[selected]
                 frame = terminal_frame(terminal, title, current, selected, message, update is not None,
-                                       error=error, frame=int(time.monotonic() * 10))
+                                       error=error, frame=int(time.monotonic() * 10),
+                                       update_available=update_available.is_set() and not update_finished)
                 if frame != last_frame:
                     terminal.draw(frame)
                     last_frame = frame
@@ -540,6 +583,7 @@ def run_menu(title, status, start, stop, *, update=None, message='', terminal_fa
                                 start(output=screen.output)
                             if action == 'update':
                                 message = update(screen.report, output=screen.output)
+                                update_finished = True
                     except (RuntimeError, OSError) as exc:
                         error = str(exc)
                         if screen.tail and screen.tail[-1] not in error:

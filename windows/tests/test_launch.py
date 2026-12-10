@@ -333,6 +333,18 @@ def test_interactive_dependency_handoff_returns_to_menu_in_same_terminal(monkeyp
     events = []
     codes = iter([updater.DEPENDENCY_HANDOFF_EXIT, 0])
 
+    class ScreenOwner:
+        def __init__(self, *, owns_screen, input_enabled=True):
+            self.owns_screen = owns_screen
+            assert owns_screen != input_enabled
+
+        def __enter__(self):
+            events.append('alternate-screen-open')
+            return self
+
+        def __exit__(self, *_):
+            events.append('alternate-screen-closed')
+
     class Child:
         def wait(self):
             code = next(codes)
@@ -341,11 +353,13 @@ def test_interactive_dependency_handoff_returns_to_menu_in_same_terminal(monkeyp
 
     def spawn(command, **options):
         assert set(options) == {'env'}  # Foreground, same input/output; no new console.
+        assert options['env'][terminal.SHARED_SCREEN] == '1'
         events.append(('child-started', options['env'].get(launch.UPDATE_COMPLETED)))
         return Child()
 
-    def screen(title, install):
+    def screen(title, install, *, terminal_factory, report_error):
         assert events[-1] == ('child-exited', updater.DEPENDENCY_HANDOFF_EXIT)
+        assert not terminal_factory().owns_screen
         install(progress=lambda *args: None, output=lambda line: None)
 
     def finish(root, *, progress, output):
@@ -357,12 +371,14 @@ def test_interactive_dependency_handoff_returns_to_menu_in_same_terminal(monkeyp
     monkeypatch.setattr(launch.sys.stdin, 'isatty', lambda: True)
     monkeypatch.setattr(launch.sys.stdout, 'isatty', lambda: True)
     monkeypatch.setattr(launch.subprocess, 'Popen', spawn)
+    monkeypatch.setattr(terminal, 'Terminal', ScreenOwner)
     monkeypatch.setattr(terminal, 'dependency_update_screen', screen)
     monkeypatch.setattr(updater, 'finish_pending_dependency_install', finish)
     assert forward_to_project_python() == 0
-    assert events == [('child-started', None), ('child-exited', updater.DEPENDENCY_HANDOFF_EXIT),
+    assert events == ['alternate-screen-open', ('child-started', None),
+                      ('child-exited', updater.DEPENDENCY_HANDOFF_EXIT),
                       ('installed-and-verified', launch.PROJECT_ROOT), ('child-started', '1'),
-                      ('child-exited', 0)]
+                      ('child-exited', 0), 'alternate-screen-closed']
 
 
 def test_check_mode_has_no_service_or_port_mutations(monkeypatch, tmp_path, capsys) -> None:
