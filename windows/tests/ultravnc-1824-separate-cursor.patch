@@ -1,0 +1,278 @@
+diff --git a/winvnc/winvnc/vncclient.cpp b/winvnc/winvnc/vncclient.cpp
+index 6ef834d..af3bcfb 100644
+--- a/winvnc/winvnc/vncclient.cpp
++++ b/winvnc/winvnc/vncclient.cpp
+@@ -2766,7 +2766,6 @@ vncClientThread::run(void* arg)
+ 			m_client->m_encodemgr.EnableXCursor(FALSE);
+ 			m_client->m_encodemgr.EnableRichCursor(FALSE);
+ 			m_client->m_use_PointerPos = FALSE;
+-			m_server->EnableXRichCursor(FALSE);
+ 			m_client->m_cursor_update_pending = FALSE;
+ 			m_client->m_cursor_update_sent = FALSE;
+ 
+@@ -2896,8 +2895,6 @@ vncClientThread::run(void* arg)
+ 					// Is this an XCursor encoding request?
+ 					if (Swap32IfLE(encoding) == rfbEncodingXCursor) {
+ 						m_client->m_encodemgr.EnableXCursor(TRUE);
+-						m_server->EnableXRichCursor(TRUE);
+-						m_client->m_encodemgr.m_buffer->m_desktop->requestMouseShapeUpdate();
+ 						vnclog.Print(LL_INTINFO, VNCLOG("X-style cursor shape updates enabled\n"));
+ 						continue;
+ 					}
+@@ -2905,8 +2902,6 @@ vncClientThread::run(void* arg)
+ 					// Is this a RichCursor encoding request?
+ 					if (Swap32IfLE(encoding) == rfbEncodingRichCursor) {
+ 						m_client->m_encodemgr.EnableRichCursor(TRUE);
+-						m_server->EnableXRichCursor(TRUE);
+-						m_client->m_encodemgr.m_buffer->m_desktop->requestMouseShapeUpdate();
+ 						vnclog.Print(LL_INTINFO, VNCLOG("Full-color cursor shape updates enabled\n"));
+ 						continue;
+ 					}
+@@ -3023,7 +3018,6 @@ vncClientThread::run(void* arg)
+ 				if (!m_client->m_use_PointerPos) {					
+ 					m_client->m_use_PointerPos = FALSE;
+ 					if (!m_client->m_ForceCursorShape) {
+-						m_server->EnableXRichCursor(FALSE);
+ 						m_client->m_cursor_update_pending = FALSE;
+ 						m_client->m_cursor_update_sent = FALSE;
+ 						m_client->m_encodemgr.EnableXCursor(FALSE);
+@@ -3031,6 +3025,15 @@ vncClientThread::run(void* arg)
+ 					}
+ 				}
+ 
++				// Publish only the complete negotiated mode. Reconnects and
++				// SetEncodings must not enable compositing mid-negotiation.
++				if (m_client->cl_connected) {
++					const BOOL separateCursor = m_client->m_encodemgr.IsXCursorSupported();
++					m_server->EnableXRichCursor(separateCursor);
++					if (separateCursor)
++						m_client->m_encodemgr.m_buffer->m_desktop->requestMouseShapeUpdate();
++				}
++
+ 				// sf@2002 - For now we disable cache protocol when more than one client are connected
+ 				// (But the cache buffer (if exists) is kept intact (for XORZlib usage))
+ 				if (m_server->AuthClientCount() > 1)
+diff --git a/winvnc/winvnc/vncdesktop.cpp b/winvnc/winvnc/vncdesktop.cpp
+index d0abf55..60d8143 100644
+--- a/winvnc/winvnc/vncdesktop.cpp
++++ b/winvnc/winvnc/vncdesktop.cpp
+@@ -1813,102 +1813,66 @@ vncDesktop::CaptureScreen(const rfb::Rect &rect, BYTE *scrBuff, UINT scrBuffSize
+ 
+ }
+ 
+-// Add the mouse pointer to the buffer
+-void
+-vncDesktop::CaptureMouse(BYTE *scrBuff, UINT scrBuffSize)
++// Refresh cursor geometry without painting into the desktop bitmap.
++bool
++vncDesktop::UpdateMouseRect(POINT& cursorPos)
+ {
+-	POINT CursorPos;
+-	ICONINFO IconInfo = { 0 };
+-
+-	// If the mouse cursor handle is invalid then forget it
+-	if (m_hcursor == NULL)
+-		return;
+-
+-	// Get the cursor position
+-	if (!GetCursorPos(&CursorPos))
+-		return;
+-	RECT testrect;
+-	testrect.top = m_Cliprect.tl.y + m_ScreenOffsety;
+-	testrect.bottom = m_Cliprect.br.y + m_ScreenOffsety;
+-	testrect.left = m_Cliprect.tl.x + m_ScreenOffsetx;
+-	testrect.right = m_Cliprect.br.x + m_ScreenOffsetx;
+-	if (!PtInRect(&testrect, CursorPos)) 
+-		return;
++	if (m_hcursor == NULL || !GetCursorPos(&cursorPos))
++		return false;
+ 
+-	// Translate position for hotspot
+-	if (GetIconInfo(m_hcursor, &IconInfo))
+-	{
+-		CursorPos.x -= ((int)IconInfo.xHotspot);
+-		CursorPos.y -= ((int)IconInfo.yHotspot);
+-		/// Buffer has (0,0) coordinates, Cursor (screencoordinates)
+-		CursorPos.x -= m_ScreenOffsetx;
+-		CursorPos.y -= m_ScreenOffsety;
+-		///
+-
+-		if (CursorPos.x <= m_bmrect.tl.x || CursorPos.y <= m_bmrect.tl.y || CursorPos.x >= m_bmrect.br.x || CursorPos.y >= m_bmrect.br.y)
+-		{
+-			if ((m_cursorpos.tl.x <= m_bmrect.tl.x) ||
+-				(m_cursorpos.tl.y <= m_bmrect.tl.y) ||
+-				(m_cursorpos.br.x >= m_bmrect.br.x) ||
+-				(m_cursorpos.br.y >= m_bmrect.br.y))
+-			{
+-				m_cursorpos.tl.x = 0;
+-				m_cursorpos.tl.y = 0;
+-				m_cursorpos.br.x = 16;
+-				m_cursorpos.br.y = 16;
+-			}
+-			//Error, cursor isn't on the visbale display.
+-			if (IconInfo.hbmMask != NULL)
+-				DeleteObject(IconInfo.hbmMask);
+-			if (IconInfo.hbmColor != NULL)
+-				DeleteObject(IconInfo.hbmColor);
+-			return;
+-		}
++	const RECT clip = {
++		m_Cliprect.tl.x + m_ScreenOffsetx,
++		m_Cliprect.tl.y + m_ScreenOffsety,
++		m_Cliprect.br.x + m_ScreenOffsetx,
++		m_Cliprect.br.y + m_ScreenOffsety
++	};
++	if (!PtInRect(&clip, cursorPos))
++		return false;
+ 
+-		// Save the bounding rectangle
+-		m_cursorpos.tl = CursorPos;
+-		m_cursorpos.br = rfb::Point(GetSystemMetrics(SM_CXCURSOR),
+-			GetSystemMetrics(SM_CYCURSOR)).translate(CursorPos);
+-		// Clip the bounding rect to the screen
+-		// Copy the mouse cursor into the screen buffer, if any of it is visible
+-		m_cursorpos = m_cursorpos.intersect(m_bmrect);
++	ICONINFO iconInfo = {};
++	if (!GetIconInfo(m_hcursor, &iconInfo))
++		return false;
+ 
+-		// Select the memory bitmap into the memory DC
+-		HBITMAP oldbitmap;
+-		if ((oldbitmap = (HBITMAP)SelectObject(m_hmemdc, m_membitmap)) == NULL)
+-		{
+-			if (IconInfo.hbmMask != NULL)
+-				DeleteObject(IconInfo.hbmMask);
+-			if (IconInfo.hbmColor != NULL)
+-				DeleteObject(IconInfo.hbmColor);
+-			return;
++	cursorPos.x -= static_cast<int>(iconInfo.xHotspot) + m_ScreenOffsetx;
++	cursorPos.y -= static_cast<int>(iconInfo.yHotspot) + m_ScreenOffsety;
++	if (iconInfo.hbmMask != NULL)
++		DeleteObject(iconInfo.hbmMask);
++	if (iconInfo.hbmColor != NULL)
++		DeleteObject(iconInfo.hbmColor);
++
++	if (cursorPos.x <= m_bmrect.tl.x || cursorPos.y <= m_bmrect.tl.y ||
++		cursorPos.x >= m_bmrect.br.x || cursorPos.y >= m_bmrect.br.y) {
++		if (m_cursorpos.tl.x <= m_bmrect.tl.x || m_cursorpos.tl.y <= m_bmrect.tl.y ||
++			m_cursorpos.br.x >= m_bmrect.br.x || m_cursorpos.br.y >= m_bmrect.br.y) {
++			m_cursorpos.tl = rfb::Point(0, 0);
++			m_cursorpos.br = rfb::Point(16, 16);
+ 		}
++		return false;
++	}
+ 
+-		// Draw the cursor using DrawIconEx for both color and monochrome cursors
+-		// This properly handles alpha blending and avoids artifacts from SRCAND/SRCINVERT
+-		DrawIconEx(
+-			m_hmemdc,
+-			CursorPos.x, CursorPos.y,
+-			m_hcursor,
+-			0, 0,
+-			0,
+-			NULL,
+-			DI_NORMAL
+-		);
+-
+-		// Select the old bitmap back into the memory DC
+-		SelectObject(m_hmemdc, oldbitmap);
++	m_cursorpos.tl = cursorPos;
++	m_cursorpos.br = rfb::Point(GetSystemMetrics(SM_CXCURSOR),
++		GetSystemMetrics(SM_CYCURSOR)).translate(cursorPos);
++	m_cursorpos = m_cursorpos.intersect(m_bmrect);
++	return true;
++}
+ 
+-		if (IconInfo.hbmMask != NULL)
+-			DeleteObject(IconInfo.hbmMask);
+-		if (IconInfo.hbmColor != NULL)
+-			DeleteObject(IconInfo.hbmColor);
+-	}
++// Clients without cursor pseudo-encodings still get a composited cursor.
++void
++vncDesktop::CaptureMouse(BYTE *scrBuff, UINT scrBuffSize)
++{
++	POINT cursorPos;
++	if (!UpdateMouseRect(cursorPos))
++		return;
+ 
++	const HGDIOBJ oldBitmap = SelectObject(m_hmemdc, m_membitmap);
++	if (oldBitmap == NULL || oldBitmap == HGDI_ERROR)
++		return;
+ 
+-	if (!m_cursorpos.is_empty()) {
++	DrawIconEx(m_hmemdc, cursorPos.x, cursorPos.y, m_hcursor, 0, 0, 0, NULL, DI_NORMAL);
++	SelectObject(m_hmemdc, oldBitmap);
++	if (!m_cursorpos.is_empty())
+ 		CopyToBuffer(m_cursorpos, scrBuff, scrBuffSize);
+-	}
+ }
+ 
+ 
+diff --git a/winvnc/winvnc/vncdesktop.h b/winvnc/winvnc/vncdesktop.h
+index 4751c9c..5d3d653 100644
+--- a/winvnc/winvnc/vncdesktop.h
++++ b/winvnc/winvnc/vncdesktop.h
+@@ -185,6 +185,7 @@ public:
+ 	HWND Window() {return m_hwnd;};
+ 
+ 	// Mouse related
++	bool UpdateMouseRect(POINT& cursorPos);
+ 	void CaptureMouse(BYTE *scrBuff, UINT scrBuffSize);
+ 	rfb::Rect MouseRect();
+ 	void SetCursor(HCURSOR cursor);
+diff --git a/winvnc/winvnc/vncdesktopthread.cpp b/winvnc/winvnc/vncdesktopthread.cpp
+index 4335e75..ff1f1be 100644
+--- a/winvnc/winvnc/vncdesktopthread.cpp
++++ b/winvnc/winvnc/vncdesktopthread.cpp
+@@ -1095,8 +1095,10 @@ vncDesktopThread::run_undetached(void *arg)
+ 											if (m_desktop->m_hcursor != m_desktop->m_hOldcursor || m_desktop->m_buffer.IsShapeCleared()) {
+ 												m_desktop->m_hOldcursor = m_desktop->m_hcursor;
+ 												m_desktop->m_buffer.SetCursorPending(TRUE);
+-												if (!m_desktop->m_hookdriver  || !m_desktop->can_be_hooked) 
+-													m_desktop->m_buffer.GrabMouse(); // Grab mouse cursor in all cases
++												if (!m_desktop->m_hookdriver || !m_desktop->can_be_hooked) {
++													POINT cursorPos;
++													m_desktop->UpdateMouseRect(cursorPos);
++												}
+ 												m_desktop->m_server->UpdateMouse();
+ 												rfb::Rect rect;
+ 												int x = m_desktop->m_cursorpos.tl.x;
+diff --git a/winvnc/winvnc/vncserver.h b/winvnc/winvnc/vncserver.h
+index 86a8832..7e3f62c 100644
+--- a/winvnc/winvnc/vncserver.h
++++ b/winvnc/winvnc/vncserver.h
+@@ -40,6 +40,7 @@ class VirtualDisplay;
+ // Includes
+ #include "stdhdrs.h"
+ #include <omnithread.h>
++#include <atomic>
+ #include <list>
+ #include <thread>
+ #include <string>
+@@ -223,7 +224,15 @@ public:
+ 
+ 	// sf@2002 - Cursor handling
+ 	virtual void EnableXRichCursor(BOOL fEnable);
+-	virtual BOOL IsXRichCursorEnabled() {return m_fXRichCursor;}; 
++	virtual BOOL IsXRichCursorEnabled() {
++#ifdef PREVNC_CURSOR_FREE_CAPTURE
++		// Loopback recovery clients paint negotiated metadata themselves.
++		// A new or incompatible client cannot enable cursor compositing.
++		return TRUE;
++#else
++		return m_fXRichCursor;
++#endif
++	}
+ 
+ 	// sf@2002
+ 	virtual void DisableCacheForAllClients();
+@@ -337,7 +346,7 @@ protected:
+ 	CDSMPlugin *m_pDSMPlugin;
+ 
+ 	// sf@2002 - Cursor handling
+-	BOOL m_fXRichCursor; 
++	std::atomic<BOOL> m_fXRichCursor;
+ 
+ 	// sf@2003 - AutoReconnect
+ 	BOOL m_fAutoReconnect;

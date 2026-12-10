@@ -5,11 +5,14 @@ const base = process.env.RD_PROBE_URL;
 const marker = [43, 104, 185];
 const sample = async (page, point, duration) => page.evaluate(async ({point,duration,marker}) => {
   const started = performance.now();
-  let frames = 0, dirty = 0, flat = 0;
+  let frames = 0, dirty = 0, flat = 0, center, canvasSize;
   do {
     const canvas = document.querySelector('#screen canvas');
     if (canvas?.width > point.x + 24 && canvas.height > point.y + 24) {
       const pixels = canvas.getContext('2d').getImageData(point.x - 24, point.y - 24, 48, 48).data;
+      const offset = (24 * 48 + 24) * 4;
+      center = [...pixels.slice(offset, offset + 3)];
+      canvasSize = [canvas.width, canvas.height];
       const outliers = pixels.reduce((count, value, index) =>
         index % 4 !== 3 && Math.abs(value - marker[index % 4]) > 40 ? count + 1 : count, 0);
       if (outliers < 1000) {
@@ -20,7 +23,7 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     }
     await new Promise(resolve => requestAnimationFrame(resolve));
   } while (performance.now() - started < duration);
-  return {frames, dirty, flat};
+  return {frames, dirty, flat, center, canvasSize};
 }, {point,duration,marker});
 
 (async () => {
@@ -41,7 +44,9 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
     await page.locator('button[type=submit]').click();
     const status = page.locator('#status[data-state=connected]');
     await status.waitFor();
-    assert((await sample(page, firstPoint, 500)).frames > 0, 'no actual Windows fixture pixels');
+    const initial = await sample(page, firstPoint, 3000);
+    console.log('Fixture and initial captured region', JSON.stringify({firstPoint, initial}));
+    assert(initial.frames > 0, 'no actual Windows fixture pixels');
     const overlay = page.locator('.recovery-host-cursor');
     await overlay.waitFor({state:'visible'});
     const cursorButton = page.locator('#cursor-settings');
@@ -81,4 +86,7 @@ const sample = async (page, point, duration) => page.evaluate(async ({point,dura
   } finally {
     await browser.close();
   }
-})().catch(error => {console.error(error); process.exitCode = 1;});
+})().catch(error => {
+  console.error(String(error.stack ?? error).replaceAll(process.env.RD_PROBE_PASSWORD, '[redacted]'));
+  process.exitCode = 1;
+});

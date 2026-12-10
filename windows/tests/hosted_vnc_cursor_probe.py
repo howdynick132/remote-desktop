@@ -25,19 +25,29 @@ def power_shell(*script: str) -> list[str]:
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", *script]
 
 
-async def main(installer: Path) -> int:
+async def main(installer: Path, candidate: Path | None) -> int:
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Windows":
         raise RuntimeError("Use a disposable Windows GitHub-hosted runner.")
     password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
     environment = {**os.environ, "RD_PROBE_PASSWORD": password}
-    os.environ["RD_PROBE_INSTALLER"] = str(installer)
     subprocess.run(power_shell("-Command",
         "& .\\scripts\\bootstrap.ps1 -InstallerPath $env:RD_PROBE_INSTALLER "
-        "-VncPassword (ConvertTo-SecureString $env:RD_PROBE_PASSWORD -AsPlainText -Force); "
+        "-VncPassword (ConvertTo-SecureString $env:RD_PROBE_PASSWORD -AsPlainText -Force)"),
+        env={**environment, "RD_PROBE_INSTALLER": str(installer)}, timeout=100, check=True, cwd=ROOT)
+    if candidate is not None:
+        if not candidate.is_file():
+            raise RuntimeError("The isolated patched build was not found.")
+        subprocess.run(power_shell("-Command",
+            "$location = Join-Path $env:ProgramFiles 'uvnc bvba\\UltraVNC\\winvnc.exe'; "
+            "if (!(Test-Path -LiteralPath $location)) { throw 'Installed UltraVNC server not found.' }; "
+            "Copy-Item -LiteralPath $env:RD_PROBE_CANDIDATE -Destination $location -Force"),
+            env={**os.environ, "RD_PROBE_CANDIDATE": str(candidate)}, timeout=15, check=True)
+    subprocess.run(power_shell("-Command",
         "(Get-Service uvnc_service).Start(); "
         "(Get-Service uvnc_service).WaitForStatus('Running',[TimeSpan]::FromSeconds(12))"),
-        env={**environment, "RD_PROBE_INSTALLER": str(installer)}, timeout=100, check=True, cwd=ROOT)
-    print("Pinned UltraVNC installed. Loopback service running.", flush=True)
+        timeout=18, check=True)
+    print(f"UltraVNC service running on loopback with {'patched trial' if candidate else 'pinned stock'} binary.",
+          flush=True)
     with tempfile.TemporaryDirectory(prefix="rd-vnc-probe-") as temp:
         control = Path(temp) / "control"
         state = Path(temp) / "state.json"
@@ -95,7 +105,7 @@ async def main(installer: Path) -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(asyncio.run(main(Path(sys.argv[1]))))
+        raise SystemExit(asyncio.run(main(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) == 3 else None)))
     finally:
         if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_OS") == "Windows":
             subprocess.run(power_shell("-Command", "Stop-Service uvnc_service -Force -ErrorAction SilentlyContinue"),

@@ -7,7 +7,11 @@ permissions:
 jobs:
   cursor:
     runs-on: windows-2025
-    timeout-minutes: 12
+    timeout-minutes: 23
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [false, true]
     defaults:
       run:
         working-directory: windows
@@ -33,9 +37,43 @@ jobs:
           $lock = Get-Content config/setup.lock.json -Raw | ConvertFrom-Json
           $installer = Get-VerifiedDownload $lock.ultravnc
           Copy-Item -LiteralPath $installer -Destination "$env:RUNNER_TEMP\rd-ultravnc.exe"
+      - uses: microsoft/setup-msbuild@v2
+        if: ${{ matrix.candidate }}
+      - name: Build exact patched UltraVNC source for this runner only
+        if: ${{ matrix.candidate }}
+        timeout-minutes: 14
+        run: |
+          $revision = 'b1f54118e74124407705b342f4cc2269c74e8ca0'
+          $source = "$env:RUNNER_TEMP\uvnc-source"
+          git init --quiet $source
+          git -C $source config core.autocrlf false
+          git -C $source remote add origin https://github.com/ultravnc/UltraVNC.git
+          git -C $source fetch --quiet --depth 1 origin $revision
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $source checkout --quiet --detach FETCH_HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patch = (Resolve-Path tests/ultravnc-1824-separate-cursor.patch).Path
+          git -C $source apply --check $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $source apply $patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CL = '/DPREVNC_CURSOR_FREE_CAPTURE=1'
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          if (!(Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress --execution-timeout=110
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $env:Path += ';C:\Program Files\NASM;C:\ProgramData\chocolatey\bin'
+          }
+          msbuild "$source\winvnc\winvnc\winvnc.vcxproj" /m /v:minimal /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:SolutionDir=$source\winvnc\" /p:PreBuildEventUseInBuild=false /p:PostBuildEventUseInBuild=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath "$source\winvnc\winvnc\x64\Release\winvnc.exe" -Destination "$env:RUNNER_TEMP\rd-candidate-winvnc.exe"
       - name: Real UltraVNC, synthetic local desktop and real Chrome
         timeout-minutes: 7
         run: |
           $env:NODE_PATH = "$env:RUNNER_TEMP\rd-probe-js\node_modules"
-          python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe"
+          if (Test-Path "$env:RUNNER_TEMP\rd-candidate-winvnc.exe") {
+            python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe" "$env:RUNNER_TEMP\rd-candidate-winvnc.exe"
+          } else {
+            python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe"
+          }
           exit $LASTEXITCODE

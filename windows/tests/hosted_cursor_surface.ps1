@@ -10,6 +10,8 @@ public static class CursorFixture {
     public static extern bool LockWorkStation();
     [DllImport("user32.dll")]
     public static extern bool SetProcessDPIAware();
+    [DllImport("kernel32.dll")]
+    public static extern uint WTSGetActiveConsoleSessionId();
 }
 '@
 [void] [CursorFixture]::SetProcessDPIAware()
@@ -54,7 +56,21 @@ $timer.Add_Tick({
     $x = $bounds.Left + 300 + ([int]$parts[0] % 10) * 4
     $y = $bounds.Top + 200
     [Windows.Forms.Cursor]::Position = [Drawing.Point]::new($x, $y)
-    @{ sequence = [int]$parts[0]; x = $x - $bounds.Left; y = $y - $bounds.Top } |
+    $bitmap = [Drawing.Bitmap]::new(1, 1)
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen($x, $y, 0, 0, [Drawing.Size]::new(1, 1))
+        $color = $bitmap.GetPixel(0,0)
+        $native = @($color.R, $color.G, $color.B)
+    } catch {
+        $native = @()
+    } finally {
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    }
+    @{ sequence = [int]$parts[0]; x = $x - $bounds.Left; y = $y - $bounds.Top;
+       native = $native; fixtureSession = (Get-Process -Id $PID).SessionId;
+       consoleSession = [CursorFixture]::WTSGetActiveConsoleSessionId() } |
         ConvertTo-Json -Compress | Set-Content -LiteralPath $StatePath -Encoding ASCII
 })
 $timer.Start()

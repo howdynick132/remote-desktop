@@ -1,4 +1,1 @@
-* text=auto eol=lf
-*.cmd text eol=crlf
-*.exe binary
-*.zip binary
+windows/tests/ultravnc-1824-separate-cursor.patch binary
