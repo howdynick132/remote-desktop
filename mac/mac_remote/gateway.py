@@ -8,12 +8,51 @@ from ipaddress import ip_address
 import json
 import logging
 from logging.handlers import RotatingFileHandler
+import mimetypes
 import secrets
+import stat
 import time
 from collections import deque
 from aiohttp import web, WSMsgType
 from . import native
 from .virtual_display import VirtualDisplay, display_size
+
+
+class BrowserFiles:
+    """Keep one validated revision of all browser files available to the gateway."""
+
+    def __init__(self, root):
+        self.root = (root / 'web').resolve()
+        self.reload()
+
+    def reload(self):
+        names = [self.root / 'login.html', self.root / 'desktop.html']
+        for directory in ('assets', 'public'):
+            tree = self.root / directory
+            if tree.is_symlink():
+                raise ValueError('Browser asset directories must be regular directories')
+            names.extend(path for path in tree.rglob('*') if not path.is_dir() or path.is_symlink())
+        files = {}
+        remaining = 16 * 1024 * 1024
+        for path in names:
+            if not path.is_relative_to(self.root) or not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError('Browser files must be regular files')
+            with path.open('rb') as stream:
+                data = stream.read(remaining + 1)
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError('Browser files exceed the size limit')
+            files[path.relative_to(self.root).as_posix()] = data
+        login = files['login.html'].decode('utf-8')
+        if not login or not files['desktop.html']:
+            raise ValueError('Browser pages are incomplete')
+        self.files, self.login = files, login
+
+    def response(self, name):
+        if name not in self.files:
+            raise web.HTTPNotFound()
+        content_type = mimetypes.guess_type(name)[0] or 'application/octet-stream'
+        return web.Response(body=self.files[name], content_type=content_type)
 
 def safe_origin(request):
     origin, host = request.headers.get('Origin'), request.host
@@ -60,7 +99,8 @@ class Gate:
             return deque([now] * self.MAX_FAILURES)
         return self.failures.setdefault(source, deque())
 
-def create_app(root, password, *, backend=native, display=None, tunnel='cloudflare'):
+def create_app(root, password, *, backend=native, display=None, tunnel='cloudflare', browser_files=None):
+    browser_files = BrowserFiles(root) if browser_files is None else browser_files
     display = display if display is not None else (VirtualDisplay(root) if backend is native else None)
     gate = Gate(password)
     diagnostic_logger = logging.getLogger('mac_remote.connections.' + hashlib.sha256(str(root).encode()).hexdigest()[:12])
@@ -92,7 +132,7 @@ def create_app(root, password, *, backend=native, display=None, tunnel='cloudfla
             raise web.HTTPFound('/login')
         return result
     def login_page(error='', status=200):
-        text = (root / 'web/login.html').read_text().replace('{{ERROR}}', html.escape(error))
+        text = browser_files.login.replace('{{ERROR}}', html.escape(error))
         return web.Response(text=text, content_type='text/html', status=status)
     def login_source(request):
         header = None
@@ -133,15 +173,11 @@ def create_app(root, password, *, backend=native, display=None, tunnel='cloudfla
         return response
     async def desktop(request):
         session(request)
-        return web.FileResponse(root / 'web/desktop.html')
+        return browser_files.response('desktop.html')
     async def asset(request):
         if request.match_info['directory'] == 'assets':
             session(request)
-        directory = root / 'web' / request.match_info['directory']
-        target = (directory / request.match_info['name']).resolve()
-        if directory.resolve() not in target.parents or not target.is_file():
-            raise web.HTTPNotFound()
-        return web.FileResponse(target)
+        return browser_files.response(request.match_info['directory'] + '/' + request.match_info['name'])
     async def host_status(request):
         session(request)
         try:

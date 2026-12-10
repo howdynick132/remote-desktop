@@ -28,9 +28,15 @@ async def packet(reader):
     return await reader.readexactly(length)
 
 async def connect(root, operation='status'):
+    token = ((root / 'config/host-token').read_text().strip()
+             if operation == 'status' else host_token(root))
     reader, writer = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', PORT, limit=32768), 2)
-    writer.write(json.dumps({'token': host_token(root), 'operation': operation}).encode() + b'\n')
-    await writer.drain()
+    try:
+        writer.write(json.dumps({'token': token, 'operation': operation}).encode() + b'\n')
+        await writer.drain()
+    except BaseException:
+        writer.close()
+        raise
     return reader, writer
 
 async def status(root):

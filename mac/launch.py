@@ -31,20 +31,23 @@ if __name__ == '__main__':
 import argparse
 import asyncio
 import contextlib
+import getpass
 import json
 import logging
 import re
 import secrets
 import signal
+import tempfile
 import time
+import warnings
 from aiohttp import web, TCPConnector
 from mac_remote import access, updater
-from mac_remote.background import BridgeRuntime, control, read_state, spawn_detached, wait_ready
+from mac_remote.background import BridgeRuntime, InstanceLock, control, read_state, spawn_detached, wait_ready
 from mac_remote.direct import TUNNELRUNNER_TIMEOUT, TunnelRunnerError, current_url, run_direct
-from mac_remote.gateway import create_app
+from mac_remote.gateway import BrowserFiles, create_app
 from mac_remote.native import ensure_host, status as native_status
 from mac_remote.resolver import TunnelResolver, wait_for_login
-from mac_remote.terminal import run_menu
+from mac_remote.terminal import run_menu, update_bar
 
 GATEWAY_PORT = 6180
 DEFAULT_TUNNEL = 'direct'
@@ -57,12 +60,58 @@ def password():
     if not path.exists():
         raise RuntimeError('Set gateway_password=your-password in config/private.txt (at least 8 characters).')
     os.chmod(path, 0o600)
-    values = dict(line.split('=', 1) for line in path.read_text(encoding='utf-8-sig').splitlines()
-        if '=' in line and not line.lstrip().startswith('#'))
+    values = dict(setting for line in path.read_text(encoding='utf-8-sig').splitlines()
+                  if (setting := private_setting(line)) is not None)
     value = values.get('gateway_password', '').strip()
     if len(value) < 8:
         raise RuntimeError('gateway_password must contain at least 8 characters.')
     return value
+
+
+def private_setting(line):
+    if '=' not in line or line.lstrip().startswith('#'):
+        return None
+    name, value = line.split('=', 1)
+    return name.strip(), value.strip()
+
+
+def set_password(reader=None):
+    lock = InstanceLock(ROOT)
+    if not lock.acquire():
+        raise RuntimeError('Stop the bridge first (remote --stop). The new password applies at the next start.')
+    try:
+        if reader is None:
+            if not sys.stdin.isatty():
+                raise RuntimeError('Use an interactive terminal to enter your password privately (SSH: ssh -t).')
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', getpass.GetPassWarning)
+                try:
+                    first = getpass.getpass('New remote desktop password (at least 8 characters, hidden): ')
+                    second = getpass.getpass('Confirm the password: ')
+                except getpass.GetPassWarning:
+                    raise RuntimeError('This terminal could not hide password input.') from None
+        else:
+            first, second = reader()
+        if first != second:
+            raise RuntimeError('The passwords did not match.')
+        if len(first) < 8 or first.strip() != first or not first.isprintable():
+            raise RuntimeError('Use at least 8 printable characters with no leading or trailing whitespace.')
+        path = ROOT / 'config/private.txt'
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        existing = path.read_text(encoding='utf-8-sig').splitlines() if path.exists() else []
+        lines = [line for line in existing if (private_setting(line) or (None,))[0] != 'gateway_password']
+        fd, name = tempfile.mkstemp(prefix='.private-', dir=path.parent)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                stream.write('\n'.join([*lines, 'gateway_password=' + first, '']))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        return 'Password saved. It applies the next time the bridge starts.'
+    finally:
+        lock.close()
 
 async def wait_for_public(url, tunnel=None):
     headers = SERVEO_WARNING_HEADER if tunnel == 'serveo' else None
@@ -167,7 +216,11 @@ async def operation(runtime, tunnel, verbose=False):
                 print(notice, flush=True)
     state = await ensure_host(ROOT)
     runtime.publish(host=state, tunnel=tunnel)
-    runner = web.AppRunner(create_app(ROOT, password(), tunnel=tunnel), access_log=None, shutdown_timeout=3)
+    browser_files = BrowserFiles(ROOT)
+    runtime.reload_web = browser_files.reload
+    runtime.publish(live_updates=True)
+    runner = web.AppRunner(create_app(ROOT, password(), tunnel=tunnel, browser_files=browser_files),
+                           access_log=None, shutdown_timeout=3)
     await runner.setup()
     try:
         await web.TCPSite(runner, '127.0.0.1', GATEWAY_PORT).start()
@@ -218,7 +271,7 @@ def show(status):
         status = {**status, 'host': asyncio.run(native_status(ROOT))}
     except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
         status = {**status, 'host': {'ready': False, 'message': 'Native host unavailable; the browser will retry it.'}}
-    print('\nMac Remote Desktop — running', flush=True)
+    print('\nMac Remote Desktop — ' + status.get('phase', 'running'), flush=True)
     print('Url: ' + (status.get('url') or 'Getting URL...'), flush=True)
     print('Runs in background. Stop: remote --stop', flush=True)
     print('Automatic stop: ' + status.get('stop_at', '2:45 PM local time'), flush=True)
@@ -226,12 +279,13 @@ def show(status):
     if not host.get('ready', True):
         print('\nNot streaming yet: ' + host.get('message', 'Mac permissions required'), flush=True)
 
-def stop_background():
+def stop_background(*, output=None):
+    emit = output or (lambda message: print(message, flush=True))
     current = control(ROOT, 'stop')
     if not current:
-        print('Not running.', flush=True)
+        emit('Not running.')
         return
-    print('Stopping the bridge...', flush=True)
+    emit('Stopping the bridge...')
     # A direct stop can arrive while registration is still in flight.
     timeout = 2 * TUNNELRUNNER_TIMEOUT + 15 if current.get('tunnel') == 'direct' else 30
     deadline = time.monotonic() + timeout
@@ -240,7 +294,7 @@ def stop_background():
         if saved.get('instance') == current['instance'] and saved.get('phase') in {'stopped', 'failed'}:
             if saved.get('error'):
                 raise RuntimeError(saved['error'])
-            print('Stopped.', flush=True)
+            emit('Stopped.')
             return
         time.sleep(.1)
     raise RuntimeError('Cleanup is still pending. Check logs/launch.log before restarting.')
@@ -249,35 +303,107 @@ def require_key():
     """Refuse to start without Nick's access key (see docs/ACCESS-KEYS.md)."""
     return access.require_access(ROOT)
 
-def start_background(tunnel=DEFAULT_TUNNEL):
+def start_background(tunnel=DEFAULT_TUNNEL, *, output=None):
     current = control(ROOT)
     if current:
         if current['phase'] == 'stopping':
             raise RuntimeError('Bridge is still stopping. Wait for cleanup before starting.')
         if current['phase'] == 'starting':
-            print('Getting URL...', flush=True)
-            current = wait_ready(ROOT, None)
-        show(current)
+            if output is None:
+                print('Getting URL...', flush=True)
+            else:
+                output('Waiting for the tunnel')
+            current = wait_ready(ROOT, None, on_fallback=output)
+        if output is None:
+            show(current)
         return
     require_key()
     password()
-    print('Mac Remote Desktop\nGetting URL...', flush=True)
+    if output is None:
+        print('Mac Remote Desktop\nGetting URL...', flush=True)
+    else:
+        output('Waiting for the tunnel')
     previous = read_state(ROOT).get('instance')
     process = spawn_detached([sys.executable, str(ROOT / 'launch.py'), '--worker', f'--{tunnel}'], ROOT)
-    current = wait_ready(ROOT, process, previous_instance=previous)
-    show(current)
+    current = wait_ready(ROOT, process, previous_instance=previous, on_fallback=output)
+    if output is None:
+        show(current)
 
 def menu_status():
     current = control(ROOT)
     if current:
         return refresh_direct_url(current)
-    return {'phase': 'stopped', 'error': read_state(ROOT).get('error')}
+    error = read_state(ROOT).get('error')
+    return {'phase': 'failed' if error else 'stopped', 'error': error}
+
+
+def diagnostics():
+    """Only share known flags and event types, never free-form log fields."""
+    current = control(ROOT) or {}
+    saved = current or read_state(ROOT)
+    phase = current.get('phase', 'failed' if saved.get('phase') == 'failed' else 'stopped')
+    tunnel = current.get('tunnel')
+    try:
+        native = asyncio.run(native_status(ROOT))
+    except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        native = {}
+    known_events = {
+        'stream.request', 'stream.open', 'stream.first_video', 'stream.error', 'stream.closed',
+        'client.decoder-error', 'client.first-frame', 'client.stalled', 'client.status-not-ready',
+    }
+    recent = []
+    try:
+        with (ROOT / 'logs/connection-diagnostics.log').open('rb') as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 32768))
+            for line in log.read(32768).splitlines():
+                _, _, data = line.partition(b' {')
+                if not data:
+                    continue
+                try:
+                    record = json.loads(b'{' + data)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                event = record.get('event')
+                if isinstance(event, str) and event in known_events:
+                    recent.append(event)
+    except OSError:
+        pass
+    return {
+        'bridge': phase if phase in {'starting', 'running', 'stopping', 'stopped', 'failed'} else 'unknown',
+        'tunnel': tunnel if tunnel in {'direct', 'serveo', 'cloudflare', 'local'} else None,
+        'nativeHostResponded': bool(native),
+        'native': {key: native[key] for key in ('ready', 'screenRecording', 'accessibility', 'desktop')
+                   if type(native.get(key)) is bool},
+        'recentVideoEvents': recent[-8:],
+    }
+
+
+def update_background():
+    current = control(ROOT)
+    if not current or current.get('phase') != 'running':
+        raise RuntimeError('Start the bridge before applying a browser update.')
+    if not current.get('live_updates'):
+        raise RuntimeError('This bridge predates live updates. The existing session is still running.')
+    result = control(ROOT, 'update')
+    if not result or result.get('instance') != current.get('instance'):
+        raise RuntimeError('Update could not be confirmed. Check remote --status.')
+    if result.get('update_state') != 'applied':
+        raise RuntimeError('Browser files could not be read. The previous browser revision is still available.')
+    if result.get('url') != current.get('url'):
+        raise RuntimeError('The tunnel URL changed while applying the update. Check remote --status.')
+    return 'Browser assets updated. The tunnel URL is unchanged. Reload the viewer to use them.'
+
+
+def repository_update(progress=None, *, output=None):
+    return updater.update(ROOT, running=bool(control(ROOT)), progress=progress, output=output)
 
 def main():
     parser = argparse.ArgumentParser(
         description='Mac browser remote desktop. With no arguments, open the menu or print status.')
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--version', action='store_true', help='Show the installed Mac version')
     group.add_argument('--status', action='store_true')
+    group.add_argument('--diagnose', action='store_true', help='Show shareable video diagnostics without starting')
     group.add_argument('--stop', action='store_true')
     group.add_argument('--start', action='store_true',
         help='Start in the background (TunnelRunner first, with Serveo fallback) or show the current URL')
@@ -287,9 +413,11 @@ def main():
     group.add_argument('--foreground', action='store_true')
     group.add_argument('--set-key', nargs='?', const='', default=None, metavar='KEY',
         help='Paste or pass the access key Nick sent you')
+    group.add_argument('--set-password', action='store_true', help='Set the gateway password using a hidden prompt')
+    group.add_argument('--update', action='store_true', help='Reload browser assets without changing the tunnel URL')
     group.add_argument('--check-updates', action='store_true', help='Check GitHub for Mac updates')
     group.add_argument('--upgrade', action='store_true', help='Install the latest Mac version from GitHub')
-    parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
+    group.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     tunnels = parser.add_mutually_exclusive_group()
     tunnels.add_argument('--serveo', dest='tunnel', action='store_const', const='serveo',
         help='Force Serveo for a new session')
@@ -301,22 +429,34 @@ def main():
         help='Compatibility flag for the default TunnelRunner mode (*.personal.serverregister.link)')
     parser.set_defaults(tunnel=DEFAULT_TUNNEL)
     args = parser.parse_args()
+    if args.version:
+        project = json.loads((ROOT / 'project.json').read_text(encoding='utf-8'))
+        print(f"{project['name']} {project['version']}")
+        return 0
     os.umask(0o077)
-    (ROOT / 'logs').mkdir(mode=0o700, exist_ok=True)
-    logging.basicConfig(filename=ROOT / 'logs/launch.log', level=logging.INFO,
-        format='%(asctime)s %(levelname)s %(message)s')
     if args.check:
         state = asyncio.run(ensure_host(ROOT)); print(json.dumps(state, indent=2))
         return 0 if state.get('ready') else 2
     if args.set_key is not None:
         print(access.prompt_and_save_key(ROOT, text=args.set_key or None)); return 0
+    if args.set_password:
+        print(set_password()); return 0
+    if args.diagnose:
+        print(json.dumps(diagnostics(), indent=2)); return 0
+    if args.update:
+        print(update_background()); return 0
     if args.check_updates:
         info = updater.check_updates(ROOT)
         print(f"Mac updates available: {info['behind']}" if info['behind'] else 'Mac version is up to date.')
         return 0
     if args.upgrade:
-        print(updater.update(ROOT, running=bool(control(ROOT)))); return 0
+        def progress(step, label):
+            print(update_bar(step, label), flush=True)
+        print(update_bar(4, repository_update(progress)), flush=True); return 0
     if args.worker or args.foreground:
+        (ROOT / 'logs').mkdir(mode=0o700, exist_ok=True)
+        logging.basicConfig(filename=ROOT / 'logs/launch.log', level=logging.INFO,
+            format='%(asctime)s %(levelname)s %(message)s')
         require_key()
         if args.foreground:
             print('Mac Remote Desktop — starting. Ctrl+C to stop.', flush=True)
@@ -331,7 +471,9 @@ def main():
         start_background(args.tunnel); return 0
     if args.restart:
         stop_background(); start_background(args.tunnel); return 0
-    run_menu('Mac Remote Desktop', menu_status, lambda: start_background(args.tunnel), stop_background)
+    run_menu('Mac Remote Desktop', menu_status,
+             lambda *, output: start_background(args.tunnel, output=output), stop_background,
+             update=repository_update, update_check=lambda: updater.check_updates(ROOT)['behind'])
     return 0
 
 if __name__ == '__main__':

@@ -9,7 +9,7 @@ from mac_remote import updater
 
 
 def git(root, *args):
-    return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+    return subprocess.check_output(['git', '-C', str(root), *args], text=True, timeout=15).strip()
 
 
 class MacUpdaterTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class MacUpdaterTests(unittest.TestCase):
             (self.publisher / package / 'app.py').write_text('version = 1\n')
         (self.publisher / 'mac/project.json').write_text(json.dumps(
             {'repository': str(self.origin), 'branch': 'main'}))
-        (self.publisher / '.gitignore').write_text('mac/config/\n')
+        (self.publisher / '.gitignore').write_text('mac/config/\nmac/logs/\n')
         git(self.publisher, 'add', '.')
         git(self.publisher, 'commit', '-q', '-m', 'initial')
         git(self.publisher, 'remote', 'add', 'origin', str(self.origin))
@@ -74,6 +74,20 @@ class MacUpdaterTests(unittest.TestCase):
     def test_native_change_mentions_rebuild(self):
         self.publish('mac/Sources/x.swift', '// x\n')
         self.assertIn('build_and_run.sh', updater.update(self.root))
+
+    def test_upgrade_does_not_overwrite_an_ignored_private_file(self):
+        path = self.root / 'config/private.txt'
+        path.parent.mkdir()
+        path.write_text('private')
+        incoming = self.publisher / 'mac/config/private.txt'
+        incoming.parent.mkdir()
+        incoming.write_text('incoming')
+        git(self.publisher, 'add', '-f', 'mac/config/private.txt')
+        git(self.publisher, 'commit', '-qm', 'add conflicting file')
+        git(self.publisher, 'push', '-q', 'origin', 'main')
+        with self.assertRaisesRegex(RuntimeError, 'Git update failed'):
+            updater.update(self.root)
+        self.assertEqual(path.read_text(), 'private')
 
     def test_requires_clone_and_matching_origin(self):
         with self.assertRaisesRegex(RuntimeError, 'Git clone'):

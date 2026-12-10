@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import TCPConnector, web
 
-from .gateway import create_app
+from .gateway import BrowserFiles, create_app
 from .native import ensure_host
 from .resolver import wait_for_login
 
@@ -93,7 +93,11 @@ async def run_direct(root, runtime, password):
         raise RuntimeError('Native Mac host did not respond within 15 seconds.') from None
     runtime.publish(host=host)
 
-    runner = web.AppRunner(create_app(root, password, tunnel='direct'), access_log=None, shutdown_timeout=3)
+    browser_files = BrowserFiles(root)
+    runtime.reload_web = browser_files.reload
+    runtime.publish(live_updates=True)
+    runner = web.AppRunner(create_app(root, password, tunnel='direct', browser_files=browser_files),
+                           access_log=None, shutdown_timeout=3)
     await runner.setup()
     route = {}
     try:

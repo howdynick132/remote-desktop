@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import stat
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -64,6 +65,15 @@ class LaunchMenuTests(unittest.TestCase):
             self.assertEqual(menu.call_args.args[0], 'Mac Remote Desktop')
             spawn.assert_not_called()
 
+    def test_version_reads_installed_project_metadata(self):
+        (launch.ROOT / 'project.json').write_text(
+            '{"name": "Mac Remote Desktop", "version": "1.2.3"}')
+        with patch('sys.argv', ['launch.py', '--version']), \
+                patch.object(launch, 'control') as control, redirect_stdout(StringIO()) as output:
+            self.assertEqual(launch.main(), 0)
+        self.assertEqual(output.getvalue().strip(), 'Mac Remote Desktop 1.2.3')
+        control.assert_not_called()
+
     def test_explicit_start(self):
         with patch('sys.argv', ['launch.py', '--start']), patch.object(launch, 'start_background') as start:
             self.assertEqual(launch.main(), 0)
@@ -124,6 +134,48 @@ class LaunchMenuTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'cleanup pending'):
                 launch.main()
             start.assert_not_called()
+
+    def test_diagnostics_only_returns_shareable_fields(self):
+        root = launch.ROOT
+        (root / 'logs').mkdir()
+        (root / 'logs/connection-diagnostics.log').write_text(
+            '2026-12-10 01:02:03 {"event":"client.decoder-error","message":"private.example"}\n')
+        with patch.object(launch, 'control', return_value={
+            'phase': 'running', 'tunnel': 'direct', 'url': 'https://private.example',
+        }), patch.object(launch, 'native_status', new_callable=AsyncMock, return_value={
+            'ready': False, 'screenRecording': True, 'message': 'private.example',
+        }), patch('sys.argv', ['launch.py', '--diagnose']), redirect_stdout(StringIO()) as output:
+            self.assertEqual(launch.main(), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['recentVideoEvents'], ['client.decoder-error'])
+        self.assertEqual(result['native'], {'ready': False, 'screenRecording': True})
+        self.assertNotIn('private.example', output.getvalue())
+
+    def test_set_password_preserves_other_settings_and_uses_owner_permissions(self):
+        config = launch.ROOT / 'config/private.txt'
+        config.parent.mkdir()
+        config.write_text('# keep\nother=value\ngateway_password=old-password\n')
+        config.chmod(0o644)
+        launch.set_password(lambda: ('new=password', 'new=password'))
+        self.assertEqual(config.read_text(), '# keep\nother=value\ngateway_password=new=password\n')
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+        self.assertEqual(launch.password(), 'new=password')
+        with self.assertRaisesRegex(RuntimeError, 'did not match'):
+            launch.set_password(lambda: ('one-password', 'other-password'))
+        self.assertEqual(launch.password(), 'new=password')
+
+    def test_set_password_refuses_while_bridge_lock_is_held(self):
+        lock = background.InstanceLock(launch.ROOT)
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.close)
+        with self.assertRaisesRegex(RuntimeError, 'Stop the bridge first'):
+            launch.set_password(lambda: self.fail('Password input should not be requested'))
+
+    def test_old_session_is_left_running_without_sending_an_update(self):
+        with patch.object(launch, 'control', return_value={'phase': 'running'}) as request:
+            with self.assertRaisesRegex(RuntimeError, 'predates live updates'):
+                launch.update_background()
+            request.assert_called_once_with(launch.ROOT)
 
 
 class StartupFallbackTests(unittest.IsolatedAsyncioTestCase):

@@ -54,12 +54,12 @@ def control(root: Path, operation="status") -> dict | None:
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/{operation}",
         headers={"Authorization": "Bearer " + token},
-        method="POST" if operation == "stop" else "GET",
-        data=b"" if operation == "stop" else None,
+        method="POST" if operation in {"stop", "update"} else "GET",
+        data=b"" if operation in {"stop", "update"} else None,
     )
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-        with opener.open(request, timeout=2) as response:
+        with opener.open(request, timeout=10 if operation == "update" else 2) as response:
             result = json.loads(response.read(65536))
         if not isinstance(result, dict) or result.get("instance") != saved.get("instance"):
             return None
@@ -108,6 +108,7 @@ class BridgeRuntime:
         self.lock = InstanceLock(root)
         self.stop_event = asyncio.Event()
         self.runner = None
+        self.reload_web = None
         started = now()
         self.cutoff = next_cutoff(started)
         self.state = {
@@ -143,9 +144,19 @@ class BridgeRuntime:
             self.request_stop("Stopped from launch.py --stop")
             return await status(request)
 
+        async def update(request):
+            if self.state["phase"] != "running" or self.reload_web is None:
+                raise web.HTTPConflict()
+            try:
+                self.reload_web()
+            except (OSError, ValueError):
+                return web.json_response({**self.public_state(), "update_state": "failed"})
+            return web.json_response({**self.public_state(), "update_state": "applied"})
+
         app = web.Application(middlewares=[auth], client_max_size=1024)
         app.router.add_get("/status", status)
         app.router.add_post("/stop", stop)
+        app.router.add_post("/update", update)
         self.runner = web.AppRunner(app, access_log=None)
         try:
             await self.runner.setup()
@@ -224,7 +235,7 @@ def spawn_detached(command: list[str], root: Path) -> subprocess.Popen:
             ) from exc
 
 
-def wait_ready(root: Path, process, previous_instance=None, timeout=330) -> dict:
+def wait_ready(root: Path, process, previous_instance=None, timeout=330, *, on_fallback=None) -> dict:
     # Direct registration, TLS and cleanup can use most of the wait before Serveo starts.
     deadline = time.monotonic() + timeout
     reported_fallback = False
@@ -232,7 +243,10 @@ def wait_ready(root: Path, process, previous_instance=None, timeout=330) -> dict
         status = control(root)
         saved = status or read_state(root)
         if not reported_fallback and saved.get("instance") != previous_instance and saved.get("fallback_notice"):
-            print(saved["fallback_notice"], flush=True)
+            if on_fallback is None:
+                print(saved["fallback_notice"], flush=True)
+            else:
+                on_fallback(saved["fallback_notice"])
             reported_fallback = True
         if status and status["phase"] == "running":
             return status

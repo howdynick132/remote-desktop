@@ -5,9 +5,9 @@ import struct
 import unittest
 from unittest.mock import patch
 from aiohttp.test_utils import TestClient, TestServer
-from mac_remote.gateway import Gate, create_app
+from mac_remote.gateway import BrowserFiles, Gate, create_app
 from mac_remote.native import packet
-from mac_remote.background import next_cutoff, InstanceLock, BridgeRuntime
+from mac_remote.background import control, next_cutoff, InstanceLock, BridgeRuntime
 from datetime import datetime
 import tempfile
 import hashlib
@@ -53,6 +53,35 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_gate(self):
         response = await self.client.get('/desktop', allow_redirects=False)
         self.assertEqual(response.status, 302)
+
+    async def test_live_browser_update_preserves_auth_and_url(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        browser = root / 'web'
+        browser.mkdir()
+        (browser / 'login.html').write_text('<form>{{ERROR}}</form>')
+        page = browser / 'desktop.html'
+        page.write_text('before')
+        files = BrowserFiles(root)
+        runtime = BridgeRuntime(root)
+        self.assertTrue(await runtime.open())
+        self.addAsyncCleanup(runtime.close)
+        runtime.reload_web = files.reload
+        runtime.publish(live_updates=True)
+        runtime.ready('https://fixture.invalid')
+        async with TestClient(TestServer(create_app(root, 'abcdefgh', backend=Backend, browser_files=files))) as client:
+            login = await client.post('/login', data={'password': 'abcdefgh'},
+                headers={'Origin': str(client.make_url('')).rstrip('/')}, allow_redirects=False)
+            self.assertEqual(login.status, 302)
+            page.write_text('after')
+            self.assertEqual(await (await client.get('/desktop')).text(), 'before')
+            result = await asyncio.to_thread(control, root, 'update')
+            self.assertEqual(result['update_state'], 'applied')
+            self.assertEqual(result['url'], 'https://fixture.invalid')
+            self.assertEqual(await (await client.get('/desktop')).text(), 'after')
+            page.unlink()
+            result = await asyncio.to_thread(control, root, 'update')
+            self.assertEqual(result['update_state'], 'failed')
+            self.assertEqual(await (await client.get('/desktop')).text(), 'after')
     async def test_three_attempts_keep_form(self):
         for expected in [401, 401, 429]:
             response = await self.login('wrong')

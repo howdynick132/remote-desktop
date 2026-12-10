@@ -48,16 +48,18 @@ remote                   # Open the arrow-key menu or print status
 remote --start           # Try TunnelRunner first, or show the current URL
 remote --restart         # Stop cleanly, then try TunnelRunner for a fresh URL
 remote --status
+remote --diagnose        # Shareable capture and viewer diagnostics
 remote --stop
+remote --set-password    # Set the browser login password with a hidden prompt
 remote --start --serveo  # Force Serveo for a new session
 remote --restart --serveo # Switch a running bridge to Serveo
 ```
 
 From the repository root, `python3 launch.py` and `python3 launch.py --start` also work.
 
-The menu displays Active/Inactive and the current URL, refreshing automatically.
-Inactive: Start / Restart / Close. Active: Stop / Restart / Close. Close (also Esc/Q/Ctrl+C)
-exits only the menu; the detached worker survives terminal/SSH closure. Stop ends
+The menu refreshes the current URL and bridge status. Use the arrow keys and Enter
+to select Start or Stop, Restart, Update, or Close. Esc, Q, and Ctrl+C close the
+menu while the detached worker continues running. Stop ends
 remote access; Restart waits for cleanup before getting a new URL. Noninteractive
 invocations print status without starting anything; use `--start` for automation.
 Serveo and Cloudflare wait for the gateway login form through the public HTTPS URL before reporting Running.
@@ -161,10 +163,17 @@ Starting needs a personal access key from Nick; without one it prints
 `Missing key. Ask Nick for an access key.` Paste the key with
 `remote --set-key`. See [../docs/ACCESS-KEYS.md](../docs/ACCESS-KEYS.md).
 
-This folder shares a repository with the Windows version (`../windows`). From a
-clone, `remote --check-updates` and `remote --upgrade`
-fast-forward `main` only when `mac/` (or the shared `access/` list) changed.
-Upgrade refuses local commits, uncommitted changes and a running bridge.
+Run `remote --set-password` in an interactive terminal with the bridge stopped.
+The password applies on the next start.
+
+`remote --update` reloads the checkout's browser files in an active bridge,
+keeping the same URL. Reload the viewer to use the new files. This command requires
+a bridge started with live browser update support.
+
+The menu’s Update action and `remote --upgrade` install code from GitHub. Run
+`remote --check-updates` to check first. An upgrade fast-forwards `main` when
+`mac/` or the shared `access/` list changed. It requires a clean checkout and
+a stopped bridge, and reports any native rebuild or dependency setup needed.
 
 ```sh
 git clone https://github.com/howdynick132/remote-desktop.git

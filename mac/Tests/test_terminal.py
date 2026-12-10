@@ -16,10 +16,10 @@ class MenuTests(unittest.TestCase):
             def draw(self, frame): frames.append(frame)
             def read_key(self, timeout): return next(events)
         events = iter(keys)
-        def start():
+        def start(*, output):
             calls.append('start')
             state.update(phase='running', url='https://new.trycloudflare.com')
-        def stop():
+        def stop(*, output):
             calls.append('stop')
             if fail_stop:
                 raise RuntimeError('cleanup failed')
@@ -31,22 +31,22 @@ class MenuTests(unittest.TestCase):
     def test_open_inactive_and_close_does_not_start(self):
         state, calls, frames = self.exercise(['close'])
         self.assertEqual(calls, ['terminal-restored'])
-        self.assertIn('Status: INACTIVE', frames[0])
-        self.assertIn('> Start', frames[0])
+        self.assertIn('Inactive', frames[0])
+        self.assertIn('[Start]', frames[0])
 
     def test_active_close_preserves_worker_and_url(self):
         state, calls, frames = self.exercise(['down', 'down', 'enter'],
             {'phase': 'running', 'url': 'https://existing.trycloudflare.com'})
         self.assertEqual(calls, ['terminal-restored'])
         self.assertEqual(state['phase'], 'running')
-        self.assertIn('Status: ACTIVE', frames[0])
+        self.assertIn('Active', frames[0])
         self.assertIn('https://existing.trycloudflare.com', frames[0])
 
     def test_start_then_stop_then_close(self):
         state, calls, frames = self.exercise(['enter', 'enter', 'up', 'enter'])
         self.assertEqual(calls, ['start', 'stop', 'terminal-restored'])
         self.assertEqual(state['phase'], 'stopped')
-        self.assertTrue(any('Status: ACTIVE' in frame for frame in frames))
+        self.assertTrue(any('Active' in frame for frame in frames))
 
     def test_restart_waits_for_stop_before_start(self):
         state, calls, _ = self.exercise(['down', 'enter', 'close'], {'phase': 'running'})
@@ -56,7 +56,7 @@ class MenuTests(unittest.TestCase):
         _, calls, frames = self.exercise(['down', 'enter', 'close'],
                                         {'phase': 'running'}, fail_stop=True)
         self.assertEqual(calls, ['stop', 'terminal-restored'])
-        self.assertIn('Error: cleanup failed', frames[-1])
+        self.assertIn('cleanup failed', frames[-1])
 
     def test_up_wraps_to_close(self):
         _, calls, _ = self.exercise(['up', 'enter'])
@@ -83,8 +83,8 @@ class MenuTests(unittest.TestCase):
 
     def test_key_sequences(self):
         for sequence, expected in [(['\x1b', '[', 'A'], 'up'),
-                (['\x1b', 'O', 'B'], 'down'), (['\xe0', 'H'], 'up'),
-                (['\x00', 'P'], 'down'), (['\x1b', None], 'close'),
+                (['\x1b', 'O', 'B'], 'down'), (['\x1b', 'O', 'D'], 'left'),
+                (['\x1b', '[', 'C'], 'right'), (['\x1b', None], 'close'),
                 (['\r'], 'enter'), (['\x04'], 'close')]:
             with self.subTest(sequence=sequence), patch.object(Terminal, 'character', side_effect=sequence):
                 self.assertEqual(Terminal().read_key(), expected)
