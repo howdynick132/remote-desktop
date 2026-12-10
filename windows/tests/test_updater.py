@@ -324,12 +324,26 @@ def test_menu_restores_terminal_before_dependency_handoff_exits():
         def draw(self, frame): pass
         def discard_input(self): pass
         def read_key(self, timeout): return next(events)
-    def handoff(progress):
+    def handoff(progress, *, output):
         raise DependencyUpdateStarted()
     with pytest.raises(DependencyUpdateStarted):
         run_menu('Remote', lambda:{'phase':'stopped'}, lambda:None, lambda:None,
             update=handoff, terminal_factory=Terminal, interactive=True)
     assert restored == [True]
+
+
+def test_git_transfer_shows_only_real_counts_from_carriage_return_progress():
+    import sys
+    from pre_vnc.updater import _git_receiving
+
+    received = []
+    command = [sys.executable, '-c',
+               "import sys; sys.stderr.write('remote: https://example.test/private\\n'"
+               "'Receiving objects:  25% (2/8)\\rReceiving objects:  25% (2/8)\\r'"
+               "'Unpacking objects: 100% (8/8), done.\\n')"]
+    result = _git_receiving(command, {}, received.append)
+    assert result.returncode == 0
+    assert received == [(2, 8), (8, 8)]
 
 
 def test_installer_preflight_blocks_live_worker_without_aiohttp(tmp_path, monkeypatch):

@@ -130,7 +130,8 @@ def verify(old_zip, new_zip):
             thread.start()
             try:
                 menu = run(cmd + ["remote"])
-                assert "Up/Down + Enter" in menu and "Update" in menu and "Status: ACTIVE" in menu
+                assert "ssh -t" in menu and "--upgrade" in menu and "Status: ACTIVE" in menu
+                assert menu.count("URL:") == 1
                 for view in (menu, run(ps + ["-Command", "remote --status"])):
                     assert "https://current.example.invalid" in view and "stale-fixture" not in view
             finally:

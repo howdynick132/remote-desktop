@@ -77,21 +77,35 @@ def forward_to_project_python() -> int:
         if updated:
             from importlib import reload
             updater = reload(updater)
-        from pre_vnc.terminal import dependency_update_screen, update_bar
+        from pre_vnc.terminal import dependency_update_screen, interactive_terminal, update_bar
+        resume_command = [str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), "--resume-bridge"]
+        child_env = {**os.environ, LAUNCH_CHILD: "1"}
+        marker = PROJECT_ROOT / "logs/runtime/restart-after-update.json"
         try:
-            if not sys.argv[1:] and sys.stdin.isatty() and sys.stdout.isatty():
-                dependency_update_screen('PC Remote Desktop',
-                    lambda **options: updater.finish_pending_dependency_install(PROJECT_ROOT, **options))
+            if not sys.argv[1:] and interactive_terminal():
+                resume_warning = ''
+
+                def install_and_resume(*, progress, output):
+                    nonlocal resume_warning
+                    updater.finish_pending_dependency_install(PROJECT_ROOT, progress=progress, output=output)
+                    if marker.is_file():
+                        progress(4, 'Restarting the bridge')
+                        resumed = subprocess.run(resume_command, env=child_env, stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.PIPE, text=True, errors='replace')
+                        if resumed.returncode:
+                            resume_warning = resumed.stderr.strip() or 'Could not restart the bridge.'
+
+                dependency_update_screen('PC Remote Desktop', install_and_resume)
+                if resume_warning:
+                    print(resume_warning, file=sys.stderr, flush=True)
             else:
                 updater.finish_pending_dependency_install(PROJECT_ROOT,
                     progress=lambda step, label: print(update_bar(step, label), flush=True))
+                if marker.is_file():
+                    subprocess.run(resume_command, env=child_env)
         except (RuntimeError, OSError) as exc:
             print(f"Update failed: {exc}", file=sys.stderr, flush=True)
             return 1
-        if (PROJECT_ROOT / "logs/runtime/restart-after-update.json").is_file():
-            # The update stopped a running bridge; bring it back on the new code.
-            subprocess.run([str(VENV_PYTHON), str(PROJECT_ROOT / "launch.py"), "--resume-bridge"],
-                           env={**os.environ, LAUNCH_CHILD: "1"})
         if sys.argv[1:]:
             if sys.argv[1:] == ["--start"]:
                 updated = True
@@ -817,21 +831,24 @@ def show_status(status, already=False):
         print("Error: " + status["error"], flush=True)
 
 
-def stop_background(root: Path):
+def stop_background(root: Path, *, output=None):
     status = control(root, "stop")
     if not status:
         if legacy_status(root):
             raise ConfigurationError("The old foreground bridge must be stopped once in its original terminal with Ctrl+C.")
-        print("Bridge is not running.", flush=True)
+        if output is None:
+            print("Bridge is not running.", flush=True)
         return
-    print("Stopping the bridge and restoring displays...", flush=True)
+    if output is None:
+        print("Stopping the bridge and restoring displays...", flush=True)
     deadline = time.monotonic() + 190
     while time.monotonic() < deadline:
         latest = read_state(root)
         if latest.get("instance") == status["instance"] and latest.get("phase") in {"stopped", "failed"}:
             if latest.get("error"):
                 raise ConfigurationError(latest["error"])
-            print("Stopped. Tunnel, gateway, login capture and video lease are closed.", flush=True)
+            if output is None:
+                print("Stopped. Tunnel, gateway, login capture and video lease are closed.", flush=True)
             return
         time.sleep(0.2)
     raise ConfigurationError("Cleanup is still pending. Check logs/background.log and logs/launch.log.")
@@ -871,20 +888,32 @@ def set_password(root: Path, reader=None) -> str:
     return "Saved. The VNC password and the remote desktop login are now the new password." + note
 
 
-def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
+def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, *, output=None):
+    def fallback(notice):
+        if output is None:
+            print(notice, flush=True)
+        else:
+            output(notice)
+
     status = control(root) or legacy_status(root)
     if status:
         if status['phase'] == 'starting':
-            print('Getting URL...', flush=True)
-            status = wait_ready(root, None, on_fallback=lambda notice: print(notice, flush=True))
+            if output is None:
+                print('Getting URL...', flush=True)
+            status = wait_ready(root, None, on_fallback=fallback)
         if status['phase'] == 'stopping':
             raise ConfigurationError('Bridge is still stopping. Wait for cleanup before starting.')
-        show_status(status, already=True)
+        if output is None:
+            show_status(status, already=True)
         return
     require_key(root)
     require_dependencies_ready(root)
-    repair_installation(root)
-    print('Starting bridge in background. Getting URL...', flush=True)
+    if output is None:
+        repair_installation(root)
+        print('Starting bridge in background. Getting URL...', flush=True)
+    else:
+        repair_installation(root, output=output)
+        output('Waiting for the tunnel')
     previous = read_state(root).get('instance')
     command = [str(VENV_PYTHON), str(root / 'launch.py'), '--worker']
     if skip_ultravnc:
@@ -892,19 +921,23 @@ def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
     if tunnel != DEFAULT_TUNNEL:
         command.append(f'--{tunnel}')
     child = spawn_detached(command, root)
-    show_status(wait_ready(root, child, previous, on_fallback=lambda notice: print(notice, flush=True)))
+    status = wait_ready(root, child, previous, on_fallback=fallback)
+    if output is None:
+        show_status(status)
 
 
 def menu_status(root):
-    return control(root) or legacy_status(root) or {
-        'phase': 'stopped', 'error': read_state(root).get('error'),
-    }
+    current = control(root) or legacy_status(root)
+    if current:
+        return current
+    error = read_state(root).get('error')
+    return {'phase': 'failed' if error else 'stopped', 'error': error}
 
 
-def update_background(root: Path):
+def update_background(root: Path, *, output=None):
     from pre_vnc.background import push_update
     try:
-        push_update(root, request=control)
+        push_update(root, request=control, output=output)
     except RuntimeError as exc:
         raise ConfigurationError(str(exc)) from exc
 
@@ -912,17 +945,17 @@ def update_background(root: Path):
 RESTART_MARKER = "logs/runtime/restart-after-update.json"
 
 
-def resume_bridge(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL) -> bool:
+def resume_bridge(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, **display) -> bool:
     """Start the bridge again after an update stopped it. Idempotent."""
     marker = root / RESTART_MARKER
     if not marker.is_file():
         return False
     marker.unlink(missing_ok=True)
-    start_background(root, skip_ultravnc, tunnel)
+    start_background(root, skip_ultravnc, tunnel, **display)
     return True
 
 
-def repository_update(root: Path, check_only=False, *, progress=None,
+def repository_update(root: Path, check_only=False, *, progress=None, output=None,
                       skip_ultravnc=False, tunnel=DEFAULT_TUNNEL):
     from pre_vnc.updater import RestartRequired, check_updates, update
     if check_only:
@@ -936,9 +969,10 @@ def repository_update(root: Path, check_only=False, *, progress=None,
     if current.get('phase') in {'running','starting','legacy'} and not current.get('live_updates'):
         raise ConfigurationError('Stop this older bridge before updating; it cannot safely apply live updates.')
     active = current.get('phase') in {'running','starting'}
+    display = {'output': output} if output is not None else {}
     try:
         return update(root, active=active,
-                      apply_live=lambda: update_background(root), progress=progress)
+                      apply_live=lambda: update_background(root, **display), progress=progress, **display)
     except RestartRequired:
         pass
     # The release changes files a running bridge is using. Stop it, install,
@@ -947,16 +981,16 @@ def repository_update(root: Path, check_only=False, *, progress=None,
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text('{"restart": true}\n')
     try:
-        stop_background(root)
-        message = update(root, active=False, apply_live=None, progress=progress)
+        stop_background(root, **display)
+        message = update(root, active=False, apply_live=None, progress=progress, **display)
     except DependencyUpdateStarted:
         # The launcher finishes the dependency step, then resumes the bridge.
         raise
     except BaseException:
-        resume_bridge(root, skip_ultravnc, tunnel)
+        resume_bridge(root, skip_ultravnc, tunnel, **display)
         raise
-    resume_bridge(root, skip_ultravnc, tunnel)
-    return message + ' The bridge was restarted (new URL).'
+    resume_bridge(root, skip_ultravnc, tunnel, **display)
+    return message + (' The bridge was restarted (new URL).' if output is None else ' Bridge restarted.')
 
 
 def main() -> None:
@@ -1046,12 +1080,13 @@ def main() -> None:
         else:
             message = ''
             if os.environ.pop(UPDATE_COMPLETED, None) == '1':
-                message = update_bar(4, 'Update complete. Dependencies verified; preferences kept.')
+                message = 'Update complete. Dependencies verified.'
             run_menu('PC Remote Desktop', lambda: menu_status(root),
-                     lambda: start_background(root, args.skip_ultravnc_preflight, args.tunnel),
-                     lambda: stop_background(root), message=message,
-                     update=lambda progress: repository_update(
-                         root, progress=progress, skip_ultravnc=args.skip_ultravnc_preflight,
+                     lambda *, output: start_background(
+                         root, args.skip_ultravnc_preflight, args.tunnel, output=output),
+                     lambda *, output: stop_background(root, output=output), message=message,
+                     update=lambda progress, *, output: repository_update(
+                         root, progress=progress, output=output, skip_ultravnc=args.skip_ultravnc_preflight,
                          tunnel=args.tunnel))
     except DependencyUpdateStarted:
         raise SystemExit(DEPENDENCY_HANDOFF_EXIT) from None

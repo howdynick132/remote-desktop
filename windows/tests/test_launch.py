@@ -353,6 +353,7 @@ def test_interactive_dependency_handoff_returns_to_menu_in_same_terminal(monkeyp
         events.append(('installed-and-verified', root))
 
     monkeypatch.setattr(launch.sys, 'argv', ['launch.py'])
+    monkeypatch.setenv('TERM', 'xterm')
     monkeypatch.setattr(launch.sys.stdin, 'isatty', lambda: True)
     monkeypatch.setattr(launch.sys.stdout, 'isatty', lambda: True)
     monkeypatch.setattr(launch.subprocess, 'Popen', spawn)
@@ -386,6 +387,26 @@ def test_default_launch_opens_menu_without_starting(monkeypatch):
     monkeypatch.setattr('launch.spawn_detached', lambda *args: pytest.fail('Opening menu spawned worker'))
     main()
     assert menus[0][0] == 'PC Remote Desktop'
+
+
+def test_menu_start_reports_progress_without_printing_a_second_url(monkeypatch, tmp_path, capsys):
+    import launch
+
+    notices = []
+    monkeypatch.setattr(launch, 'control', lambda root: None)
+    monkeypatch.setattr(launch, 'legacy_status', lambda root: None)
+    monkeypatch.setattr(launch, 'require_dependencies_ready', lambda root: None)
+    monkeypatch.setattr(launch, 'repair_installation', lambda root, *, output: output('Checking installation'))
+    monkeypatch.setattr(launch, 'spawn_detached', lambda command, root: object())
+
+    def ready(root, child, previous, *, on_fallback):
+        on_fallback('Trying the backup connection')
+        return {'phase': 'running', 'url': 'https://fixture.example.test'}
+
+    monkeypatch.setattr(launch, 'wait_ready', ready)
+    launch.start_background(tmp_path, output=notices.append)
+    assert notices == ['Checking installation', 'Waiting for the tunnel', 'Trying the backup connection']
+    assert capsys.readouterr().out == ''
 
 
 def test_explicit_restart_stops_before_starting(monkeypatch):

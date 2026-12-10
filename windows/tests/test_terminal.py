@@ -4,7 +4,7 @@ import unittest
 import time
 from unittest.mock import patch
 
-from pre_vnc.terminal import Terminal, dependency_update_screen, menu_actions, render, run_menu
+from pre_vnc.terminal import ANSI, Progress, Terminal, cell_width, dependency_update_screen, menu_actions, render, run_menu
 
 
 class MenuTests(unittest.TestCase):
@@ -17,10 +17,10 @@ class MenuTests(unittest.TestCase):
             def draw(self, frame): frames.append(frame)
             def read_key(self, timeout): return next(events)
         events = iter(keys)
-        def start():
+        def start(*, output):
             calls.append('start')
             state.update(phase='running', url='https://new.trycloudflare.com')
-        def stop():
+        def stop(*, output):
             calls.append('stop')
             if fail_stop:
                 raise RuntimeError('cleanup failed')
@@ -32,22 +32,23 @@ class MenuTests(unittest.TestCase):
     def test_open_inactive_and_close_does_not_start(self):
         state, calls, frames = self.exercise(['close'])
         self.assertEqual(calls, ['terminal-restored'])
-        self.assertIn('Status: INACTIVE', frames[0])
-        self.assertIn('> Start', frames[0])
+        self.assertRegex(frames[0], r'Status\s+Inactive')
+        self.assertRegex(frames[0], r'>\s+Start')
 
     def test_active_close_preserves_worker_and_url(self):
         state, calls, frames = self.exercise(['down', 'down', 'enter'],
             {'phase': 'running', 'url': 'https://existing.trycloudflare.com'})
         self.assertEqual(calls, ['terminal-restored'])
         self.assertEqual(state['phase'], 'running')
-        self.assertIn('Status: ACTIVE', frames[0])
+        self.assertRegex(frames[0], r'Status\s+Active')
         self.assertIn('https://existing.trycloudflare.com', frames[0])
 
     def test_start_then_stop_then_close(self):
         state, calls, frames = self.exercise(['enter', 'enter', 'up', 'enter'])
         self.assertEqual(calls, ['start', 'stop', 'terminal-restored'])
         self.assertEqual(state['phase'], 'stopped')
-        self.assertTrue(any('Status: ACTIVE' in frame for frame in frames))
+        self.assertTrue(any('Active' in frame for frame in frames))
+        self.assertFalse(any('Started.' in frame or 'Stopped.' in frame for frame in frames))
 
     def test_restart_waits_for_stop_before_start(self):
         state, calls, _ = self.exercise(['down', 'enter', 'close'], {'phase': 'running'})
@@ -57,7 +58,7 @@ class MenuTests(unittest.TestCase):
         _, calls, frames = self.exercise(['down', 'enter', 'close'],
                                         {'phase': 'running'}, fail_stop=True)
         self.assertEqual(calls, ['stop', 'terminal-restored'])
-        self.assertIn('Error: cleanup failed', frames[-1])
+        self.assertRegex(frames[-1], r'Error\s+cleanup failed')
 
     def test_up_wraps_to_close(self):
         _, calls, _ = self.exercise(['up', 'enter'])
@@ -97,6 +98,45 @@ class MenuTests(unittest.TestCase):
     def test_terminal_control_characters_are_not_rendered(self):
         frame = render('Remote', {'error': '\x1b[2Jbad\nline'}, 0)
         self.assertNotIn('\x1b', frame)
+        self.assertNotIn('[2J', frame)
+
+    def test_resizes_with_one_status_url_and_centered_navigation(self):
+        url = 'https://r1-example.example.test:8444'
+        state = {'phase': 'running', 'url': url, 'stop_at': '2026-12-10T14:45:00'}
+        for cols, rows in [(120, 34), (80, 24), (48, 18), (34, 13), (20, 8), (10, 6)]:
+            for glyphs in (True, False):
+                with self.subTest(cols=cols, rows=rows, glyphs=glyphs):
+                    frame = render('PC Remote Desktop', state, 0, with_update=True,
+                                   size=(cols, rows), color=True, glyphs=glyphs)
+                    self.assertIn('\x1b[', frame)
+                    self.assertEqual(frame.count('Status'), 1)
+                    self.assertEqual(frame.count('URL'), 1)
+                    self.assertLessEqual(len(frame.splitlines()), rows)
+                    self.assertTrue(all(cell_width(line) < cols for line in frame.splitlines()), frame)
+                    plain = ANSI.sub('', frame)
+                    if cols >= 48:
+                        self.assertEqual(plain.count(url), 1)
+                    if cols >= 34:
+                        row = next(line for line in plain.splitlines() if 'Move' in line)
+                        offset = len(row) - len(row.lstrip())
+                        self.assertLessEqual(abs(offset * 2 + len(row.strip()) - (cols - 1)), 2)
+                        self.assertNotIn('Enter', row)
+
+    def test_download_progress_uses_real_samples_and_plain_fallback(self):
+        progress = Progress(0, 'Checking')
+        total = 16 * 2**20
+        progress.report(1, 'Downloading update', (0, total), 'bytes', 1)
+        self.assertNotIn('ETA', ''.join(progress.rows(54, color=False, glyphs=False)))
+        progress.report(1, 'Downloading update', (4 * 2**20, total), 'bytes', 5)
+        frame = render('Remote', {}, 0, size=(75, 20), busy='updating', progress=progress,
+                       color=False, glyphs=False, elapsed=5)
+        self.assertIn('25%', frame)
+        self.assertIn('4.0 / 16.0 MiB', frame)
+        self.assertIn('ETA 12s', frame)
+        self.assertIn('=============---', frame)
+        self.assertNotIn('\x1b', frame)
+        progress.report(2, 'Installing verified program files', None, 'bytes', 5)
+        self.assertNotIn('ETA', ''.join(progress.rows(54, color=False, glyphs=False)))
 
     def test_key_redraw_does_not_repeat_slow_status_probe(self):
         reads, frames = [], []
@@ -126,7 +166,7 @@ class MenuTests(unittest.TestCase):
             def read_key(self, timeout): return next(events)
             def draw(self, frame): frames.append(frame)
             def discard_input(self): actions.append('discard-input')
-        def update(progress):
+        def update(progress, *, output):
             actions.append('update')
             progress(1, 'Downloading update', transfer=(5, 10))
             progress(2, 'Installing verified program files')
@@ -135,10 +175,10 @@ class MenuTests(unittest.TestCase):
                  update=update,
                  terminal_factory=Fake, interactive=True)
         self.assertEqual(actions, ['update', 'discard-input'])
-        self.assertTrue(any('50% downloaded' in frame and 'controls resume' in frame for frame in frames))
-        self.assertTrue(any('Installing verified program files' in frame and '> Update' in frame for frame in frames))
-        self.assertIn('Update [########################] Updated.', frames[-1])
-        self.assertIn('Up/Down + Enter', frames[-1])
+        self.assertTrue(any('50%' in frame and 'Updating' in frame for frame in frames))
+        self.assertTrue(any('Installing verified program files' in frame for frame in frames))
+        self.assertIn('Updated.', frames[-1])
+        self.assertIn('Up / Down', frames[-1])
 
     def test_update_error_returns_to_menu_without_showing_completion(self):
         frames = []
@@ -149,14 +189,40 @@ class MenuTests(unittest.TestCase):
             def read_key(self, timeout): return next(events)
             def draw(self, frame): frames.append(frame)
             def discard_input(self): pass
-        def update(progress):
+        def update(progress, *, output):
             progress(2, 'Verifying package')
             raise RuntimeError('Invalid package')
         run_menu('Remote', lambda: {'phase': 'stopped'}, lambda: None, lambda: None,
                  update=update, terminal_factory=Fake, interactive=True)
-        self.assertIn('Error: Invalid package', frames[-1])
-        self.assertIn('Up/Down + Enter', frames[-1])
-        self.assertFalse(any('########################' in frame for frame in frames))
+        self.assertRegex(frames[-1], r'Error\s+Invalid package')
+        self.assertIn('Up / Down', frames[-1])
+        self.assertFalse(any('=' * 54 in frame for frame in frames))
+
+    def test_busy_spinner_redraws_a_blocking_start_and_discards_old_input(self):
+        frames, calls = [], []
+        events = iter(['enter', 'close'])
+        state = {'phase': 'stopped'}
+
+        class Fake:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read_key(self, timeout): return next(events)
+            def draw(self, frame): frames.append(frame)
+            def discard_input(self): calls.append('discard')
+
+        def start(*, output):
+            output('Waiting for the tunnel')
+            deadline = time.monotonic() + 1
+            while sum('Starting' in frame for frame in frames) < 2 and time.monotonic() < deadline:
+                time.sleep(.02)
+            state.update(phase='running', url='https://fixture.example.test')
+
+        run_menu('Remote', lambda: dict(state), start, self.fail, terminal_factory=Fake, interactive=True)
+        busy = [frame for frame in frames if 'Starting' in frame]
+        self.assertGreaterEqual(len(set(busy)), 2)
+        self.assertTrue(any('Waiting for the tunnel' in frame for frame in busy))
+        self.assertEqual(calls, ['discard'])
+        self.assertEqual(frames[-1].count('https://fixture.example.test'), 1)
 
     def test_dependency_screen_shows_installer_progress_and_retains_failure_output(self):
         frames, events = [], []
@@ -176,7 +242,7 @@ class MenuTests(unittest.TestCase):
         self.assertIn('Installing dependencies', frames[-1])
         self.assertIn('setup could not verify dependencies', stderr.getvalue())
         self.assertNotIn('\x1b', stderr.getvalue())
-        self.assertNotIn('########################', frames[-1])
+        self.assertNotIn('=' * 54, frames[-1])
 
 
 if __name__ == '__main__':

@@ -68,7 +68,7 @@ def control(root: Path, operation="status") -> dict | None:
         return None
 
 
-def push_update(root: Path, *, request=control):
+def push_update(root: Path, *, request=control, output=None):
     """Keep this CLI path independent of reloadable gateway imports."""
     before = request(root)
     if not before or before.get('phase') != 'running':
@@ -77,7 +77,10 @@ def push_update(root: Path, *, request=control):
         raise RuntimeError('This running bridge predates live updates. One initial restart is required; it was left running.')
     if not request(root, 'update'):
         raise RuntimeError('Update was not accepted. The existing bridge was left running.')
-    print('Applying update; keeping the tunnel URL. The viewer may briefly reconnect...', flush=True)
+    if output is None:
+        print('Applying update; keeping the tunnel URL. The viewer may briefly reconnect...', flush=True)
+    else:
+        output('The viewer may briefly reconnect')
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         current = request(root)
@@ -88,7 +91,8 @@ def push_update(root: Path, *, request=control):
         if current.get('update_state') == 'applied' and current.get('revision') != before.get('revision'):
             if current.get('url') != before.get('url'):
                 raise RuntimeError('Unexpected tunnel URL change during update.')
-            print('Update applied. URL unchanged: ' + str(current['url']), flush=True)
+            if output is None:
+                print('Update applied. URL unchanged: ' + str(current['url']), flush=True)
             return
         time.sleep(.2)
     raise RuntimeError('Update still in progress; check --status. The tunnel was not restarted.')

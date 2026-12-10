@@ -498,7 +498,7 @@ def apply_files(root, files, before_write=None, *, initial_access=False, clean_p
     return backup
 
 
-def update_package(root, *, active=False, apply_live=None, install_components=None, get=None, progress=None):
+def update_package(root, *, active=False, apply_live=None, install_components=None, get=None, progress=None, output=None):
     with update_lock(root):
         return _update_package(
             root,
@@ -507,10 +507,11 @@ def update_package(root, *, active=False, apply_live=None, install_components=No
             install_components=install_components,
             get=get,
             progress=progress,
+            output=output,
         )
 
 
-def _update_package(root, *, active=False, apply_live=None, install_components=None, get=None, progress=None):
+def _update_package(root, *, active=False, apply_live=None, install_components=None, get=None, progress=None, output=None):
     from .package_recovery import recover
 
     recover(root, already_locked=True)
@@ -523,6 +524,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
         repair_installation,
         save_install_state,
     )
+    display = {'output': output} if output is not None else {}
 
     if progress:
         progress(0, 'Checking signed release feed')
@@ -530,7 +532,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
     state = install_state(root)
     pending = state.get("pending") or state.get("digest") != dependency_digest(root)
     if not info["behind"] and not pending:
-        repair_installation(root, active=active)
+        repair_installation(root, active=active, **display)
         return "Already up to date."
     plain = info.get("download_plain")
     size = (info["manifest"].get("plain_bytes") if plain else None) or info["manifest"]["encrypted_bytes"]
@@ -601,7 +603,7 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
             "Stop the bridge before this launcher/update-system change. Nothing was replaced."
         )
     if active:
-        repair_installation(root, active=True)
+        repair_installation(root, active=True, **display)
     if progress:
         progress(2, 'Installing verified program files')
     backup = apply_files(
@@ -628,9 +630,9 @@ def _update_package(root, *, active=False, apply_live=None, install_components=N
             "digest"
         ) != dependency_digest(root):
             raise RuntimeError("Dependency verification incomplete; retry Update.")
-        repair_installation(root)
+        repair_installation(root, **display)
         return f"Release updated to {info['version']}. Dependencies verified automatically; preferences kept."
-    repair_installation(root, active=active)
+    repair_installation(root, active=active, **display)
     if active and apply_live:
         if progress:
             progress(3, 'Applying update to the running bridge')
