@@ -38,12 +38,20 @@ const sample = async (page, point, duration, color = marker) => page.evaluate(as
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const alternateApp = Boolean(process.env.RD_PROBE_SECOND_APP);
-    let hiddenSocket, hiddenConnections = 0;
     if (alternateApp) {
-      await page.routeWebSocket(/websockify\?cursor=hidden$/, socket => {
-        socket.connectToServer();
-        hiddenSocket = socket;
-        hiddenConnections++;
+      await page.addInitScript(() => {
+        window.rdProbeHiddenConnections = 0;
+        window.WebSocket = new Proxy(window.WebSocket, {
+          construct(native, arguments_) {
+            const socket = Reflect.construct(native, arguments_);
+            const url = new URL(socket.url);
+            if (url.pathname === '/websockify' && url.searchParams.get('cursor') === 'hidden') {
+              window.rdProbeHiddenSocket = socket;
+              window.rdProbeHiddenConnections++;
+            }
+            return socket;
+          },
+        });
       });
     }
     const command = async (mode, shape) => {
@@ -82,8 +90,8 @@ const sample = async (page, point, duration, color = marker) => page.evaluate(as
     await page.waitForURL('**/desktop');
     const status = page.locator('#status[data-state=connected]');
     const initial = await sample(page, firstPoint, 8000);
-    await status.waitFor();
     console.log('Fixture and cold-hidden capture', JSON.stringify({firstPoint, initial}));
+    await status.waitFor();
     assert(initial.frames > 0, 'no actual Windows fixture pixels');
     const overlay = page.locator('.recovery-host-cursor');
     const cursorButton = page.locator('#cursor-settings');
@@ -141,14 +149,15 @@ const sample = async (page, point, duration, color = marker) => page.evaluate(as
         beforeSwitch, onSecond, returned,
       }));
 
-      const oldConnectionCount = hiddenConnections;
       const oldMarkerCount = await verifyMarker('unlocked');
-      assert(hiddenSocket);
-      await hiddenSocket.close({code:1012,reason:'isolated browser socket test'});
-      for (let attempt = 0; attempt < 70 && hiddenConnections === oldConnectionCount; attempt++) {
-        await page.waitForTimeout(100);
-      }
-      assert(hiddenConnections > oldConnectionCount, 'viewer did not request a replacement hidden socket');
+      const oldConnectionCount = await page.evaluate(() => {
+        if (window.rdProbeHiddenSocket?.readyState !== WebSocket.OPEN) {
+          throw new Error('Expected an open native hidden WebSocket');
+        }
+        window.rdProbeHiddenSocket.close(4001, 'isolated browser socket test');
+        return window.rdProbeHiddenConnections;
+      });
+      await page.waitForFunction(count => window.rdProbeHiddenConnections > count, oldConnectionCount);
       await status.waitFor();
       await verifyMarker('unlocked', oldMarkerCount + 1);
       await waitForMarkerPixels(returnPoint);

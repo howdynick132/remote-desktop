@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -49,11 +50,29 @@ async def main(installer: Path, candidate: Path | None) -> int:
         raise RuntimeError("Use a disposable Windows GitHub-hosted runner.")
     password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8))
     environment = {**os.environ, "RD_PROBE_PASSWORD": password}
-    subprocess.run(power_shell("-Command",
+    use_bootstrap = candidate is not None and os.environ.get("RD_PROBE_INSTALL_VIA_BOOTSTRAP") == "1"
+    boot_environment = {**environment, "RD_PROBE_INSTALLER": str(installer)}
+    bootstrap_command = (
         "& .\\scripts\\bootstrap.ps1 -InstallerPath $env:RD_PROBE_INSTALLER "
-        "-VncPassword (ConvertTo-SecureString $env:RD_PROBE_PASSWORD -AsPlainText -Force)"),
-        env={**environment, "RD_PROBE_INSTALLER": str(installer)}, timeout=100, check=True, cwd=ROOT)
-    if candidate is not None:
+        "-VncPassword (ConvertTo-SecureString $env:RD_PROBE_PASSWORD -AsPlainText -Force)")
+    candidate_hash = None
+    if use_bootstrap:
+        candidate_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        lock_path = ROOT / "config/setup.lock.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        lock["ultravnc_cursor_excluded"] = {"sha256": candidate_hash}
+        lock_path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+        bootstrap_command += " -CursorExcludedVnc $env:RD_PROBE_CANDIDATE"
+        boot_environment["RD_PROBE_CANDIDATE"] = str(candidate)
+    subprocess.run(power_shell("-Command", bootstrap_command), env=boot_environment,
+                   timeout=100, check=True, cwd=ROOT)
+    if use_bootstrap:
+        canonical = Path(os.environ["ProgramFiles"]) / "uvnc bvba" / "UltraVNC" / "winvnc.exe"
+        installed_hash = hashlib.sha256(canonical.read_bytes()).hexdigest()
+        if installed_hash != candidate_hash:
+            raise RuntimeError("Installed UltraVNC checksum differs from the trial candidate.")
+        print(f"Canonical bootstrap hash verified: {installed_hash}", flush=True)
+    elif candidate is not None:
         if not candidate.is_file():
             raise RuntimeError("The isolated patched build was not found.")
         subprocess.run(power_shell("-Command",

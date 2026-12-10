@@ -59,12 +59,13 @@ jobs:
           Copy-Item -LiteralPath vendor/noVNC -Destination "$integration\windows\vendor" -Recurse
           Set-Location "$integration\windows"
           $env:RD_PROBE_REQUIRE_GATEWAY_MARKER = '1'
+          $env:RD_PROBE_INSTALL_VIA_BOOTSTRAP = '1'
           Write-Output ("Testing validated binary " + $manifest.binary_sha256 + " with gateway " + $manifest.gateway_commit)
           $captureLog = "$env:RUNNER_TEMP\rd-vnc-appswitch-output"
           python tests/hosted_vnc_cursor_probe.py "$env:RUNNER_TEMP\rd-ultravnc.exe" "$artifact\winvnc.exe" | Tee-Object -FilePath $captureLog
           $testExit = $LASTEXITCODE
           Get-Content -LiteralPath $captureLog |
-            Where-Object { $_ -match '^(Fixture and cold-hidden capture|Real Windows cursor sample results|Distinct process app switch results|Simulated socket disconnect passed|Windows locked desktop produced|Authenticated RFB marker verified)' } |
+            Where-Object { $_ -match '^(Canonical bootstrap hash verified|Fixture and cold-hidden capture|Real Windows cursor sample results|Distinct process app switch results|Simulated socket disconnect passed|Windows locked desktop produced|Authenticated RFB marker verified)' } |
             Set-Content -LiteralPath "$artifact\validation.log" -Encoding UTF8
           $manifest | Add-Member -NotePropertyName verification_run -NotePropertyValue $env:GITHUB_RUN_ID
           $manifest | ConvertTo-Json | Set-Content -LiteralPath "$artifact\manifest.json" -Encoding ASCII
