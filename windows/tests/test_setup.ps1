@@ -39,6 +39,21 @@ $detectExistingInstallation = ${function:Test-ExistingInstallation}
 $sandbox = Join-Path $project ('.package-cache\setup-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'config') -Force | Out-Null
 $SetupRoot = $sandbox
+$aclAst=$bootstrapAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Set-SecretAcl'},$true)
+Invoke-Expression $aclAst.Extent.Text
+$aclProbe=Join-Path $sandbox 'acl-probe.ini'
+[IO.File]::WriteAllText($aclProbe,'scratch fixture')
+$originalDomain=$env:USERDOMAIN
+try {
+    $env:USERDOMAIN='nonexistent-fixture-domain'
+    Set-SecretAcl $aclProbe
+} finally { $env:USERDOMAIN=$originalDomain }
+$tokenSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl=Get-Acl -LiteralPath $aclProbe
+$grants=@($acl.Access | ForEach-Object {$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value})
+Assert ($acl.AreAccessRulesProtected -and $tokenSid -in $grants) 'capture settings use the current token SID even when shell domain aliases are invalid'
+
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archivePath=Join-Path $sandbox 'installer-fixture.zip'
 $entryName='RemoteDesktop/vendor/installers/pinned-fixture.exe'

@@ -15,7 +15,7 @@ function Set-SecretAcl([string]$Path) {
     $propagation = [System.Security.AccessControl.PropagationFlags]::None
     $readWrite = [System.Security.AccessControl.FileSystemRights]::Read -bor [System.Security.AccessControl.FileSystemRights]::Write
     $identities = @(
-        @([System.Security.Principal.NTAccount]::new($env:USERDOMAIN, $env:USERNAME), $readWrite),
+        @([System.Security.Principal.WindowsIdentity]::GetCurrent().User, $readWrite),
         @([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'), [System.Security.AccessControl.FileSystemRights]::FullControl),
         @([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), [System.Security.AccessControl.FileSystemRights]::FullControl)
     )
