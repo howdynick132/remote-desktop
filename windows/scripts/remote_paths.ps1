@@ -47,6 +47,17 @@ function Get-RemoteSearchDirectories([string[]]$Extra, [string[]]$PathValues, [s
         }
         # Command Prompt also searches local PATH entries relative to its
         # working directory, which may differ from the installer's own directory.
+        if ($directory -match '^(?<drive>[a-z]:)(?<tail>[^:*?"<>|]*)$') {
+            $drive = $Matches['drive']
+            $tail = $Matches['tail']
+            [IO.Path]::GetFullPath($directory)
+            foreach ($base in $bases) {
+                if ($base.StartsWith($drive, [StringComparison]::OrdinalIgnoreCase)) {
+                    [IO.Path]::GetFullPath([IO.Path]::Combine($base, $tail))
+                }
+            }
+            return
+        }
         if ($directory -match '^[\\/]{2}|[:*?"<>|]') { return }
         foreach ($base in $bases) {
             if ($directory -match '^[\\/]') {

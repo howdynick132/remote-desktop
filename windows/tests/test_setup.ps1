@@ -269,21 +269,24 @@ $caller = Join-Path $sandbox 'caller with relative path'
 $relativeToolDir = Join-Path $caller 'old-tools'
 New-Item -ItemType Directory -Path $relativeToolDir -Force | Out-Null
 $relativeAlias = Join-Path $relativeToolDir 'remote.cmd'
-[IO.File]::WriteAllText($relativeAlias, ('@call "{0}\launch.cmd" --foreground %*' -f $retiredApp))
+$callerDrive = [IO.Path]::GetPathRoot($caller).TrimEnd('\')
 $beforePath = $env:Path
 try {
-    $env:Path = "old-tools;$commandDirectory;$beforePath"
-    Push-Location -LiteralPath $caller
-    try {
-        $first = @(& "$env:SystemRoot\System32\where.exe" remote)[0]
-        Assert ($first -eq $relativeAlias) 'CMD can find the stale wrapper through a relative PATH entry'
-    } finally { Pop-Location }
-    & $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -CallerDirectory $caller -SearchPath @('old-tools')
-    Assert ((Get-RemoteWrapperRoot $relativeAlias) -eq $fixtureApp) 'Update finds a relative PATH wrapper from its caller directory'
-    Push-Location -LiteralPath $caller
-    try {
-        Assert ((& "$env:SystemRoot\System32\cmd.exe" /d /c 'remote --status') -eq 'updated --status') 'CMD runs the updated relative PATH wrapper'
-    } finally { Pop-Location }
+    foreach ($entry in 'old-tools', "${callerDrive}old-tools") {
+        [IO.File]::WriteAllText($relativeAlias, ('@call "{0}\launch.cmd" --foreground %*' -f $retiredApp))
+        $env:Path = "$entry;$commandDirectory;$beforePath"
+        Push-Location -LiteralPath $caller
+        try {
+            $first = @(& "$env:SystemRoot\System32\where.exe" remote)[0]
+            Assert ($first -eq $relativeAlias) "CMD finds the stale wrapper through PATH entry $entry"
+        } finally { Pop-Location }
+        & $installCommand -CommandDirectory $commandDirectory -NoPathChange -RepairRegistered -CallerDirectory $caller -SearchPath @($entry)
+        Assert ((Get-RemoteWrapperRoot $relativeAlias) -eq $fixtureApp) "Update finds the wrapper through PATH entry $entry"
+        Push-Location -LiteralPath $caller
+        try {
+            Assert ((& "$env:SystemRoot\System32\cmd.exe" /d /c 'remote --status') -eq 'updated --status') "CMD runs the updated wrapper through PATH entry $entry"
+        } finally { Pop-Location }
+    }
 } finally { $env:Path = $beforePath }
 $rootRelative = $relativeToolDir.Substring([IO.Path]::GetPathRoot($relativeToolDir).Length - 1)
 Assert ($relativeToolDir -in @(Get-RemoteSearchDirectories @() @($rootRelative) @($caller))) 'root-relative PATH is resolved on the caller drive'
