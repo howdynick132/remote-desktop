@@ -42,7 +42,10 @@ async function command(control, state, sequence, mode, shape) {
       const point = JSON.parse(await fs.readFile(state, 'ascii'));
       if (point.sequence === sequence) {
         assert.equal(point.fixtureSession, point.consoleSession, 'capture fixture is outside the active desktop');
-        assert.equal(point.nativePointerVisible, true, 'Windows did not report its system pointer visible at the sample location');
+        assert.equal(point.nativePointerVisible, true, 'Windows system pointer control failed ' + JSON.stringify({
+          flags:point.pointerFlags, actual:point.pointerCoords, expected:point.expectedCoords,
+          mouseMoveAccepted:point.acceptedMove, showCalls:point.showCalls,
+        }));
         return point;
       }
     } catch (error) {
@@ -101,7 +104,7 @@ async function findPointerInDecodedFrame(page, point) {
   const surface = spawn('powershell.exe',[
     '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'hosted_wgc_cursor_surface.ps1'),
     '-ControlPath',control,'-StatePath',state,
-  ],{stdio:'ignore'});
+  ],{stdio:'ignore',windowsHide:true});
   let gateway, browser;
   try {
     const commands = [['fullscreen','cross'],['windowed','text'],['windowed','resize'],['fullscreen','busy'],['windowed','arrow'],['windowed','app-drawn']];
