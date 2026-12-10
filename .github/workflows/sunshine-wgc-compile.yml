@@ -97,7 +97,7 @@ jobs:
           mkdir -p ../build-evidence
           git submodule status --recursive > ../build-evidence/submodules.txt
           pacman -Q > ../build-evidence/packages.txt
-          for pin in 'gcc 16.2.0-7' 'cc-libs 16.2.0-7' 'binutils 2.47-5' 'cmake 4.5.1-2' 'cppwinrt 3.0.260818.1-3' 'ninja 1.13.2-1' 'headers 14.0.0.r777.g38da246f8-2' 'crt 14.0.0.r777.g38da246f8-2'; do
+          for pin in 'gcc 16.2.0-7' 'cc-libs 16.2.0-7' 'binutils 2.47-5' 'cmake 4.5.1-2' 'cppwinrt 3.0.260818.1-3' 'ninja 1.13.2-1' 'headers 14.0.0.r777.g38da246f8-2' 'crt 14.0.0.r777.g38da246f8-2' 'openssl 4.1.1-2'; do
             grep -Fx "mingw-w64-ucrt-x86_64-$pin" ../build-evidence/packages.txt
           done
       - name: Compile
@@ -113,15 +113,47 @@ jobs:
         run: |
           set -euo pipefail
           timeout --kill-after=20s 5m uv sync --locked --no-python-downloads --no-install-project
-          timeout --kill-after=20s 10m cmake -B cmake-build-wgc -G Ninja -S . -DBUILD_WERROR=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSUNSHINE_ASSETS_DIR=assets
+          # OpenSSL 4.1 deprecates an API in the pinned, unmodified Sunshine source.
+          timeout --kill-after=20s 10m cmake -B cmake-build-wgc -G Ninja -S . -DBUILD_WERROR=ON -DCMAKE_CXX_FLAGS=-Wno-error=deprecated-declarations -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSUNSHINE_ASSETS_DIR=assets
           timeout --kill-after=20s 33m cmake --build cmake-build-wgc
           sha256sum cmake-build-wgc/sunshine.exe | tee ../build-evidence/sunshine.sha256
+      - name: Launch with only the pinned stock Lite runtime
+        shell: powershell
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'sunshine-stock-lite.zip'
+          $stockRoot = Join-Path $env:RUNNER_TEMP 'sunshine-stock-lite'
+          $url = 'https://github.com/LizardByte/Sunshine/releases/download/v2026.914.233613/Sunshine-Windows-AMD64-lite.zip'
+          Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri $url -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '233008E46F4C0E501A586CBFD6C4FD4A4C0D414A0B5FC7F13C070EB92EC3824B') {
+            throw 'Stock Sunshine Lite digest mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $stockRoot
+          $stock = @(Get-ChildItem -LiteralPath $stockRoot -Recurse -File -Filter 'sunshine.exe')
+          if ($stock.Count -ne 1) { throw 'Expected one pinned stock Sunshine executable' }
+          $candidate = Join-Path $stock[0].DirectoryName 'sunshine-cursor-excluding.exe'
+          Copy-Item -LiteralPath 'sunshine\cmake-build-wgc\sunshine.exe' -Destination $candidate
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $stdout = Join-Path $env:RUNNER_TEMP 'sunshine-version.txt'
+          $process = Start-Process -FilePath $candidate -WorkingDirectory $stock[0].DirectoryName -ArgumentList '--version' -RedirectStandardOutput $stdout -NoNewWindow -PassThru
+          if (!$process.WaitForExit(20000)) {
+            $process.Kill()
+            throw 'Sunshine version probe timed out in the stock runtime'
+          }
+          if ($process.ExitCode -ne 0) { throw "Sunshine launch in the stock runtime exited $($process.ExitCode)" }
+          $version = Get-Content -LiteralPath $stdout | Select-String -Pattern '2026\.914\.233613'
+          if (!$version) { throw 'Sunshine version probe did not identify the pinned source release' }
+          @('Pinned Stock Lite runtime hash verified','Candidate --version succeeded with only Windows system DLLs and the stock Lite directory') |
+            Set-Content -LiteralPath 'build-evidence\stock-runtime.txt'
+          $version | ForEach-Object { $_.Line }
       - name: Native smoke tests
         shell: msys2 {0}
         timeout-minutes: 4
         working-directory: sunshine/cmake-build-wgc
         run: |
           set -euo pipefail
+          timeout --kill-after=5s 20s ldd ./sunshine.exe | tee ../../build-evidence/sunshine-dependencies.txt
           timeout --kill-after=5s 20s ./sunshine.exe --version
           timeout --kill-after=5s 2m ./tests/test_sunshine.exe --gtest_filter='-SystemTrayTest.*'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
