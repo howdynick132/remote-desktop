@@ -1,0 +1,111 @@
+name: Isolated live WGC cursor probe
+on:
+  push:
+    branches: [codex/cursor-wgc-live-20261210]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 27
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read exact compile run
+        id: candidate
+        timeout-minutes: 1
+        run: |
+          $run = (Get-Content -LiteralPath compile-run.txt -Raw).Trim()
+          if ($run -notmatch '^\d{8,15}$') { throw 'Invalid compile run ID' }
+          "run=$run" >> $env:GITHUB_OUTPUT
+          $source = 'a7e0fa205e18fb61e54d630650a8f1e9ee3d69a7'
+          $integration = '0'
+          if (Test-Path -LiteralPath product-ref.txt) {
+            $source = (Get-Content -LiteralPath product-ref.txt -Raw).Trim()
+            if ($source -notmatch '^[0-9a-f]{40}$') { throw 'Invalid product source revision' }
+            $integration = '1'
+          }
+          "source=$source" >> $env:GITHUB_OUTPUT
+          "integration=$integration" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 3
+        with:
+          ref: ${{ steps.candidate.outputs.source }}
+          persist-credentials: false
+          path: product
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        timeout-minutes: 3
+        with:
+          name: sunshine-wgc-build-evidence
+          path: compiled
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        timeout-minutes: 3
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        timeout-minutes: 3
+        with:
+          node-version: '24.20.0'
+      - name: Provision the isolated media stack
+        timeout-minutes: 7
+        working-directory: product/windows
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --prefix "$env:RUNNER_TEMP\wgc-probe-js" playwright@1.53.2 --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\install_streaming.ps1 -ProvisionOnly
+          if (!$? -or $LASTEXITCODE) { throw 'Media fixture provisioning failed' }
+          $conf = 'logs\runtime\sunshine.conf'
+          $lines = @(Get-Content -LiteralPath $conf | Where-Object { $_ -notmatch '^\s*(capture|encoder|min_log_level)\s*=' })
+          $lines += 'capture = wgc','encoder = software','min_log_level = info'
+          [IO.File]::WriteAllLines((Resolve-Path $conf).Path, [string[]]$lines)
+      - name: Stock WGC positive control
+        timeout-minutes: 4
+        working-directory: product/windows
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP\wgc-probe-js\node_modules"
+          $env:PREVNC_PROBE_PYTHON = (Resolve-Path ".venv\Scripts\python.exe").Path
+          $env:PREVNC_PROBE_INTEGRATION = "${{ steps.candidate.outputs.integration }}"
+          node "$env:GITHUB_WORKSPACE\hosted_wgc_cursor_probe.cjs" visible
+          exit $LASTEXITCODE
+      - name: Cursor-excluding WGC
+        timeout-minutes: 7
+        working-directory: product/windows
+        run: |
+          $root = "$env:GITHUB_WORKSPACE\compiled"
+          $binary = Get-ChildItem -LiteralPath $root -Recurse -File -Filter sunshine.exe
+          if (@($binary).Count -ne 1) { throw 'Expected a single compiled Sunshine executable' }
+          $digest = (Get-Content -LiteralPath "$root\build-evidence\sunshine.sha256" -Raw).Split()[0]
+          if ((Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'Sunshine candidate digest does not match compile artifact' }
+          $env:PREVNC_PROBE_INTEGRATION = "${{ steps.candidate.outputs.integration }}"
+          if ($env:PREVNC_PROBE_INTEGRATION -eq '1') {
+            Copy-Item -LiteralPath $binary.FullName -Destination 'vendor\sunshine\Sunshine\sunshine-cursor-excluded.exe'
+            $lock = (Resolve-Path 'vendor\streaming.lock.json').Path
+            $manifest = Get-Content -LiteralPath $lock -Raw | ConvertFrom-Json
+            $manifest.sunshine | Add-Member NoteProperty 'cursor_excluded_sha256' $digest -Force
+            [IO.File]::WriteAllText($lock, ($manifest | ConvertTo-Json -Depth 20))
+          } else {
+            Copy-Item -LiteralPath $binary.FullName -Destination 'vendor\sunshine\Sunshine\sunshine.exe' -Force
+          }
+          $env:NODE_PATH = "$env:RUNNER_TEMP\wgc-probe-js\node_modules"
+          $env:PREVNC_PROBE_PYTHON = (Resolve-Path ".venv\Scripts\python.exe").Path
+          node "$env:GITHUB_WORKSPACE\hosted_wgc_cursor_probe.cjs" hidden
+          exit $LASTEXITCODE
+      - name: Filter native evidence
+        timeout-minutes: 1
+        if: always()
+        working-directory: product/windows
+        run: |
+          Get-Content logs/sunshine.log, logs/sunshine-process.log -ErrorAction SilentlyContinue |
+            Select-String -Pattern 'Trying encoder \[software\]|Found H\.264 encoder:.*libx264|Windows cursor exclusion was lost|failed to acquire (device|display)|failed to create capture session|Couldn.t enumerate|DXGI_ERROR' |
+            Select-Object -Last 25
