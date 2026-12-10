@@ -144,7 +144,7 @@ function Stop-Install([string]$App) {
     $workers = Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
         ($_.Name -in @('python.exe', 'pythonw.exe') -and $_.CommandLine -match "$escaped(?=[\s""]|$).*(--worker|--foreground)") -or
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
-         $_.Name -in @('sunshine.exe', 'web-server.exe', 'streamer.exe', 'cloudflared.exe'))
+         $_.Name -in @('sunshine.exe', 'sunshine-cursor-excluded.exe', 'web-server.exe', 'streamer.exe', 'cloudflared.exe'))
     }
     foreach ($worker in $workers) { Stop-Process -Id $worker.ProcessId -Force -ErrorAction SilentlyContinue }
 }

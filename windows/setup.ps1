@@ -575,7 +575,7 @@ function Prepare-DependencyUpdate {
     $processes = @(Get-CimInstance Win32_Process)
     if ($processes | Where-Object {
         ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
-            ($_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe') -or
+            ($_.Name -in @('sunshine.exe','sunshine-cursor-excluded.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe') -or
              $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)')) -or
         ($_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -match ($launcher + '(?=["\s]|$)'))
     }) {
@@ -931,7 +931,7 @@ function Wait-UserUpdateBridgeExit([string]$Prefix, [int]$Seconds = 12) {
     while ($true) {
         $owned = @(Get-CimInstance Win32_Process -OperationTimeoutSec 12 | Where-Object {
             $_.ExecutablePath -and $_.ExecutablePath.StartsWith($Prefix, [StringComparison]::OrdinalIgnoreCase) -and
-            ($_.Name -in @('sunshine.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe','caddy.exe') -or
+            ($_.Name -in @('sunshine.exe','sunshine-cursor-excluded.exe','web-server.exe','streamer.exe','DisplayBridge.exe','cloudflared.exe','caddy.exe') -or
              $_.Name -match '^DisplayGuard(?:V\d+)?\.exe$' -or $_.CommandLine -match 'launch\.py.*--(worker|foreground)(?=["\s]|$)')
         })
         if (!$owned.Count) { return }
