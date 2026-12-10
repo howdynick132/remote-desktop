@@ -32,7 +32,6 @@ def test_missing_key_message(root):
 def test_start_background_refuses_before_anything_starts(root, monkeypatch):
     spawned = []
     monkeypatch.setattr(launch, 'control', lambda *a, **k: None)
-    monkeypatch.setattr(launch, 'legacy_status', lambda *a, **k: None)
     monkeypatch.setattr(launch, 'spawn_detached', lambda *a, **k: spawned.append(a))
     monkeypatch.setattr(launch, 'require_dependencies_ready',
                         lambda *a: pytest.fail('dependencies checked before the key'))
@@ -49,17 +48,15 @@ def test_foreground_refuses_without_key(root, monkeypatch):
         launch.main()
 
 
-def test_start_runs_health_repair_before_loading_the_worker(root, monkeypatch):
-    events = []
+def test_start_uses_installed_dependencies_without_running_setup(root, monkeypatch):
+    calls = []
     monkeypatch.setattr(launch, 'control', lambda *_: None)
-    monkeypatch.setattr(launch, 'legacy_status', lambda *_: None)
-    monkeypatch.setattr(launch, 'require_key', lambda _: None)
-    monkeypatch.setattr(launch, 'repair_installation', lambda path: events.append(('repair', path)))
-    monkeypatch.setattr(launch, 'spawn_detached', lambda _, path: events.append(('spawn', path)))
-    monkeypatch.setattr(launch, 'wait_ready', lambda *args, **options: None)
-    monkeypatch.setattr(launch, 'show_status', lambda _: None)
+    monkeypatch.setattr(launch, 'require_key', lambda *_: None)
+    monkeypatch.setattr(launch, 'require_dependencies_ready', lambda *_: calls.append('dependencies'))
+    monkeypatch.setattr(launch, 'spawn_detached', lambda *_: calls.append('worker'))
+    monkeypatch.setattr(launch, 'wait_ready', lambda *_: {'phase': 'running', 'url': 'https://fixture.test'})
     launch.start_background(root)
-    assert events == [('repair', root), ('spawn', root)]
+    assert calls == ['dependencies', 'worker']
 
 
 def test_valid_key_file_and_revocation(root):

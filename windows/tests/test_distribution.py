@@ -53,21 +53,6 @@ def test_distribution_rejects_secret_and_personal_content(data):
         builder.scan_payload({"unexpected.py": data}, {b"disposable-secret-for-package-test"})
 
 
-def test_cloudflared_uses_local_copy_before_path(tmp_path, monkeypatch):
-    local = tmp_path / "vendor" / "tools" / "cloudflared.exe"
-    local.parent.mkdir(parents=True)
-    local.write_bytes(b"not executed")
-    monkeypatch.setattr(launch.shutil, "which", lambda _: str(tmp_path / "not-present.exe"))
-    assert launch.find_cloudflared(tmp_path) == str(local)
-
-
-def test_cloudflared_can_use_existing_path_install(tmp_path, monkeypatch):
-    existing = tmp_path / "cloudflared.exe"
-    existing.write_bytes(b"not executed")
-    monkeypatch.setattr(launch.shutil, "which", lambda _: str(existing))
-    assert launch.find_cloudflared(tmp_path) == str(existing)
-
-
 def test_streaming_provisioning_generates_fresh_portable_state(tmp_path, monkeypatch):
     prepare = load_script("prepare_streaming")
     monkeypatch.setattr(prepare, "ROOT", tmp_path)

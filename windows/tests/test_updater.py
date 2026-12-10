@@ -26,7 +26,7 @@ def repository(tmp_path):
     command(publisher, 'init', '-b', 'main')
     command(publisher, 'config', 'user.name', 'Test')
     command(publisher, 'config', 'user.email', 'test@example.invalid')
-    (publisher/'project.json').write_text(json.dumps({'repository':str(origin),'branch':'main'}))
+    (publisher/'project.json').write_text(json.dumps({'repository':str(origin),'branch':'main','version':'1.0.0'}))
     (publisher/'.gitignore').write_text('config/private.txt\nconfig/update-state.json\nlogs/\n')
     (publisher/'app.py').write_text('version = 1\n')
     command(publisher, 'add', '.')
@@ -53,42 +53,42 @@ def test_update_preserves_private_state_and_checks_github(repository):
     publish(publisher)
     assert check_updates(client)['behind'] == 1
     assert (client/'app.py').read_text() == 'version = 1\n'
-    assert 'Updated' in update(client, install_components=record_dependency_install)
+    assert 'Installed Windows 1.0.0' in update(client, install_components=record_dependency_install)
     assert (client/'app.py').read_text() == 'version = 2\n'
     assert private.read_text() == 'disposable-private-setting'
-    assert 'Already' in update(client)
+    assert 'up to date' in update(client)
 
 
-def test_git_update_runs_health_after_dependencies_and_when_already_current(repository, monkeypatch):
+def test_source_only_update_skips_setup_and_preserves_untracked_files(repository):
     publisher, client = repository
     publish(publisher)
-    repaired = []
+    for name in ('README.txt', 'THIRD_PARTY_NOTICES.txt'):
+        (client / name).write_text('keep existing file')
 
-    def health(root, *, active=False):
-        assert (root/'app.py').read_text() == 'version = 2\n'
-        assert not install_state(root)['pending']
-        repaired.append(root)
+    def installer(root):
+        pytest.fail('A source-only update opened dependency setup')
 
-    monkeypatch.setattr('pre_vnc.updater.repair_installation', health)
-    update(client, install_components=record_dependency_install)
-    update(client)
-    assert repaired == [client, client]
+    assert 'Installed Windows 1.0.0' in update(client, install_components=installer)
+    assert 'up to date' in update(client, install_components=installer)
+    for name in ('README.txt', 'THIRD_PARTY_NOTICES.txt'):
+        assert (client / name).read_text() == 'keep existing file'
 
 
-def test_dirty_checkout_resets_tracked_files(repository):
+def test_dirty_checkout_keeps_local_edits(repository):
     publisher, client = repository
     publish(publisher)
     (client/'app.py').write_text('my local edit\n')
     (client/'logs/keep.txt').write_text('retained')
-    assert 'Updated' in update(client, install_components=record_dependency_install)
-    assert (client/'app.py').read_text() == 'version = 2\n'
+    with pytest.raises(RuntimeError, match='fast-forward safely'):
+        update(client, install_components=record_dependency_install)
+    assert (client/'app.py').read_text() == 'my local edit\n'
     assert (client/'logs/keep.txt').read_text() == 'retained'
 
 
 def test_dependency_update_keeps_active_stream_untouched(repository):
     publisher, client = repository
     publish(publisher, 'requirements.txt')
-    with pytest.raises(RuntimeError, match='Stop the bridge'):
+    with pytest.raises(RuntimeError, match='[Ss]top'):
         update(client, active=True)
     assert not (client/'requirements.txt').exists()
 
@@ -96,7 +96,7 @@ def test_dependency_update_keeps_active_stream_untouched(repository):
 def test_code_update_also_stops_the_bridge_before_reset(repository):
     publisher, client = repository
     publish(publisher)
-    with pytest.raises(RuntimeError, match='Stop the bridge'):
+    with pytest.raises(RuntimeError, match='[Ss]top'):
         update(client, active=True, apply_live=lambda: pytest.fail('Applied a Git reset live'))
 
 
@@ -119,12 +119,12 @@ def test_dependency_update_installs_and_verifies_without_manual_setup(repository
         assert (root/'requirements.txt').exists()
         record_dependency_install(root)
     progress = []
-    assert 'installed and verified automatically' in update(
+    assert 'Installed Windows 1.0.0' in update(
         client, install_components=installer, progress=lambda step, label: progress.append(step))
-    assert progress == [0, 1, 2, 3]
+    assert progress == [0, 2, 3]
     assert installed == [client]
     assert not install_state(client)['pending']
-    assert 'Already' in update(client)
+    assert 'up to date' in update(client)
     assert command(client, 'status', '--porcelain') == ''
 
 
@@ -142,17 +142,19 @@ def test_failed_install_keeps_settings_and_retries_with_no_new_commit(repository
     assert private.read_bytes() == b'disposable-local-settings'
     with pytest.raises(RuntimeError, match='incomplete'):
         require_dependencies_ready(client)
-    with pytest.raises(RuntimeError, match='Stop the bridge'):
+    with pytest.raises(RuntimeError, match='[Ss]top'):
         update(client, active=True, install_components=lambda root:pytest.fail('Touched active deps'))
-    assert 'automatically' in update(client, install_components=record_dependency_install)
+    assert 'Installed Windows 1.0.0' in update(client, install_components=record_dependency_install)
     require_dependencies_ready(client)
 
 
-def test_existing_install_without_receipt_is_repaired_once(repository):
-    _, client = repository
+def test_existing_install_without_receipt_skips_setup_until_dependencies_change(repository):
+    publisher, client = repository
     (client/'config/update-state.json').unlink()
-    assert 'automatically' in update(client, install_components=record_dependency_install)
-    assert 'Already' in update(client)
+    publish(publisher)
+    assert 'Installed Windows 1.0.0' in update(client,
+        install_components=lambda root: pytest.fail('Opened setup for an unchanged install'))
+    assert 'up to date' in update(client)
 
 
 def test_installer_cannot_claim_success_without_verified_receipt(repository):
@@ -332,20 +334,6 @@ def test_menu_restores_terminal_before_dependency_handoff_exits():
     assert restored == [True]
 
 
-def test_git_transfer_shows_only_real_counts_from_carriage_return_progress():
-    import sys
-    from pre_vnc.updater import _git_receiving
-
-    received = []
-    command = [sys.executable, '-c',
-               "import sys; sys.stderr.write('remote: https://example.test/private\\n'"
-               "'Receiving objects:  25% (2/8)\\rReceiving objects:  25% (2/8)\\r'"
-               "'Unpacking objects: 100% (8/8), done.\\n')"]
-    result = _git_receiving(command, {}, received.append)
-    assert result.returncode == 0
-    assert received == [(2, 8), (8, 8)]
-
-
 def test_installer_preflight_blocks_live_worker_without_aiohttp(tmp_path, monkeypatch):
     saved = {'control_port':12345, 'control_token':'disposable-token', 'instance':'test'}
     path = tmp_path/'logs/runtime'
@@ -361,11 +349,11 @@ def test_installer_preflight_blocks_live_worker_without_aiohttp(tmp_path, monkey
             assert timeout == 2
             return Response()
     monkeypatch.setattr('pre_vnc.updater.urllib.request.build_opener', lambda *args:Opener())
-    with pytest.raises(RuntimeError, match='Stop the bridge'):
+    with pytest.raises(RuntimeError, match='[Ss]top'):
         assert_bridge_stopped(tmp_path)
 
 
-@pytest.mark.parametrize('state', [{'phase':'stopping'}, {'phase':'legacy'}])
+@pytest.mark.parametrize('state', [{'phase':'stopping'}])
 def test_launcher_does_not_update_during_cleanup_or_legacy_stream(tmp_path, monkeypatch, state):
     import launch
     monkeypatch.setattr(launch, 'control', lambda root:state)
@@ -386,7 +374,7 @@ def shared_repository(tmp_path):
     for package in ('mac', 'windows'):
         (publisher/package).mkdir()
         (publisher/package/'app.py').write_text('version = 1\n')
-    (publisher/'windows/project.json').write_text(json.dumps({'repository':str(origin),'branch':'main'}))
+    (publisher/'windows/project.json').write_text(json.dumps({'repository':str(origin),'branch':'main','version':'1.0.0'}))
     (publisher/'.gitignore').write_text('windows/config/\nwindows/logs/\n')
     command(publisher, 'add', '.')
     command(publisher, 'commit', '-m', 'initial')
@@ -401,7 +389,7 @@ def test_mac_only_commit_is_not_a_windows_update(shared_repository):
     publisher, root = shared_repository
     publish(publisher, 'mac/app.py')
     assert check_updates(root)['behind'] == 0
-    assert 'Already' in update(root)
+    assert 'up to date' in update(root)
     assert (root.parent/'mac/app.py').read_text() == 'version = 1\n'
 
 
@@ -424,7 +412,7 @@ def test_windows_commit_updates_windows_folder(shared_repository):
     publisher, root = shared_repository
     publish(publisher, 'windows/app.py')
     assert check_updates(root)['behind'] == 1
-    assert 'Updated' in update(root, install_components=record_dependency_install)
+    assert 'Installed Windows 1.0.0' in update(root, install_components=record_dependency_install)
     assert (root/'app.py').read_text() == 'version = 2\n'
 
 
@@ -432,5 +420,5 @@ def test_windows_dependency_change_in_subfolder_needs_stop(shared_repository):
     publisher, root = shared_repository
     (publisher/'windows/requirements.txt').parent.mkdir(exist_ok=True)
     publish(publisher, 'windows/requirements.txt')
-    with pytest.raises(RuntimeError, match='Stop the bridge'):
+    with pytest.raises(RuntimeError, match='[Ss]top'):
         update(root, active=True)

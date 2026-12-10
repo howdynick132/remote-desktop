@@ -705,10 +705,8 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
         Invoke-DependencyInstaller $gitInstaller '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /NOCANCEL'
     }
     Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_novnc.ps1')
-    $tunnel = Get-VerifiedDownload $lock.cloudflared
     $tools = Join-Path $SetupRoot 'vendor\tools'
     New-Item -ItemType Directory -Path $tools -Force | Out-Null
-    Copy-Item -LiteralPath $tunnel -Destination (Join-Path $tools 'cloudflared.exe') -Force
     Install-CaddyTool $lock.caddy $tools
     netsh advfirewall firewall show rule name="Remote Desktop inbound 8444" | Out-Null
     if ($LASTEXITCODE -ne 0) {
@@ -747,7 +745,6 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     Invoke-SetupCommand $venv @('-c', 'import aiohttp; from Crypto.Cipher import DES; print(''Python dependencies verified.'')')
     Invoke-SetupCommand $venv @('-m', 'pip', 'check', '--disable-pip-version-check')
     Invoke-SetupCommand $venv @((Join-Path $SetupRoot 'launch.py'), '--check')
-    Invoke-SetupCommand (Join-Path $tools 'cloudflared.exe') @('--version')
     $commandOptions = @{}
     if ($PreviousInstall) {
         $commandOptions.PreviousRoot=$PreviousInstall
@@ -948,14 +945,6 @@ function Invoke-RemoteDesktopUserUpdate {
         }
         Invoke-SetupCommand $python @('-m','pip','check','--disable-pip-version-check')
         $pins = (Get-Content -LiteralPath (Join-Path $SetupRoot 'config\setup.lock.json') -Raw | ConvertFrom-Json)
-        $tunnel = Join-Path $SetupRoot 'vendor\tools\cloudflared.exe'
-        if (!(Test-Path -LiteralPath $tunnel -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $tunnel -Algorithm SHA256).Hash -ne $pins.cloudflared.sha256) {
-            $verified = Get-VerifiedDownload $pins.cloudflared
-            New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($tunnel)) -Force | Out-Null
-            Copy-Item -LiteralPath $verified -Destination $tunnel -Force
-        }
-        Invoke-SetupCommand $tunnel @('--version')
         Install-CaddyTool $pins.caddy (Join-Path $SetupRoot 'vendor\tools')
         $health = Get-InstallHealth $python -RefreshStreaming
         Repair-InstallHealth $python $health

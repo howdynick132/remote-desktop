@@ -3,12 +3,13 @@
 import asyncio
 import contextlib
 import json
+import re
 import secrets
 import shutil
-from urllib.parse import urlsplit
 
 from aiohttp import TCPConnector, web
 
+from .display import atomic_json
 from .gateway import BrowserFiles, create_app
 from .native import ensure_host
 from .resolver import wait_for_login
@@ -47,62 +48,64 @@ async def tunnelrunner(executable, *args):
             raise ValueError
     except ValueError:
         raise TunnelRunnerError(f'TunnelRunner {args[0]} returned invalid JSON.') from None
-    if process.returncode or 'error' in result:
-        raise TunnelRunnerError(f"TunnelRunner {args[0]} failed: {result.get('error', 'check TunnelRunner setup.')}")
+    if process.returncode or 'error' in result or result.get('ok') is False:
+        error = str(result.get('error', '')).lower()
+        reason = next((message for match, message in (
+            ('dns', 'check DNS and the TunnelRunner DNS configuration'),
+            ('already', 'the gateway port or route name is already registered'),
+            ('in use', 'the route name is already registered'),
+            ('listener', 'the local HTTPS listener is unavailable'),
+            ('proxy', 'the local HTTPS proxy failed'),
+        ) if match in error), 'check the local TunnelRunner setup')
+        raise TunnelRunnerError(f'TunnelRunner {args[0]} failed: {reason}.')
     return result
 
 
-async def current_url(url):
-    """Read the advertised URL for an existing direct session without changing its route."""
-    executable = tunnelrunner_executable()
-    if executable is None:
-        return url
+DOMAIN = 'personal.serverregister.link'
+ROUTE_NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+
+
+def saved_route(root, previous):
+    marker = root / 'logs/runtime/tunnelrunner-route.json'
     try:
-        listing = await asyncio.wait_for(tunnelrunner(executable, 'list'), 2)
-        hostname = urlsplit(url).hostname
-        for route in listing['tunnels']:
-            if urlsplit(route['url']).hostname == hostname:
-                return route['url']
-    except (TunnelRunnerError, asyncio.TimeoutError, KeyError, TypeError, ValueError):
-        pass
+        name = json.loads(marker.read_text(encoding='utf-8'))
+    except (FileNotFoundError, ValueError, UnicodeError):
+        name = None
+    if isinstance(name, str) and ROUTE_NAME.fullmatch(name) and not name.isdecimal():
+        return marker, name
+    # Adopt the previous Mac URL once, including sessions from before the
+    # marker existed. A stopped legacy worker still records the URL it owned.
+    if previous.get('tunnel') == 'direct':
+        match = re.fullmatch(r'https://([a-z0-9-]+)\.personal\.serverregister\.link(?::(?:443|80))?',
+                             previous.get('url') or '')
+        if match and ROUTE_NAME.fullmatch(match[1]) and not match[1].isdecimal():
+            return marker, match[1]
+    return marker, f'rd-{secrets.token_hex(8)}'
+
+
+async def choose_public_url(name, preferred_port, gateway_id):
+    suffix = ':80' if preferred_port == 80 else ''
+    url = f'https://{name}.{DOMAIN}{suffix}'
+    try:
+        await wait_for_login(url, connector=TCPConnector(), expected_gateway=gateway_id, timeout=35)
+    except TimeoutError as error:
+        raise TunnelRunnerError(
+            f'HTTPS login verification failed for {url} ({error}). '
+            f'Check the WAN TCP {preferred_port} forward to this Mac, TLS, and NAT loopback.') from None
     return url
 
 
-async def wait_for_tls(executable, route):
-    if route['tls'] == 'ready':
-        return route['url']
-    try:
-        async with asyncio.timeout(45):
-            while True:
-                await asyncio.sleep(2)
-                status = await tunnelrunner(executable, 'status', route['name'])
-                current = status['tunnels'][0]
-                if current['tls'] == 'ready':
-                    return current['url']
-    except asyncio.TimeoutError:
-        raise TunnelRunnerError('TunnelRunner TLS is still pending. Check its setup and retry.') from None
-
-
-async def choose_public_url(configured_url, preferred_port, gateway_id):
-    route = urlsplit(configured_url)
-    if route.scheme != 'https' or not route.hostname or route.username or route.password:
-        raise TunnelRunnerError('TunnelRunner did not provide a valid HTTPS route.')
-    suffix = ':80' if preferred_port == 80 else ''
-    preferred_url = f'https://{route.hostname}{suffix}'
-    for url in dict.fromkeys((preferred_url, configured_url)):
-        try:
-            await wait_for_login(url, connector=TCPConnector(), expected_gateway=gateway_id, timeout=8)
-        except asyncio.TimeoutError:
-            continue
-        return url
-    raise TunnelRunnerError('Neither the preferred port nor the configured route reached this Mac gateway.')
-
-
-async def run_direct(root, runtime, password, preferred_port=None):
-    runtime.publish(tunnel='direct')
+async def run_direct(root, runtime, password, preferred_port=443):
+    runtime.publish(tunnel='direct', preferred_port=preferred_port)
     executable = tunnelrunner_executable()
     if executable is None:
         raise TunnelRunnerError('TunnelRunner is not installed. See ~/Projects/TunnelRunner/README.md.')
+    marker, name = saved_route(root, runtime.previous_state)
+    # Reclaim our name before the new gateway opens, in case the old worker
+    # crashed before removing it. Never scan or remove another app's routes.
+    if marker.is_file():
+        await tunnelrunner(executable, 'down', name)
+    atomic_json(marker, name)
     try:
         host = await asyncio.wait_for(ensure_host(root), 15)
     except asyncio.TimeoutError:
@@ -112,42 +115,35 @@ async def run_direct(root, runtime, password, preferred_port=None):
     browser_files = BrowserFiles(root)
     runtime.reload_web = browser_files.reload
     runtime.publish(live_updates=True)
-    gateway_id = secrets.token_hex(24) if preferred_port is not None else None
+    gateway_id = secrets.token_hex(24)
     runner = web.AppRunner(create_app(root, password, tunnel='direct', browser_files=browser_files,
-                                     gateway_id=gateway_id),
-                           access_log=None, shutdown_timeout=3)
+                                     gateway_id=gateway_id), access_log=None, shutdown_timeout=3)
     await runner.setup()
-    route = {}
+    registration = None
     try:
         await web.TCPSite(runner, '127.0.0.1', 0).start()
         port = runner.addresses[0][1]
         try:
-            await wait_for_login(f'http://127.0.0.1:{port}/', connector=TCPConnector(),
+            await wait_for_login(f'http://127.0.0.1:{port}', connector=TCPConnector(),
                                  expected_gateway=gateway_id, timeout=5)
-        except asyncio.TimeoutError:
-            raise RuntimeError('The local gateway did not serve the login page.') from None
-        registration = asyncio.create_task(tunnelrunner(executable, 'up', str(port)))
-        try:
-            route = await asyncio.shield(registration)
-        except asyncio.CancelledError:
-            # Capture the route even if Stop arrived while the CLI registered it.
-            route = await registration
-            raise
-        if route.get('created') is not True:
-            raise TunnelRunnerError(f"TunnelRunner route {route['name']} already belongs to another session.")
-        url = await wait_for_tls(executable, route)
-        if preferred_port is not None:
-            url = await choose_public_url(url, preferred_port, gateway_id)
-            runtime.publish(preferred_port=preferred_port)
-        runtime.ready(url)
+        except TimeoutError:
+            raise RuntimeError('The local gateway did not serve its login page.') from None
+        registration = asyncio.create_task(tunnelrunner(executable, 'up', str(port), '--name', name))
+        route = await asyncio.shield(registration)
+        if route.get('created') is False:
+            marker.unlink(missing_ok=True)
+            raise TunnelRunnerError('TunnelRunner returned a route owned by another session.')
+        if route.get('created') is not True or route.get('name') != name or route.get('port') != port:
+            raise TunnelRunnerError('TunnelRunner did not register this Mac gateway.')
+        runtime.ready(await choose_public_url(name, preferred_port, gateway_id))
         await asyncio.Future()
     finally:
         try:
-            if route.get('created') is True:
-                name = route['name']
-                try:
+            if registration is not None:
+                (result,) = await asyncio.gather(registration, return_exceptions=True)
+                if isinstance(result, dict) and result.get('created') is False:
+                    marker.unlink(missing_ok=True)
+                else:
                     await tunnelrunner(executable, 'down', name)
-                except RuntimeError as error:
-                    raise RuntimeError(f'Could not remove TunnelRunner route {name}. {error}') from error
         finally:
             await runner.cleanup()

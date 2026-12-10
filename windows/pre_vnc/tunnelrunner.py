@@ -8,11 +8,12 @@ import logging
 import os
 from pathlib import Path
 import re
+import socket
 import secrets
 import sys
 from urllib.parse import urlsplit
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientConnectorCertificateError, ClientConnectorError, ClientError, ClientSession, ClientSSLError, ClientTimeout
 
 from pre_vnc.config import ConfigurationError
 from pre_vnc.display import atomic_json
@@ -33,7 +34,7 @@ def preferred_port(root):
             return port
     except (OSError, ValueError):
         pass
-    return 443
+    return 80
 
 
 def save_public_port(root, port):
@@ -96,57 +97,54 @@ def _public_url(route, name, port, field="url"):
     raise TunnelRunnerUnavailable("TunnelRunner returned an invalid public URL")
 
 
-async def _verify(url, port, *, attempts=4):
-    async with ClientSession(timeout=ClientTimeout(total=3)) as client:
+def _network_error(error):
+    if isinstance(error, asyncio.TimeoutError):
+        return "connection timed out"
+    if isinstance(error, ClientConnectorCertificateError):
+        return "the TLS certificate was not trusted"
+    if isinstance(error, ClientConnectorError) and isinstance(error.os_error, socket.gaierror):
+        return "DNS lookup failed"
+    if isinstance(error, ClientSSLError):
+        return "the TLS handshake failed"
+    return "connection failed"
+
+
+async def _verify(url, port, *, attempts=10, headers=None, public_port=None, listener=None):
+    async with ClientSession(timeout=ClientTimeout(total=3), trust_env=False) as client:
         try:
             async with client.get(f"http://127.0.0.1:{port}/login", allow_redirects=False) as local:
-                expected = await local.read()
+                expected = local.headers.get("X-Remote-Desktop-Gateway")
                 if local.status != 200 or local.content_type != "text/html" or not expected:
-                    raise TunnelRunnerUnavailable("the local login page did not respond")
+                    raise TunnelRunnerUnavailable("the local gateway did not serve its login page")
         except (ClientError, OSError, asyncio.TimeoutError):
-            raise TunnelRunnerUnavailable("the local login page did not respond") from None
+            raise TunnelRunnerUnavailable("the local gateway did not respond") from None
         for attempt in range(attempts):
             try:
-                async with client.get(f"{url}/login", allow_redirects=False) as public:
-                    # Bound the public response to the size of the local login page.
-                    if (public.status == 200 and public.content_type == "text/html"
-                            and await public.content.readexactly(len(expected)) == expected
-                            and not await public.content.read(1)):
+                async with client.get(f"{url}/login", headers=headers, allow_redirects=False) as public:
+                    if public.status != 200:
+                        detail = f"HTTP {public.status} from the public login"
+                    elif public.headers.get("X-Remote-Desktop-Gateway") != expected:
+                        detail = "the public login answered from a different gateway"
+                    elif public.content_type != "text/html":
+                        detail = "the gateway did not return an HTML login page"
+                    else:
                         return
-            except (ClientError, OSError, EOFError, asyncio.TimeoutError):
-                pass
+            except (ClientError, OSError, asyncio.TimeoutError) as error:
+                detail = _network_error(error)
             if attempt + 1 < attempts:
                 await asyncio.sleep(1)
-    raise TunnelRunnerUnavailable("could not verify the public login page")
+    hint = ""
+    if public_port and listener:
+        hint = (f" Check the WAN TCP {public_port} forward to this PC's TCP {listener}, "
+                "Windows Firewall, and whether the router supports NAT loopback.")
+    raise TunnelRunnerUnavailable(f"HTTPS login verification failed for {url} ({detail}).{hint}")
 
 
-async def _verified_public_url(route, name, port, preferred=443):
-    url = _public_url(route, name, port)
-    if preferred == 80:
-        host = urlsplit(url).hostname
-        selected = f"https://{host}:80"
-        try:
-            await _verify(selected, port, attempts=2)
-        except TunnelRunnerUnavailable:
-            if "fallback_url" in route:
-                url = _public_url(route, name, port, field="fallback_url")
-            if urlsplit(url).port in (None, 80):
-                url = f"https://{host}:8444"
-        else:
-            return selected
-        await _verify(url, port)
-        return url
-    if name.startswith(PC_ROUTE_PREFIX) and urlsplit(url).port is None and "fallback_url" in route:
-        fallback = _public_url(route, name, port, field="fallback_url")
-        if urlsplit(fallback).port is None:
-            raise TunnelRunnerUnavailable("TunnelRunner returned an invalid fallback URL")
-        try:
-            await _verify(url, port, attempts=1)
-        except TunnelRunnerUnavailable:
-            url = fallback
-        else:
-            return url
-    await _verify(url, port)
+async def _verified_public_url(route, name, port, preferred=80, *, listener=8444):
+    host = urlsplit(_public_url(route, name, port)).hostname
+    suffix = "" if preferred == 443 else f":{preferred}"
+    url = f"https://{host}{suffix}"
+    await _verify(url, port, public_port=preferred, listener=listener)
     return url
 
 
@@ -186,10 +184,11 @@ async def recover_tunnelrunner_route(project_root):
         name = json.loads(marker.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return
-    except ValueError:
+    except (ValueError, UnicodeError):
         name = None
     if not isinstance(name, str) or not re.fullmatch(r"r1-[0-9a-f]{16}", name):
-        raise TunnelRunnerUnavailable("The saved Remote Desktop tunnel registration is invalid")
+        marker.unlink(missing_ok=True)
+        return
 
     script = find_tunnelrunner(project_root)
     if script is None:
@@ -197,7 +196,7 @@ async def recover_tunnelrunner_route(project_root):
     await _remove_owned_route(script, name, marker)
 
 
-async def run_tunnelrunner(settings, port, ready):
+async def run_tunnelrunner(settings, port, ready, *, listener=8444):
     script = find_tunnelrunner(settings.project_root)
     if script is None:
         raise TunnelRunnerUnavailable("TunnelRunner checkout was not found next to Remotedesktop")
@@ -214,7 +213,7 @@ async def run_tunnelrunner(settings, port, ready):
         route = await asyncio.shield(startup)
         if route.get("created") is False:
             raise TunnelRunnerUnavailable("TunnelRunner returned a route owned by another session")
-        url = await _verified_public_url(route, name, port, preferred_port(settings.project_root))
+        url = await _verified_public_url(route, name, port, preferred_port(settings.project_root), listener=listener)
         ready(url)
         announced = True
         await asyncio.Future()

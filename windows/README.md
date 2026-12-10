@@ -136,7 +136,7 @@ cd remote-desktop\windows
 
 Accept the administrator prompt and choose a new bridge password. Setup downloads
 and verifies pinned Python, Visual C++ runtime, UltraVNC Server,
-noVNC, cloudflared for the optional Quick Tunnel, and streaming dependencies. It explicitly installs the server
+noVNC, Caddy, and streaming dependencies. It explicitly installs the server
 component and verifies `winvnc.exe` and its service. No mirror/virtual-display
 driver is installed by this project. Keep the folder in a permanent location.
 Git is needed only for developer checkouts, not friends' ZIP installations.
@@ -147,7 +147,7 @@ Open a **new terminal or SSH connection**, then run from any directory:
 remote
 ```
 
-The menu offers Start, Restart, Update and Close (Stop when running). Opening or
+The menu offers Start, Restart, Update, Settings and Exit (Stop when running). Opening or
 closing it does not start/stop remote access. `remote` forwards options to
 `launch.py` without requiring you to change folders or activate Python.
 
@@ -191,29 +191,16 @@ remote --check-updates
 remote --upgrade
 ```
 
-Git checkouts use GitHub main. Update backs up configuration, resets tracked
-source to `origin/main`, and verifies dependency setup. Ignored local settings,
-logs, and existing dependencies stay in place. Update restarts a running bridge
-when needed.
+Git checkouts fetch GitHub main and fast-forward. Git keeps local files and
+refuses conflicting changes. The updater reports the installed version and runs
+dependency setup only when dependency inputs changed or a previous setup was
+interrupted.
 
-Packaged installs and clones with no Git executable use the signed release feed.
-A pinned RSA-PSS signature authenticates the manifest, which pins the package's
-SHA-256. The installer preserves local settings and recovers interrupted file
-replacement on the next launch.
-
-Code-only updates can apply to a running bridge at its unchanged URL. Updates
-changing dependencies/native components ask you to stop first. Update then
-automatically verifies and refreshes the app's private packages and pinned
-components in the same terminal, including SSH. The Update bar shows the current
-stage and byte progress for release downloads. Menu controls pause while it
-works and return automatically with the result. Dependency setup runs in the
-same terminal without an extra window, UAC prompt, or manual setup step.
-Initial setup is separate and may need admin
-access for Windows services or drivers; routine updates never install them.
-Passwords, streaming preferences, pairing data and existing worker permissions
-are preserved. If interrupted, opening `remote` again retries the pending installation
-instead of starting a partially updated bridge. The first Update on an older
-installation also refreshes dependencies once to establish its verified state.
+Packaged installs use the signed release feed. A pinned RSA-PSS signature
+authenticates the manifest, which pins the package's SHA-256. Interrupted file
+replacement rolls back on the next launch. Update retries incomplete dependency
+setup. The app retains passwords, preferences and access keys. A release that
+changes files in use stops and restarts the bridge during Update.
 
 `remote --update` is a separate developer command: apply code already on disk to
 the current gateway without fetching from GitHub or restarting its tunnel.
@@ -236,19 +223,20 @@ remote --start --serveo
 remote --check
 ```
 
-Start and Restart use TunnelRunner by default. `--direct` is an alias for that
-mode. If TunnelRunner cannot bring up and verify the public login page, the
-launcher stops with the reason. Use `remote --start --serveo` to select Serveo explicitly.
+Source installs use a configured TunnelRunner checkout beside Remote Desktop.
+The standalone Windows ZIP can use its per-installation DNS and local Caddy
+listener. Both Windows paths default to HTTPS on public port 80. Settings lets you
+select public port 443 or 80 and shows the installed version and current link.
 
-For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to
-the Remote Desktop folder. In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md),
-the launcher keeps `:8444` as a backup. To use port 80 on the PC, forward WAN
-TCP 80 to the same PC listener and select 80 in Settings. Use `https://` with
-`:80` for this route. Use the printed URL as shown and allow Caddy through
-the Windows firewall.
-The launcher checks the public URL from the PC, which requires NAT loopback.
-Serveo needs Windows OpenSSH Client (`ssh` and `ssh-keyscan`). A first visit may
-show Serveo's Continue page before the bridge password prompt.
+Forward the selected WAN TCP port to this PC’s HTTPS listener on TCP 8444.
+The bridge confirms that the selected public URL reaches its own password form.
+If this fails, the error identifies the selected port and the failed check. A
+router without NAT loopback can prevent the host from verifying a public link.
+Use the full `https://…:80` address when port 80 is selected. Running Start again
+shows the active URL.
+
+Serveo is available explicitly with `remote --start --serveo` and needs the
+Windows OpenSSH Client. A first visit may show Serveo’s Continue page.
 
 Remote access automatically stops at **2:45 PM PC-local time**; Windows stays on
 and development/testing can continue. Normal restart/next launch creates a new

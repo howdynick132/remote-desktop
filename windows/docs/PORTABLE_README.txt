@@ -19,11 +19,12 @@ GPU/encoder detection; performance depends on the receiving PC. The login/lock
 screen uses PreVNC. Chrome or Edge is recommended for the viewer.
 
 Setup installs Python 3.12 x64 if needed, a private .venv and Python packages,
-Microsoft Visual C++ x64 runtime, a local cloudflared executable, UltraVNC as a
+Microsoft Visual C++ x64 runtime, a local Caddy HTTPS listener, UltraVNC as a
 manual Windows service, Sunshine/Moonlight, and the display helper. Third-party
 installers/releases are SHA-256 checked. UltraVNC and signed installers also
-have publisher checks. Friend PCs need TCP 8444 reachable from the Internet.
-Nick's TunnelRunner setup can use TCP 443 with TCP 8444 as a backup.
+have publisher checks. Friend PCs need the selected WAN TCP port forwarded to PC TCP 8444.
+Windows defaults to port 80. Settings can choose 443 or 80. The link uses HTTPS
+on either port. Start checks that the link reaches this PC's login page.
 Setup does not configure SSH or Wake-on-LAN.
 
 The PreVNC-ConsoleAgent scheduled task runs idle at logon for the account that
@@ -45,10 +46,10 @@ Setup uses the old remote command or console task to locate the installation.
 It also recognizes older Remote Desktop batch launchers on PATH. Setup puts
 the repaired command first on your user PATH and backs up known superseded
 launchers in its command directory. It does not delete unrelated commands.
-In a new SSH session, run remote --version. This ZIP should report 0.5.24.
+In a new SSH session, run remote --version. This ZIP should report 0.5.25.
 Plain remote opens the interactive menu; Start shows this run's tunnel URL.
-For routine upgrades, choose Update in the menu. Update and Start check the
-private Python environment, video and VNC files, and your console task. Missing
+For routine upgrades, choose Update in the menu. Update reports the installed
+version and runs setup if dependencies changed or an install was interrupted. Missing
 fast desktop settings default to 1080p60. Existing VNC-only settings are kept.
 There is no permanent URL in the remote command.
 If it cannot find the old copy, specify its folder in PowerShell:
@@ -110,7 +111,7 @@ LIVE UPDATES
 
 Use --update after editing the viewer, gateway, streaming logic, configuration
 or native helper code (compile native changes first). The stable supervisor
-keeps Cloudflare and the public origin running. It first starts an isolated
+keeps the tunnel and public origin running. It first starts an isolated
 candidate gateway from a source snapshot; syntax/import/startup failures leave
 the previous gateway untouched. On success it transfers valid login sessions
 through private inherited pipes, closes the old gateway, refreshes the console
@@ -124,7 +125,7 @@ running bridge cannot be retrofitted without one initial restart; --update
 refuses to stop that old process. Changes to the supervisor itself (launch.py,
 background.py, live_update.py), dependencies, services, or the tunnel still
 need a full restart. Full stop, daily cutoff, reboot or tunnel failure can
-change the Quick Tunnel URL. --update only preserves a still-running tunnel.
+change the public URL. --update only preserves a still-running tunnel.
 
 The normal unlocked-desktop profile temporarily uses one display at 1080p60
 video and restores the display layout when the session ends. Physical refresh

@@ -1,4 +1,6 @@
-Remote Desktop for Windows 0.5.24
+Remote Desktop for Windows 0.5.25
 
-- Settings shows the installed version, the current public port, and the link for a running session.
-- Port still saves the preference for the next TunnelRunner session. The current port can differ when the verified connection uses the backup.
+- Start checks the selected HTTPS port and confirms the link belongs to this PC. Windows defaults to port 80.
+- Start shows an existing session's link and cleans up interrupted TunnelRunner registrations.
+- Git updates fast-forward and report their installed version. Signed ZIP updates keep their verified package path.
+- Dependency setup runs when needed and preserves passwords, access keys and settings.

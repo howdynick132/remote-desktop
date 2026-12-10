@@ -10,7 +10,7 @@ import sys
 from types import SimpleNamespace
 
 from pre_vnc import direct
-from pre_vnc.direct import DirectUnavailable, manual_forward_message, write_caddy_config
+from pre_vnc.direct import write_caddy_config
 from pre_vnc.name_service import NameClient, NameServiceError
 
 
@@ -84,116 +84,54 @@ def test_caddy_config_is_not_proxied_and_uses_file_certs(tmp_path):
     assert files["certificate"] == str(cert) and files["key"] == str(key)
 
 
-def test_manual_forward_message_includes_port():
-    message = manual_forward_message(8445)
-    assert "TCP 8445" in message and "reserve" in message.lower()
+@pytest.mark.parametrize("public_port", [80, 443])
+async def test_portable_uses_selected_public_port_with_local_tls_listener(monkeypatch, tmp_path, public_port):
+    from urllib.parse import urlsplit
+    from pre_vnc.tunnelrunner import save_public_port
 
-
-def test_manual_forward_message_names_lan_ip_reservation_upnp_and_serveo_opt_in():
-    message = manual_forward_message(8444, "192.168.1.50")
-    assert "TCP 8444 to 192.168.1.50:8444" in message
-    assert "reserve 192.168.1.50" in message
-    assert "UPnP" in message
-    assert "remote --start --serveo" in message
-
-
-class _Name:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def register(self):
-        return {"id": "abcd2345"}
-
-    def set_a(self, address):
-        return {}
-
-
-def _prepare_direct(monkeypatch, tmp_path, reachable_after, mapping):
-    """Wire run_direct to fakes. reachable_after: number of failed checks before success (None = never)."""
-    checks = []
-    maps = []
-    monkeypatch.setattr(direct.access, "read_key", lambda root: "RDK1.a.b")
-    monkeypatch.setattr(direct, "NameClient", _Name)
-    monkeypatch.setattr(direct, "state_dir", lambda: tmp_path / "state")
-    monkeypatch.setattr(direct, "public_ipv4", lambda: "203.0.113.9")
-    monkeypatch.setattr(direct, "issue_or_reuse_cert", lambda *args: (tmp_path / "c", tmp_path / "k"))
-    monkeypatch.setattr(direct, "ensure_firewall", lambda port: None)
-    monkeypatch.setattr(direct, "find_caddy", lambda root: sys.executable)
-    monkeypatch.setattr(direct, "write_caddy_config", lambda *a, **k: tmp_path / "caddy.json")
-    monkeypatch.setattr(direct, "lan_ipv4", lambda: "192.168.1.50")
-
-    real_exec = asyncio.create_subprocess_exec
-
-    async def fake_exec(program, *args, **kwargs):
-        return await real_exec(sys.executable, "-c", "import time; time.sleep(30)", **kwargs)
-
-    monkeypatch.setattr(direct.asyncio, "create_subprocess_exec", fake_exec)
-
-    def check(url, timeout=12):
-        checks.append(url)
-        if reachable_after is None or len(checks) <= reachable_after:
-            raise DirectUnavailable("The public URL did not respond (timed out).")
-
-    def add_mapping(port):
-        maps.append(port)
-        return mapping
-
-    monkeypatch.setattr(direct, "_self_check", check)
-    monkeypatch.setattr(direct.upnp_map, "add_mapping", add_mapping)
-
-    async def no_wait(delay):
-        return None
-
-    monkeypatch.setattr(direct.asyncio, "sleep", no_wait)
-    return checks, maps
-
-
-async def _run(tmp_path, listen=8444):
-    seen = []
+    if public_port == 443:
+        save_public_port(tmp_path, public_port)
     settings = SimpleNamespace(project_root=tmp_path)
+    calls = []
+    ready = asyncio.Event()
 
-    def ready(url, pid):
-        seen.append(url)
-        raise asyncio.CancelledError
+    class Caddy:
+        pid = 42
+        returncode = None
 
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+
+    process = Caddy()
+
+    def spawn(command, **kwargs):
+        config = json.loads(Path(command[-1]).read_text())
+        assert config["apps"]["http"]["servers"]["direct"]["listen"] == [":8444"]
+        return process
+
+    async def verify(url, gateway_port, *, public_port, listener):
+        calls.append((url, gateway_port, public_port, listener))
+
+    monkeypatch.setattr(direct, "prepare_https", lambda *_: ("holder", tmp_path/"cert.pem", tmp_path/"key.pem", None))
+    monkeypatch.setattr(direct, "find_caddy", lambda *_: "caddy.exe")
+    monkeypatch.setattr(direct.subprocess, "Popen", spawn)
+    monkeypatch.setattr(direct, "_verify", verify)
+    monkeypatch.setattr(direct, "OwnedJob", lambda: SimpleNamespace(add=lambda _: None, close=process.terminate))
+    task = asyncio.create_task(direct.run_direct(settings, 6080, lambda *_: ready.set()))
     try:
-        await direct.run_direct(settings, 6080, ready, listen=listen)
-    except asyncio.CancelledError:
-        pass
-    return seen
-
-
-async def test_manual_forward_is_used_without_trying_upnp(monkeypatch, tmp_path, capsys):
-    checks, maps = _prepare_direct(monkeypatch, tmp_path, 0, {"ok": False})
-    seen = await _run(tmp_path)
-    assert maps == []
-    assert "trying UPnP" not in capsys.readouterr().out
-    assert seen and seen[0].endswith(".abcd2345.personal.serverregister.link:8444")
-
-
-async def test_upnp_is_tried_with_message_when_port_is_not_forwarded(monkeypatch, tmp_path, capsys):
-    # First phase (3 checks) fails, then UPnP succeeds and the next check passes.
-    checks, maps = _prepare_direct(monkeypatch, tmp_path, 3, {"ok": True, "lan": "192.168.1.50"})
-    seen = await _run(tmp_path)
-    output = capsys.readouterr().out
-    assert "Port 8444 isn't forwarded, trying UPnP..." in output
-    assert maps == [8444]
-    assert seen
-
-
-async def test_error_names_port_lan_ip_and_never_uses_serveo_when_nothing_works(monkeypatch, tmp_path, capsys):
-    checks, maps = _prepare_direct(monkeypatch, tmp_path, None, {"ok": False, "lan": "192.168.1.50", "reason": "No UPnP gateway was found."})
-    with pytest.raises(DirectUnavailable) as caught:
-        await _run(tmp_path)
-    message = str(caught.value)
-    assert "Port 8444 is not reachable" in message
-    assert "TCP 8444 to 192.168.1.50:8444" in message
-    assert "reserve 192.168.1.50" in message
-    assert "enable UPnP" in message or "turn on UPnP" in message
-    assert "No UPnP gateway was found." in message
-    assert maps == [8444]
-    assert "Port 8444 isn't forwarded, trying UPnP..." in capsys.readouterr().out
-
+        await asyncio.wait_for(ready.wait(), 3)
+        assert len(calls) == 1
+        url, gateway, wan, listener = calls[0]
+        assert gateway == 6080 and wan == public_port and listener == 8444
+        assert (urlsplit(url).port or 443) == public_port
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert process.returncode == 0
 
 
 class _Run:

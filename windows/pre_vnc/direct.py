@@ -1,7 +1,4 @@
-"""Friend tunnels use their own router and wildcard TLS listener on TCP 8444.
-
-Nick's shared 443 listener applies to the separate TunnelRunner provider.
-"""
+"""Direct HTTPS for standalone Windows installs with per-owner DNS."""
 from __future__ import annotations
 
 import asyncio
@@ -10,18 +7,18 @@ import os
 import secrets
 import shutil
 import socket
-import ssl
 import subprocess
 import tempfile
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from pre_vnc import access, upnp_map
+from pre_vnc import access
 from pre_vnc.acme_dns import PRODUCTION, AcmeClient, AcmeError, cert_is_fresh
 from pre_vnc.config import ConfigurationError
 from pre_vnc.name_service import DEFAULT_URL, NameClient, NameServiceError
+from pre_vnc.processes import OwnedJob
+from pre_vnc.tunnelrunner import _verify, preferred_port
 
 PARENT = "personal.serverregister.link"
 LISTEN_PORT = 8444
@@ -29,7 +26,7 @@ FIREWALL_RULE = "Remote Desktop inbound 8444"
 
 
 class DirectUnavailable(ConfigurationError):
-    """The direct path could not be offered; the launcher may fall back to Serveo."""
+    """The standalone direct HTTPS path could not be opened."""
 
 
 def state_dir() -> Path:
@@ -184,25 +181,6 @@ def ensure_firewall(port: int, *, elevate: bool = True, runner=subprocess.run, a
     return detail
 
 
-def manual_forward_message(port: int, lan: str | None = None) -> str:
-    lan = lan or lan_ipv4() or "<this PC's LAN IP>"
-    return (
-        f"Forward TCP {port} to {lan}:{port} on your router and reserve {lan} for this PC "
-        "(DHCP reservation) so the forward keeps working, or turn on UPnP in the router. "
-        "Then run the start command again. To use Serveo instead, run: remote --start --serveo"
-    )
-
-
-def not_reachable_message(port: int, detail: str, mapping: dict | None, firewall_error: str | None) -> str:
-    lan = (mapping or {}).get("lan") or lan_ipv4()
-    text = f"Port {port} is not reachable from the internet ({detail}). {manual_forward_message(port, lan)}"
-    if mapping is not None and not mapping.get("ok"):
-        text += f" (UPnP could not map it: {mapping.get('reason')})"
-    if firewall_error:
-        text += f" Windows Firewall rule problem: {firewall_error}"
-    return text
-
-
 def write_caddy_config(directory: Path, holder_id: str, port: int, gateway_port: int, cert: Path, key: Path) -> Path:
     config = {
         "admin": {"disabled": True},
@@ -242,38 +220,6 @@ def write_caddy_config(directory: Path, holder_id: str, port: int, gateway_port:
     return path
 
 
-def _self_check(url: str, timeout=12) -> None:
-    context = ssl.create_default_context()
-    request = urllib.request.Request(url, method="GET", headers={"user-agent": "remote-desktop-self-check"})
-    try:
-        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
-            body = response.read(8000)
-            if response.status >= 500:
-                raise DirectUnavailable(f"The public URL returned HTTP {response.status}.")
-            if not body:
-                raise DirectUnavailable("The public URL returned an empty response.")
-    except DirectUnavailable:
-        raise
-    except ssl.SSLCertVerificationError as exc:
-        raise DirectUnavailable(f"The public certificate is not trusted ({exc}).") from None
-    except (OSError, urllib.error.URLError) as exc:
-        raise DirectUnavailable(f"The public URL did not respond ({exc}).") from None
-
-
-async def _reachable(url: str, attempts: int, delay: float, timeout: float = 6) -> tuple[bool, str]:
-    """True if the public URL answers over valid HTTPS (retried to let DNS and mappings land)."""
-    detail = "no answer"
-    for index in range(attempts):
-        try:
-            await asyncio.to_thread(_self_check, url, timeout)
-            return True, ""
-        except DirectUnavailable as exc:
-            detail = str(exc)
-        if index + 1 < attempts:
-            await asyncio.sleep(delay)
-    return False, detail
-
-
 def issue_or_reuse_cert(holder_id: str, client: NameClient, folder: Path) -> tuple[Path, Path]:
     cert = folder / "cert.pem"
     key = folder / "key.pem"
@@ -288,68 +234,60 @@ def issue_or_reuse_cert(holder_id: str, client: NameClient, folder: Path) -> tup
     return cert, key
 
 
-async def run_direct(settings, gateway_port, ready, *, listen=None):
+def prepare_https(settings, listener):
     key = access.read_key(settings.project_root)
     if not key:
         raise DirectUnavailable("Missing access key.")
-    port = listen if listen is not None else listen_port()
     client = NameClient(name_service_url(), key)
     try:
         holder = client.register()
-    except NameServiceError as exc:
-        raise DirectUnavailable(str(exc)) from None
+        client.set_a(public_ipv4())
+    except NameServiceError:
+        raise DirectUnavailable("Could not register this installation's DNS name. Check the access key and name service.") from None
     holder_id = holder["id"]
     folder = state_dir() / holder_id
     folder.mkdir(parents=True, exist_ok=True)
-    try:
-        address = public_ipv4()
-        client.set_a(address)
-    except NameServiceError as exc:
-        raise DirectUnavailable(str(exc)) from None
     cert, key_path = issue_or_reuse_cert(holder_id, client, folder)
-    firewall_error = ensure_firewall(port)
-    label = secrets.token_hex(6)
-    host = f"{label}.{holder_id}.{PARENT}"
-    url = f"https://{host}:{port}"
+    firewall_error = ensure_firewall(listener, elevate=False)
+    return holder_id, cert, key_path, firewall_error
+
+
+async def run_direct(settings, gateway_port, ready, *, listen=None):
+    listener = listen if listen is not None else listen_port()
+    public_port = preferred_port(settings.project_root)
+    holder_id, cert, key_path, firewall_error = await asyncio.to_thread(prepare_https, settings, listener)
+    host = f"{secrets.token_hex(6)}.{holder_id}.{PARENT}"
+    url = f"https://{host}" if public_port == 443 else f"https://{host}:{public_port}"
     caddy = find_caddy(settings.project_root)
-    work = Path(tempfile.mkdtemp(prefix="remote-direct-"))
-    config = write_caddy_config(work, holder_id, port, gateway_port, cert, key_path)
-    process = await asyncio.create_subprocess_exec(
-        str(caddy), "run", "--config", str(config),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    try:
-        await asyncio.sleep(0.4)
-        if process.returncode is not None:
-            output = b""
-            if process.stdout:
-                output = await process.stdout.read(2000)
-            raise DirectUnavailable(
-                "The HTTPS listener failed to start"
-                + (f" ({output.decode('utf-8', 'replace').strip()})" if output else ".")
+    with tempfile.TemporaryDirectory(prefix="remote-direct-") as directory:
+        config = write_caddy_config(Path(directory), holder_id, listener, gateway_port, cert, key_path)
+        job = OwnedJob()
+        process = None
+        try:
+            process = subprocess.Popen(
+                [str(caddy), "run", "--config", str(config)], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-        mapping = None
-        reachable, detail = await _reachable(url + "/login", attempts=3, delay=2)
-        if not reachable:
-            print(f"Port {port} isn't forwarded, trying UPnP...", flush=True)
-            mapping = await asyncio.to_thread(upnp_map.add_mapping, port)
-            if mapping.get("ok"):
-                print("UPnP mapped the port. Checking again...", flush=True)
-            reachable, detail = await _reachable(url + "/login", attempts=5, delay=2)
-        if not reachable:
-            raise DirectUnavailable(not_reachable_message(port, detail, mapping, firewall_error))
-        ready(url, process.pid)
-        if process.stdout:
-            async for _ in process.stdout:
-                pass
-        raise DirectUnavailable(f"The HTTPS listener stopped (exit {await process.wait()}).")
-    finally:
-        if process.returncode is None:
-            process.terminate()
+            job.add(process)
+            await asyncio.sleep(0.4)
+            if process.poll() is not None:
+                raise DirectUnavailable(f"The local HTTPS listener on TCP {listener} could not start (exit {process.returncode}). Check whether that port is in use.")
             try:
-                await asyncio.wait_for(process.wait(), timeout=5)
-            except asyncio.TimeoutError:
-                process.kill()
-        shutil.rmtree(work, ignore_errors=True)
+                await _verify(url, gateway_port, public_port=public_port, listener=listener)
+            except ConfigurationError as error:
+                if firewall_error:
+                    raise DirectUnavailable(f"{error} The Windows Firewall rule could not be confirmed.") from None
+                raise
+            ready(url, process.pid)
+            while process.poll() is None:
+                await asyncio.sleep(0.5)
+            raise DirectUnavailable(f"The HTTPS listener stopped (exit {process.returncode}).")
+        finally:
+            job.close()
+            if process is not None and process.poll() is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                await asyncio.to_thread(process.wait, 5)

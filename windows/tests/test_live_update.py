@@ -198,28 +198,21 @@ async def test_real_supervisor_keeps_same_tunnel_process_across_push(tmp_path, m
     import launch
     from pre_vnc.background import BridgeRuntime
     settings = fixture_root(tmp_path)
-    source = tmp_path / 'FakeTunnel.cs'
-    source.write_text('using System; using System.Threading; class FakeTunnel { static void Main() { '
-                      'Console.WriteLine("https://fixture.trycloudflare.com"); '
-                      'Console.WriteLine("Registered tunnel connection"); Console.Out.Flush(); '
-                      'Thread.Sleep(Timeout.Infinite); } }')
-    tunnel = tmp_path / 'FakeTunnel.exe'
-    compiler = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-    subprocess.run([str(compiler), '/nologo', '/target:exe', '/out:' + str(tunnel), str(source)], check=True, capture_output=True)
-    monkeypatch.setattr(launch, 'find_cloudflared', lambda _: str(tunnel))
-    real_spawn = asyncio.create_subprocess_exec
     tunnels = []
 
-    async def spawn(*args, **kwargs):
-        child = await real_spawn(*args, **kwargs)
-        if str(args[0]) == str(tunnel):
-            tunnels.append(child)
-        return child
+    async def serveo(port, ready):
+        tunnel = await asyncio.create_subprocess_exec(sys.executable, '-c', 'import time; time.sleep(30)')
+        tunnels.append(tunnel)
+        try:
+            ready('https://fixture.serveo.net', tunnel.pid)
+            await tunnel.wait()
+        finally:
+            await launch._stop_tunnel(tunnel)
 
-    monkeypatch.setattr(launch.asyncio, 'create_subprocess_exec', spawn)
+    monkeypatch.setattr(launch, 'run_serveo', serveo)
     runtime = BridgeRuntime(tmp_path)
     assert await runtime.open()
-    operation = asyncio.create_task(launch.run(settings, runtime, tunnel="cloudflare"))
+    operation = asyncio.create_task(launch.run(settings, runtime, tunnel="serveo"))
     try:
         async with asyncio.timeout(15):
             while runtime.state['phase'] != 'running':
@@ -228,7 +221,7 @@ async def test_real_supervisor_keeps_same_tunnel_process_across_push(tmp_path, m
                 await asyncio.sleep(.05)
         before = runtime.state['tunnel_pid']
         await runtime.update_handler()
-        assert runtime.state['url'] == 'https://fixture.trycloudflare.com'
+        assert runtime.state['url'] == 'https://fixture.serveo.net'
         assert len(tunnels) == 1 and tunnels[0].pid == before
         assert tunnels[0].returncode is None
         assert not operation.done()

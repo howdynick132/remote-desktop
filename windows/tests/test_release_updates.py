@@ -128,9 +128,7 @@ def test_accountless_release_update_preserves_preferences_and_pairing(release, m
             "logs/runtime/pairing.bin",
         )
     }
-    applied, stages, checked = [], [], []
-    monkeypatch.setattr('pre_vnc.updater.repair_installation',
-                        lambda where, *, active=False: checked.append((where, active)))
+    applied, stages = [], []
     assert "same URL" in releases.update_package(
         root, active=True, apply_live=lambda: applied.append(True), get=get,
         progress=lambda step, label, **details: stages.append((step, details.get("transfer"))),
@@ -141,8 +139,7 @@ def test_accountless_release_update_preserves_preferences_and_pairing(release, m
                       (2, None), (2, None), (3, None)]
     assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
     assert all((root / n).read_bytes() == data for n, data in preserved.items())
-    assert "Already" in releases.update_package(root, get=get)
-    assert checked == [(root, True), (root, True), (root, False)]
+    assert "up to date" in releases.update_package(root, get=get)
 
 
 def test_release_download_reports_chunks_and_keeps_size_limit(monkeypatch):
@@ -218,8 +215,6 @@ def test_installed_dependencies_refresh_automatically_after_change(release, monk
         releases.update_package(root, active=True, get=get)
     assert (root / "web/assets/app.js").read_bytes() == before
     called = []
-    monkeypatch.setattr('pre_vnc.updater.repair_installation',
-                        lambda where: called.append(('health', where)))
 
     def install(where):
         assert install_state(where)["pending"]
@@ -229,7 +224,7 @@ def test_installed_dependencies_refresh_automatically_after_change(release, monk
     assert "Dependencies verified" in releases.update_package(
         root, get=get, install_components=install
     )
-    assert called == [('dependencies', root), ('health', root)]
+    assert called == [('dependencies', root)]
     assert not install_state(root)["pending"]
 
 
@@ -461,7 +456,7 @@ def test_plain_release_updates_a_client_that_has_no_update_key(plain_release):
     assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
     assert all((root / n).read_bytes() == d for n, d in kept.items())
     assert any(u.endswith(releases.PLAIN_ASSET) for u in requested)
-    assert "Already" in releases.update_package(root, get=get)
+    assert "up to date" in releases.update_package(root, get=get)
 
 
 def test_plain_release_with_tampered_bytes_installs_nothing(plain_release):
@@ -473,20 +468,19 @@ def test_plain_release_with_tampered_bytes_installs_nothing(plain_release):
     assert (root / "web/assets/app.js").read_bytes() == before
 
 
-def test_git_clone_uses_release_when_git_is_missing_and_keeps_repo_files(plain_release, monkeypatch):
+def test_git_clone_reports_missing_git_without_switching_to_zip(plain_release, monkeypatch):
     from pre_vnc import updater
 
-    root, files, get, *_ = plain_release
+    root, *_ = plain_release
     (root / ".git").mkdir()
-    (root / "scripts").mkdir(exist_ok=True)
-    (root / "scripts/dev_only.py").write_text("# a repository-only helper")
-    monkeypatch.setattr(updater, "git_binary", lambda: (_ for _ in ()).throw(updater.GitUnavailable("x")))
-    monkeypatch.setattr(releases, "fetch", lambda url, limit, on_bytes=None: get(url, limit))
-    assert updater.update(root).startswith("Release updated to 0.5.0")
-    assert (root / "web/assets/app.js").read_bytes() == files["web/assets/app.js"]
-    assert (root / "scripts/dev_only.py").is_file()
-    assert not (root / "package-manifest.json").exists()
 
+    def missing_git(*args, **kwargs):
+        raise updater.GitUnavailable("Git is missing.")
+
+    monkeypatch.setattr(updater, "git", missing_git)
+    monkeypatch.setattr(releases, "update_package", lambda *a, **k: pytest.fail("Attempted a ZIP overlay"))
+    with pytest.raises(updater.GitUnavailable, match="Git is missing"):
+        updater.update(root)
 
 def test_feed_override_is_only_honoured_when_set(monkeypatch):
     monkeypatch.delenv(releases.FEED_OVERRIDE_ENV, raising=False)

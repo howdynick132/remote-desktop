@@ -159,10 +159,16 @@ def _html(path: Path) -> web.Response:
     return web.Response(text=path.read_text(encoding="utf-8"), content_type="text/html")
 
 
+GATEWAY_ID = web.AppKey("gateway_id", str)
+
+
 async def login_get(request: web.Request) -> web.Response:
     if _session(request):
         raise web.HTTPFound("/desktop")
-    return _login_page(request)
+    response = _login_page(request)
+    response.headers["X-Remote-Desktop-Gateway"] = request.app[GATEWAY_ID]
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 async def login_post(request: web.Request) -> web.Response:
@@ -551,6 +557,7 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
 def create_app(settings: Settings, controller: StreamingController | None = None) -> web.Application:
     app = web.Application()
     app[SETTINGS_KEY] = settings
+    app[GATEWAY_ID] = secrets.token_hex(24)
     app[SESSIONS_KEY] = SessionStore(settings)
     app[THROTTLE_KEY] = LoginThrottle()
     app[STREAMING_KEY] = controller or StreamingController(settings.project_root)

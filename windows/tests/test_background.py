@@ -120,19 +120,6 @@ def test_stale_metadata_is_not_running(tmp_path):
     assert control(tmp_path) is None
 
 
-def test_legacy_login_page_cannot_authorize_a_historical_url(tmp_path, monkeypatch):
-    from io import BytesIO
-    import launch
-    (tmp_path / "web").mkdir()
-    (tmp_path / "web/login.html").write_text("fixture{{ERROR}}")
-    (tmp_path / "logs").mkdir()
-    (tmp_path / "logs/launch.log").write_text("https://expired-fixture.trycloudflare.com")
-    opener = MagicMock()
-    opener.open.return_value = BytesIO(b"fixture")
-    monkeypatch.setattr(launch.urllib.request, "build_opener", lambda *args: opener)
-    assert launch.legacy_status(tmp_path) == {"phase": "legacy", "url": None}
-
-
 def test_wait_ready_reports_new_startup_failure(tmp_path, monkeypatch):
     monkeypatch.setattr("pre_vnc.background.control", lambda root: None)
     monkeypatch.setattr("pre_vnc.background.read_state", lambda root: {
@@ -165,7 +152,6 @@ def test_running_cli_only_displays_existing_url(monkeypatch, capsys):
         "phase": "running", "url": "https://existing.trycloudflare.com", "stop_at": "2026-10-19T14:45:00"
     })
     monkeypatch.setattr("launch.spawn_detached", lambda *a: pytest.fail("Duplicate worker started"))
-    monkeypatch.setattr("launch.reclaim_port", lambda *a: pytest.fail("Existing port reclaimed"))
     launch.main()
     output = capsys.readouterr().out
     assert "Status: ACTIVE" in output
@@ -176,7 +162,6 @@ def test_status_cli_does_not_start_bridge(monkeypatch, capsys):
     import launch
     monkeypatch.setattr("launch.sys.argv", ["launch.py", "--status"])
     monkeypatch.setattr("launch.control", lambda root: None)
-    monkeypatch.setattr("launch.legacy_status", lambda root: None)
     monkeypatch.setattr("launch.spawn_detached", lambda *a: pytest.fail("Status started a bridge"))
     launch.main()
     assert "not running" in capsys.readouterr().out
@@ -191,8 +176,7 @@ async def test_cutoff_during_service_start_waits_then_cleans_up(tmp_path, monkey
     monkeypatch.setattr("launch.BridgeRuntime", lambda root: runtime)
     monkeypatch.setattr("launch.configure_logging", lambda root: None)
     monkeypatch.setattr("launch.load_settings", lambda root: Settings(root, "fixture8", "12345678"))
-    monkeypatch.setattr("launch.legacy_status", lambda *a: None)
-    for name in ("remove_legacy_scheduled_tasks", "migrate_single_click_mode", "check_ultravnc", "reclaim_port"):
+    for name in ("remove_legacy_scheduled_tasks", "migrate_single_click_mode", "check_ultravnc"):
         monkeypatch.setattr("launch." + name, lambda *a: None)
     began, release = threading.Event(), threading.Event()
     calls = []

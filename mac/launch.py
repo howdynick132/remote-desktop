@@ -42,19 +42,18 @@ import time
 import warnings
 from aiohttp import web, TCPConnector
 from mac_remote import access, updater
-from mac_remote.background import BridgeRuntime, InstanceLock, control, read_state, spawn_detached, wait_ready
-from mac_remote.direct import TUNNELRUNNER_TIMEOUT, TunnelRunnerError, current_url, run_direct
+from mac_remote.background import BridgeRuntime, InstanceLock, control, read_state, spawn_detached, wait_ready, worker_released
+from mac_remote.direct import TUNNELRUNNER_TIMEOUT, run_direct
 from mac_remote.display import atomic_json
 from mac_remote.gateway import BrowserFiles, create_app
 from mac_remote.native import ensure_host, status as native_status
-from mac_remote.resolver import TunnelResolver, wait_for_login
+from mac_remote.resolver import wait_for_login
 from mac_remote.terminal import run_menu, update_bar
 
 GATEWAY_PORT = 6180
 DEFAULT_TUNNEL = 'direct'
 SERVEO_WARNING_HEADER = {'serveo-skip-browser-warning': 'true'}
 SERVEO_URL = re.compile(rb'Forwarding HTTP traffic from (https://[a-z0-9-]+\.(?:serveousercontent\.com|serveo\.net))')
-CLOUDFLARE_URL = re.compile(rb'https://[a-z0-9-]+\.trycloudflare\.com(?![a-z0-9.:-])')
 SETTINGS_FILE = 'config/terminal-settings.json'
 
 
@@ -66,8 +65,8 @@ def preferred_port():
     try:
         value = json.loads((ROOT / SETTINGS_FILE).read_text(encoding='utf-8'))['port']
     except (OSError, ValueError, TypeError, KeyError):
-        return None
-    return value if type(value) is int and value in {443, 80} else None
+        return 443
+    return value if type(value) is int and value in {443, 80} else 443
 
 
 def save_port(port):
@@ -137,64 +136,51 @@ def set_password(reader=None):
     finally:
         lock.close()
 
-async def wait_for_public(url, tunnel=None):
-    headers = SERVEO_WARNING_HEADER if tunnel == 'serveo' else None
-    try:
-        await wait_for_login(url, connector=TCPConnector(resolver=TunnelResolver()), headers=headers)
-    except asyncio.TimeoutError:
-        raise RuntimeError('The public URL did not serve the gateway login page within 45 seconds.') from None
+def tunnel_command(port):
+    known_hosts = ROOT / 'mac_remote/serveo_known_hosts'
+    # Serveo assigns a hostname based partly on the SSH username. Use a fresh
+    # one so parallel probes and restarts get independent URLs.
+    user = 'remote-desktop-' + secrets.token_hex(6)
+    return ['/usr/bin/ssh', '-F', '/dev/null', '-nT', '-oConnectTimeout=8',
+        '-oExitOnForwardFailure=yes', '-oServerAliveInterval=15', '-oServerAliveCountMax=3',
+        '-oStrictHostKeyChecking=yes', f'-oUserKnownHostsFile="{known_hosts}"',
+        '-oGlobalKnownHostsFile=/dev/null', '-oHostKeyAlgorithms=ssh-ed25519',
+        # Serveo accepts an anonymous keyboard-interactive exchange with no prompts.
+        '-oPreferredAuthentications=keyboard-interactive', '-oNumberOfPasswordPrompts=1',
+        '-l', user, '-R', f'80:127.0.0.1:{port}', '--', 'serveo.net', '--https-only']
 
-def tunnel_command(tunnel, port):
-    if tunnel == 'serveo':
-        known_hosts = ROOT / 'mac_remote/serveo_known_hosts'
-        # Serveo assigns a hostname based partly on the SSH username. Use a fresh
-        # one so parallel probes and restarts get independent URLs.
-        user = 'remote-desktop-' + secrets.token_hex(6)
-        return ['/usr/bin/ssh', '-F', '/dev/null', '-nT', '-oConnectTimeout=8',
-            '-oExitOnForwardFailure=yes', '-oServerAliveInterval=15', '-oServerAliveCountMax=3',
-            '-oStrictHostKeyChecking=yes', f'-oUserKnownHostsFile="{known_hosts}"',
-            '-oGlobalKnownHostsFile=/dev/null', '-oHostKeyAlgorithms=ssh-ed25519',
-            # Serveo accepts an anonymous keyboard-interactive exchange with no prompts.
-            '-oPreferredAuthentications=keyboard-interactive', '-oNumberOfPasswordPrompts=1',
-            '-l', user, '-R', f'80:127.0.0.1:{port}', '--', 'serveo.net', '--https-only']
-    executable = '/opt/homebrew/bin/cloudflared'
-    if not Path(executable).exists():
-        raise RuntimeError('Install cloudflared: /opt/homebrew/bin/brew install cloudflared')
-    return [executable, 'tunnel', '--no-autoupdate', '--no-prechecks', '--protocol', 'http2',
-        '--url', f'http://127.0.0.1:{port}']
-
-async def run_tunnel(tunnel, port, ready):
-    label = 'Serveo' if tunnel == 'serveo' else 'Cloudflare'
-    options = {'start_new_session': True, 'env': {**os.environ, 'SSH_ASKPASS_REQUIRE': 'never'}} if tunnel == 'serveo' else {}
-    process = await asyncio.create_subprocess_exec(*tunnel_command(tunnel, port),
+async def run_tunnel(port, ready, gateway_id):
+    process = await asyncio.create_subprocess_exec(*tunnel_command(port),
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, **options)
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+        env={**os.environ, 'SSH_ASKPASS_REQUIRE': 'never'})
     discovered = asyncio.get_running_loop().create_future()
     exit_reason = None
 
     async def output():
         nonlocal exit_reason
         async for line in process.stdout:
-            if tunnel == 'serveo':
-                line = re.sub(rb'\x1b\[[0-9;]*m', b'', line).strip()
-                match = SERVEO_URL.fullmatch(line)
-                if b'Host key verification failed' in line:
-                    exit_reason = 'Serveo SSH host key verification failed. Check the published host key.'
-                elif b'Permission denied (' in line or b'registration required' in line.lower():
-                    exit_reason = 'Serveo rejected anonymous SSH access. Try --cloudflare for the fallback.'
-                elif b'Could not resolve hostname' in line or b'connect to host' in line:
-                    exit_reason = 'Could not connect to Serveo over SSH. Try --cloudflare for the fallback.'
-            else:
-                match = CLOUDFLARE_URL.search(line)
+            line = re.sub(rb'\x1b\[[0-9;]*m', b'', line).strip()
+            match = SERVEO_URL.fullmatch(line)
+            if b'Host key verification failed' in line:
+                exit_reason = 'Serveo SSH host key verification failed.'
+            elif b'Permission denied (' in line or b'registration required' in line.lower():
+                exit_reason = 'Serveo rejected anonymous SSH access.'
+            elif b'Could not resolve hostname' in line or b'connect to host' in line:
+                exit_reason = 'Could not connect to Serveo over SSH.'
             if match and not discovered.done():
-                discovered.set_result(match[1 if tunnel == 'serveo' else 0].decode('ascii'))
+                discovered.set_result(match[1].decode('ascii'))
 
     async def mark_ready():
         try:
             url = await asyncio.wait_for(discovered, 25)
-        except asyncio.TimeoutError:
-            raise RuntimeError(f'{label} did not announce a public URL within 25 seconds.') from None
-        await wait_for_public(url, tunnel)
+        except TimeoutError:
+            raise RuntimeError('Serveo did not announce a public URL within 25 seconds.') from None
+        try:
+            await wait_for_login(url, connector=TCPConnector(), headers=SERVEO_WARNING_HEADER,
+                                 expected_gateway=gateway_id)
+        except TimeoutError as error:
+            raise RuntimeError(f'Serveo HTTPS login verification failed ({error}).') from None
         ready(url)
 
     reader = asyncio.create_task(output())
@@ -206,7 +192,7 @@ async def run_tunnel(tunnel, port, ready):
         await reader
         if exit_reason:
             raise RuntimeError(exit_reason)
-        raise RuntimeError(f'{label} tunnel exited. Rerun launch.py to open a new tunnel.')
+        raise RuntimeError('Serveo disconnected. Choose Start to reconnect.')
     finally:
         readiness.cancel()
         try:
@@ -223,27 +209,18 @@ async def run_tunnel(tunnel, port, ready):
             reader.cancel()
             await asyncio.gather(reader, readiness, return_exceptions=True)
 
-async def operation(runtime, tunnel, verbose=False):
+async def operation(runtime, tunnel):
     if tunnel == 'direct':
-        try:
-            await run_direct(ROOT, runtime, password(), preferred_port=preferred_port())
-            return
-        except TunnelRunnerError as exc:
-            if runtime.stop_event.is_set():
-                return
-            reason = ' '.join(str(exc).split())
-            notice = f'Direct mode unavailable ({reason}) Falling back to Serveo.'
-            tunnel = 'serveo'
-            runtime.publish(tunnel=tunnel, fallback_notice=notice)
-            logging.warning('%s', notice)
-            if verbose:
-                print(notice, flush=True)
+        await run_direct(ROOT, runtime, password(), preferred_port=preferred_port())
+        return
     state = await ensure_host(ROOT)
     runtime.publish(host=state, tunnel=tunnel)
     browser_files = BrowserFiles(ROOT)
     runtime.reload_web = browser_files.reload
     runtime.publish(live_updates=True)
-    runner = web.AppRunner(create_app(ROOT, password(), tunnel=tunnel, browser_files=browser_files),
+    gateway_id = secrets.token_hex(24)
+    runner = web.AppRunner(create_app(ROOT, password(), tunnel=tunnel, browser_files=browser_files,
+                                     gateway_id=gateway_id),
                            access_log=None, shutdown_timeout=3)
     await runner.setup()
     try:
@@ -251,7 +228,7 @@ async def operation(runtime, tunnel, verbose=False):
         if tunnel == 'local':
             runtime.ready(f'http://127.0.0.1:{GATEWAY_PORT}')
             await asyncio.Future()
-        await run_tunnel(tunnel, GATEWAY_PORT, runtime.ready)
+        await run_tunnel(GATEWAY_PORT, runtime.ready, gateway_id)
     finally:
         await runner.cleanup()
 
@@ -272,7 +249,7 @@ async def worker(tunnel, verbose=False):
             print(host.get('message', ''), flush=True)
     announcement = asyncio.create_task(announce()) if verbose else None
     try:
-        await runtime.supervise(operation(runtime, tunnel, verbose))
+        await runtime.supervise(operation(runtime, tunnel))
     except Exception as exc:
         error = str(exc); logging.exception('Bridge failed')
     finally:
@@ -283,14 +260,7 @@ async def worker(tunnel, verbose=False):
     if error:
         raise RuntimeError(error)
 
-def refresh_direct_url(status):
-    if status.get('tunnel') == 'direct' and status.get('url') and 'preferred_port' not in status:
-        return {**status, 'url': asyncio.run(current_url(status['url']))}
-    return status
-
-
 def show(status):
-    status = refresh_direct_url(status)
     try:
         status = {**status, 'host': asyncio.run(native_status(ROOT))}
     except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
@@ -315,7 +285,7 @@ def stop_background(*, output=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         saved = read_state(ROOT)
-        if saved.get('instance') == current['instance'] and saved.get('phase') in {'stopped', 'failed'}:
+        if saved.get('instance') == current['instance'] and saved.get('phase') in {'stopped', 'failed'} and worker_released(ROOT):
             if saved.get('error'):
                 raise RuntimeError(saved['error'])
             emit('Stopped.')
@@ -331,16 +301,18 @@ def start_background(tunnel=DEFAULT_TUNNEL, *, output=None):
     current = control(ROOT)
     if current:
         if current['phase'] == 'stopping':
-            raise RuntimeError('Bridge is still stopping. Wait for cleanup before starting.')
+            stop_background(output=output)
+            current = None
+    if current:
         if current['phase'] == 'starting':
             if output is None:
                 print('Getting URL...', flush=True)
             else:
                 output('Waiting for the tunnel')
-            current = wait_ready(ROOT, None, on_fallback=output)
+            current = wait_ready(ROOT, None, previous_instance=current["instance"])
         if output is None:
             show(current)
-        return
+        return current
     require_key()
     password()
     if output is None:
@@ -349,14 +321,15 @@ def start_background(tunnel=DEFAULT_TUNNEL, *, output=None):
         output('Waiting for the tunnel')
     previous = read_state(ROOT).get('instance')
     process = spawn_detached([sys.executable, str(ROOT / 'launch.py'), '--worker', f'--{tunnel}'], ROOT)
-    current = wait_ready(ROOT, process, previous_instance=previous, on_fallback=output)
+    current = wait_ready(ROOT, process, previous_instance=previous)
     if output is None:
         show(current)
+    return current
 
 def menu_status():
     current = control(ROOT)
     if current:
-        return refresh_direct_url(current)
+        return current
     error = read_state(ROOT).get('error')
     return {'phase': 'failed' if error else 'stopped', 'error': error}
 
@@ -430,9 +403,9 @@ def main():
     group.add_argument('--diagnose', action='store_true', help='Show shareable video diagnostics without starting')
     group.add_argument('--stop', action='store_true')
     group.add_argument('--start', action='store_true',
-        help='Start in the background (TunnelRunner first, with Serveo fallback) or show the current URL')
+        help='Start in the background (TunnelRunner by default) or show the current URL')
     group.add_argument('--restart', action='store_true',
-        help='Stop, wait for cleanup, then start in the selected mode (default: TunnelRunner with Serveo fallback)')
+        help='Stop, wait for cleanup, then start in the selected mode (default: TunnelRunner)')
     group.add_argument('--check', action='store_true', help='Passive permission check; never opens a privacy dialog')
     group.add_argument('--foreground', action='store_true')
     group.add_argument('--set-key', nargs='?', const='', default=None, metavar='KEY',
@@ -447,8 +420,6 @@ def main():
         help='Force Serveo for a new session')
     tunnels.add_argument('--local', dest='tunnel', action='store_const', const='local',
         help='Local-only testing without a public tunnel')
-    tunnels.add_argument('--cloudflare', dest='tunnel', action='store_const', const='cloudflare',
-        help='Force a Cloudflare Quick Tunnel for a new session')
     parser.add_argument('--direct', action='store_true',
         help='Compatibility flag for the default TunnelRunner mode (*.personal.serverregister.link)')
     parser.set_defaults(tunnel=DEFAULT_TUNNEL)
@@ -498,7 +469,7 @@ def main():
     run_menu('Mac Remote Desktop', menu_status,
              lambda *, output: start_background(args.tunnel, output=output), stop_background,
              update=repository_update, update_check=lambda: updater.check_updates(ROOT)['behind'],
-             settings=(lambda: preferred_port() or 443, save_port, set_password,
+             settings=(preferred_port, save_port, set_password,
                        lambda: read_project()['version']))
     return 0
 

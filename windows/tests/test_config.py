@@ -84,7 +84,6 @@ def test_set_password_command_validates_and_writes(tmp_path, monkeypatch):
 
     ini = _vnc_ini(tmp_path, monkeypatch, "firstpw1")
     monkeypatch.setattr(launch, "control", lambda *a, **k: None)
-    monkeypatch.setattr(launch, "legacy_status", lambda *a, **k: None)
     for bad in (("short", "short"), ("abcdefgh", "abcdefgX"), ("has space", "has space")):
         with pytest.raises(ConfigurationError):
             launch.set_password(tmp_path, reader=lambda b=bad: b)

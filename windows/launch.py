@@ -10,6 +10,7 @@ import getpass
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 import os
 import re
@@ -19,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -80,7 +80,11 @@ def forward_to_project_python() -> int:
         )
         while True:
             try:
-                return child.wait()
+                return child.wait(timeout=None if interactive or sys.argv[1:] == ["--foreground"] else 1200)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+                raise RuntimeError("Remote Desktop did not finish the command before its deadline.") from None
             except KeyboardInterrupt:
                 # Let the child finish cleanup or its update handoff.
                 continue
@@ -113,7 +117,7 @@ def forward_to_project_python() -> int:
                         if marker.is_file():
                             progress(4, 'Restarting the bridge')
                             resumed = subprocess.run(resume_command, env=child_env, stdout=subprocess.DEVNULL,
-                                                     stderr=subprocess.PIPE, text=True, errors='replace')
+                                                     stderr=subprocess.PIPE, text=True, errors='replace', timeout=285)
                             if resumed.returncode:
                                 resume_warning = clean(resumed.stderr.strip())[:240] or 'Could not restart the bridge.'
 
@@ -124,12 +128,13 @@ def forward_to_project_python() -> int:
                     updater.finish_pending_dependency_install(PROJECT_ROOT,
                         progress=lambda step, label: print(update_bar(step, label), flush=True))
                     if marker.is_file():
-                        subprocess.run(resume_command, env=child_env)
+                        if subprocess.run(resume_command, env=child_env, timeout=285).returncode:
+                            raise RuntimeError(f'Installed Windows {project_version(PROJECT_ROOT)}. The bridge could not restart.')
             except (RuntimeError, OSError) as exc:
                 diagnostics.append(f"Update failed: {exc}")
                 break
             if sys.argv[1:] and sys.argv[1:] != ["--start"]:
-                print(update_bar(4, 'Update complete. Dependencies verified; preferences kept.'), flush=True)
+                print(update_bar(4, f'Installed Windows {project_version(PROJECT_ROOT)}. Dependencies verified.'), flush=True)
                 return 0
             updated = True
 
@@ -191,23 +196,23 @@ except ImportError:
     raise SystemExit(DEPENDENCY_HANDOFF_EXIT) from None
 
 from pre_vnc.config import ConfigurationError, Settings, load_settings  # noqa: E402
-from pre_vnc.gateway import create_app, STREAMING_KEY  # noqa: E402
+from pre_vnc.gateway import create_app  # noqa: E402
 from pre_vnc.video_status import ISSUES, asset_present, installation_issue, recent_issues  # noqa: E402
 from pre_vnc.background import (  # noqa: E402
-    BridgeRuntime, control, read_state, spawn_detached, wait_ready,
+    BridgeRuntime, control, read_state, spawn_detached, wait_ready, worker_released,
 )
 from pre_vnc import access  # noqa: E402
 from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
-from pre_vnc.direct import DirectUnavailable, ensure_firewall, listen_port, run_direct  # noqa: E402
+from pre_vnc.direct import ensure_firewall, listen_port, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import (  # noqa: E402
-    TunnelRunnerUnavailable, preferred_port, recover_tunnelrunner_route, run_tunnelrunner, save_public_port,
+    _verify, find_tunnelrunner, preferred_port, recover_tunnelrunner_route,
+    run_tunnelrunner, save_public_port,
 )
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, menu_update_available,
-    repair_installation, require_dependencies_ready,
+    require_dependencies_ready,
 )
 
-URL_RE = re.compile(r"https://[-a-z0-9]+\.trycloudflare\.com", re.IGNORECASE)
 SERVEO_URL_RE = re.compile(
     rb"Forwarding HTTP traffic from (https://[a-z0-9-]+\.(?:serveousercontent\.com|serveo\.net))"
 )
@@ -246,6 +251,7 @@ def check_ultravnc(settings: Settings) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=10,
     )
     if result.returncode:
         raise ConfigurationError("UltraVNC service is not installed. Run scripts/bootstrap.ps1.")
@@ -257,6 +263,7 @@ def _service_state() -> str | None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=10,
     )
     match = re.search(r"STATE\s+:\s+\d+\s+([A-Z_]+)", result.stdout, re.IGNORECASE)
     return match.group(1).upper() if match else None
@@ -297,6 +304,7 @@ def migrate_single_click_mode(settings: Settings) -> bool:
         text=True,
         creationflags=subprocess.CREATE_NO_WINDOW,
         check=False,
+        timeout=10,
     )
     if result.returncode:
         detail = (result.stderr or result.stdout).strip().splitlines()
@@ -319,6 +327,7 @@ def remove_legacy_scheduled_tasks() -> None:
             stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
             check=False,
+            timeout=10,
         )
 
 
@@ -336,6 +345,7 @@ def _control_service(action: str) -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=10,
     )
     if result.returncode == 0:
         return
@@ -354,6 +364,7 @@ def _ultravnc_pids() -> set[int]:
         capture_output=True,
         text=True,
         check=False,
+        timeout=10,
     )
     pids: set[int] = set()
     for row in csv.reader(result.stdout.splitlines()):
@@ -371,6 +382,7 @@ def _terminate_ultravnc_processes() -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            timeout=10,
         )
 
 
@@ -413,6 +425,7 @@ def _pids_using_tcp_port(port: int) -> set[int]:
         capture_output=True,
         text=True,
         check=False,
+        timeout=5,
     )
     if result.returncode:
         raise ConfigurationError("Could not inspect TCP ports with netstat.")
@@ -436,59 +449,6 @@ def _pids_using_tcp_port(port: int) -> set[int]:
     return pids
 
 
-def reclaim_port(port: int, *, timeout: float = 5) -> None:
-    """Force-close actual port owners before binding, including delayed exits."""
-    deadline = time.monotonic() + timeout
-    attempted: set[int] = set()
-    remaining = _pids_using_tcp_port(port) - {os.getpid()}
-    while remaining:
-        for pid in sorted(remaining - attempted):
-            attempted.add(pid)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                subprocess.run(
-                    ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                    timeout=5,
-                )
-        remaining = _pids_using_tcp_port(port) - {os.getpid()}
-        if not remaining:
-            return
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.1)
-
-    if remaining:
-        joined = ", ".join(str(pid) for pid in sorted(remaining))
-        raise ConfigurationError(
-            f"Could not free port {port}; still used by PID(s): {joined}. "
-            "Run launch.py from the normal Windows SSH session or an administrator PowerShell."
-        )
-
-
-async def _stream_tunnel(process: asyncio.subprocess.Process) -> str:
-    assert process.stdout is not None
-    url = None
-    registered = False
-    while True:
-        line = await process.stdout.readline()
-        if not line:
-            code = await asyncio.wait_for(process.wait(), timeout=2)
-            status = "closed" if code == 0 else f"failed (exit {code})"
-            stage = "registering a connection" if url else "providing a URL"
-            raise ConfigurationError(f"Cloudflare {status} before {stage}. See logs/launch.log for details.")
-        text = line.decode(errors="replace").strip()
-        logging.getLogger("tunnel").info(text)
-        match = URL_RE.search(text)
-        if match:
-            url = match.group(0)
-        if "Registered tunnel connection" in text:
-            registered = True
-        if url and registered:
-            return url
-
-
 async def _stop_tunnel(process):
     if process is None or process.returncode is not None:
         return
@@ -500,12 +460,6 @@ async def _stop_tunnel(process):
         with contextlib.suppress(ProcessLookupError):
             process.kill()
         await process.wait()
-
-
-async def _discard_tunnel_output(process: asyncio.subprocess.Process) -> None:
-    assert process.stdout is not None
-    while line := await process.stdout.readline():
-        logging.getLogger("tunnel").info(line.decode(errors="replace").strip())
 
 
 def _pinned_serveo_key(output, host):
@@ -616,6 +570,7 @@ async def run_serveo(port, ready):
                 raise ConfigurationError("Serveo did not provide a URL before the SSH deadline.") from None
             if process.returncode is not None:
                 raise ConfigurationError("Serveo disconnected before the bridge became ready.")
+            await _verify(url, port, headers={"serveo-skip-browser-warning": "true"})
             ready(url, process.pid)
             async for _ in process.stdout:
                 pass
@@ -624,32 +579,14 @@ async def run_serveo(port, ready):
             await _stop_tunnel(process)
 
 
-def find_cloudflared(root: Path) -> str:
-    candidates = [
-        root / "vendor" / "tools" / "cloudflared.exe",
-        shutil.which("cloudflared"),
-        r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
-        r"C:\Program Files\cloudflared\cloudflared.exe",
-    ]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return str(candidate)
-    raise ConfigurationError("cloudflared was not found. Run setup.cmd to install dependencies.")
-
-
 async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_TUNNEL) -> None:
-    manager = None
-    runner = None
-    process: asyncio.subprocess.Process | None = None
-    discard_task: asyncio.Task[None] | None = None
-    tunnel_config = None
+    manager = runner = None
     try:
-        # A saved TunnelRunner route can be restored as soon as its port listens,
-        # even when this start selects a different tunnel provider.
         await recover_tunnelrunner_route(settings.project_root)
         if runtime is not None and controller is None:
             from pre_vnc.live_update import GatewayManager
-            manager = GatewayManager(settings, runtime)
+            # A stale listener cannot claim the next gateway's port or session.
+            manager = GatewayManager(replace(settings, port=0), runtime)
             await manager.start()
             runtime.update_handler = manager.update
             port = manager.port
@@ -657,18 +594,10 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
             app = create_app(settings) if controller is None else create_app(settings, controller)
             runner = web.AppRunner(app, access_log=None)
             await runner.setup()
-            site = web.TCPSite(runner, settings.host, settings.port)
-            await site.start()
-            port = settings.port or runner.addresses[0][1]
+            await web.TCPSite(runner, settings.host, settings.port).start()
+            port = runner.addresses[0][1]
         print(f"[ready] Gateway listening on {settings.host}:{port}", flush=True)
-        controller = runner.app[STREAMING_KEY] if runner else None
-        if manager or controller.enabled:
-            print("[ready] Fast desktop: automatic 1080p60 after Windows login. Host Hz is preserved.", flush=True)
         print("Getting URL...", flush=True)
-        firewall_error = ensure_firewall(listen_port())
-        if firewall_error:
-            print(firewall_error, flush=True)
-
 
         def ready(url, pid=None):
             if manager:
@@ -679,83 +608,33 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
             print(f"Url: {url}", flush=True)
             print("Use remote --stop to stop." if runtime else "Press Ctrl+C to stop.", flush=True)
 
-        if tunnel == DEFAULT_TUNNEL:
-            try:
-                await run_tunnelrunner(settings, port, ready)
-                return
-            except TunnelRunnerUnavailable as exc:
-                if "was not found" in str(exc):
-                    try:
-                        await run_direct(settings, port, ready)
-                        return
-                    except DirectUnavailable as direct_exc:
-                        # Serveo is opt-in only: never switch to it silently.
-                        raise ConfigurationError(
-                            f"Direct access could not start: {direct_exc}"
-                        ) from None
-                raise ConfigurationError(
-                    f"TunnelRunner is unavailable ({exc}). Fix that, or run: remote --start --serveo"
-                ) from None
         if tunnel == "serveo":
             await run_serveo(port, ready)
             return
+        if tunnel != DEFAULT_TUNNEL:
+            raise ConfigurationError("Unknown tunnel provider. Use TunnelRunner or explicit --serveo.")
 
-        if tunnel != "cloudflare":
-            raise ConfigurationError("Unknown tunnel provider.")
-        cloudflared = find_cloudflared(settings.project_root)
-        # Do not load a named tunnel's config/token from the Windows profile.
-        # Quick Tunnel startup is intentionally separate from other installs.
-        tunnel_config = tempfile.TemporaryDirectory(prefix="remote-quick-tunnel-")
-        config_path = Path(tunnel_config.name) / "config.yml"
-        config_path.write_text("{}\n", encoding="ascii")
-        tunnel_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("TUNNEL_")}
-        for attempt in range(2):
-            process = await asyncio.create_subprocess_exec(
-                cloudflared, "tunnel", "--config", str(config_path),
-                "--url", f"http://{settings.host}:{port}", "--no-autoupdate",
-                "--metrics", "127.0.0.1:0", "--protocol", "http2", env=tunnel_env,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            )
-            try:
-                url = await asyncio.wait_for(_stream_tunnel(process), timeout=TUNNEL_START_TIMEOUT)
-                if process.returncode is not None:
-                    raise ConfigurationError("Cloudflare disconnected before the bridge became ready. See logs/launch.log.")
-                break
-            except (asyncio.TimeoutError, ConfigurationError) as exc:
-                await _stop_tunnel(process)
-                if attempt:
-                    if isinstance(exc, asyncio.TimeoutError):
-                        raise ConfigurationError(
-                            "Cloudflare did not register a connection after two attempts. "
-                            "Check Internet access and logs/launch.log; the bridge was stopped."
-                        ) from exc
-                    raise ConfigurationError(f"{exc} Retried once; the bridge was stopped.") from exc
-                logging.getLogger("tunnel").warning("Quick Tunnel attempt did not become ready; retrying once")
-                await asyncio.sleep(1)
-        discard_task = asyncio.create_task(_discard_tunnel_output(process))
-        ready(url, getattr(process, "pid", None))
-        code = await process.wait()
-        status = "closed unexpectedly" if code == 0 else f"failed (exit {code})"
-        raise ConfigurationError(f"Cloudflare {status} after startup. Select Start for a new URL; see logs/launch.log.")
+        # Source installs with TunnelRunner and standalone ZIPs have separate
+        # DNS credentials. Choose the configured HTTPS path before starting it.
+        listener = listen_port()
+        if find_tunnelrunner(settings.project_root) is not None:
+            firewall_error = ensure_firewall(listener, elevate=False)
+            if firewall_error:
+                logging.getLogger("tunnel").warning("%s", firewall_error)
+            await run_tunnelrunner(settings, port, ready, listener=listener)
+        elif (settings.project_root / "package-manifest.json").is_file() or not (
+                (settings.project_root / ".git").exists() or (settings.project_root.parent / ".git").exists()):
+            await run_direct(settings, port, ready)
+        else:
+            raise ConfigurationError("TunnelRunner was not found. Set it up next to this checkout or use explicit --serveo.")
     finally:
-        try:
-            await _stop_tunnel(process)
-        finally:
-            try:
-                if tunnel_config is not None:
-                    tunnel_config.cleanup()
-                if discard_task is not None:
-                    discard_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await discard_task
-            finally:
-                if runtime and runtime.update_task and not runtime.update_task.done():
-                    runtime.update_task.cancel()
-                    await asyncio.gather(runtime.update_task, return_exceptions=True)
-                if manager:
-                    await manager.close()
-                if runner:
-                    await runner.cleanup()
+        if runtime and runtime.update_task and not runtime.update_task.done():
+            runtime.update_task.cancel()
+            await asyncio.gather(runtime.update_task, return_exceptions=True)
+        if manager:
+            await manager.close()
+        if runner:
+            await runner.cleanup()
 
 
 def configure_logging(root):
@@ -766,7 +645,6 @@ def configure_logging(root):
 
 
 async def worker_main(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL) -> None:
-    require_dependencies_ready(root)
     runtime = BridgeRuntime(root)
     if not await runtime.open():
         return  # A simultaneous launch won the retained cross-process lock.
@@ -774,18 +652,16 @@ async def worker_main(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL) ->
     service_started = False
     error = None
     try:
+        require_dependencies_ready(root)
+        runtime.publish(tunnel=tunnel)
         settings = load_settings(root)
 
         def initialize():
             nonlocal service_started
-            # Do not replace an existing foreground bridge during migration.
-            if legacy_status(root, settings.port):
-                raise ConfigurationError("A foreground bridge is already running; stop it once before relaunching.")
             if not skip_ultravnc:
                 remove_legacy_scheduled_tasks()
                 migrate_single_click_mode(settings)
                 check_ultravnc(settings)
-            reclaim_port(settings.port)
             if not skip_ultravnc:
                 service_started = True
                 start_ultravnc(settings)
@@ -823,32 +699,14 @@ async def worker_main(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL) ->
         raise ConfigurationError(error)
 
 
-def legacy_status(root: Path, port=6080):
-    """Report the pre-upgrade foreground instance without killing/restarting it."""
-    try:
-        expected = (root / "web" / "login.html").read_text(encoding="utf-8").replace("{{ERROR}}", "")
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"http://127.0.0.1:{port}/login", timeout=1) as response:
-            body = response.read(65536).decode("utf-8")
-        if body != expected:
-            return None
-        # A matching login page proves only that a legacy gateway is present.
-        # Old logs may refer to an expired tunnel or a different installation.
-        return {"phase": "legacy", "url": None}
-    except (OSError, ValueError):
-        return None
-
-
 def show_status(status, already=False):
     phase = status["phase"]
-    if phase in {"running", "legacy"}:
+    if phase == "running" and status.get("url"):
         print("Already running." if already else "Running in background.", flush=True)
-        print(f"Url: {status.get('url') or 'See the original terminal'}", flush=True)
+        print(f"Url: {status['url']}", flush=True)
     else:
         print(f"Bridge is {phase}.", flush=True)
-    if phase == "legacy":
-        print("This is the old foreground instance. Stop it once with Ctrl+C, then relaunch to enable background mode and the daily cutoff.", flush=True)
-    elif status.get("stop_at") and phase in {"running", "starting"}:
+    if status.get("stop_at") and phase in {"running", "starting"}:
         print(f"Automatic shutdown: {status['stop_at'].replace('T', ' ')} (PC local time).", flush=True)
         print("Use remote --stop to stop earlier.", flush=True)
     if status.get("error"):
@@ -858,8 +716,6 @@ def show_status(status, already=False):
 def stop_background(root: Path, *, output=None):
     status = control(root, "stop")
     if not status:
-        if legacy_status(root):
-            raise ConfigurationError("The old foreground bridge must be stopped once in its original terminal with Ctrl+C.")
         if output is None:
             print("Bridge is not running.", flush=True)
         return
@@ -868,7 +724,7 @@ def stop_background(root: Path, *, output=None):
     deadline = time.monotonic() + 190
     while time.monotonic() < deadline:
         latest = read_state(root)
-        if latest.get("instance") == status["instance"] and latest.get("phase") in {"stopped", "failed"}:
+        if latest.get("instance") == status["instance"] and latest.get("phase") in {"stopped", "failed"} and worker_released(root):
             if latest.get("error"):
                 raise ConfigurationError(latest["error"])
             if output is None:
@@ -892,7 +748,7 @@ def set_password(root: Path, reader=None) -> str:
     UltraVNC stores it outside this folder (C:\\ProgramData\\UltraVNC), so a
     wiped and re-cloned folder keeps it. Needs an administrator CMD window."""
     from pre_vnc.config import write_service_password
-    current = control(root) or legacy_status(root)
+    current = control(root)
     if current and current.get("phase") in {"running", "starting", "stopping", "legacy"}:
         raise ConfigurationError("Stop the bridge first (remote --stop). The new password applies at the next start.")
     if reader is None:
@@ -922,30 +778,23 @@ def set_password(root: Path, reader=None) -> str:
 
 
 def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, *, output=None):
-    def fallback(notice):
-        if output is None:
-            print(notice, flush=True)
-        else:
-            output(notice)
-
-    status = control(root) or legacy_status(root)
-    if status:
-        if status['phase'] == 'starting':
-            if output is None:
-                print('Getting URL...', flush=True)
-            status = wait_ready(root, None, on_fallback=fallback)
-        if status['phase'] == 'stopping':
-            raise ConfigurationError('Bridge is still stopping. Wait for cleanup before starting.')
+    status = control(root)
+    if status and status["phase"] == "running" and status.get("url"):
         if output is None:
             show_status(status, already=True)
-        return
+        return status
+    if status and status["phase"] == "starting":
+        status = wait_ready(root, None, previous_instance=status["instance"])
+        if output is None:
+            show_status(status, already=True)
+        return status
+    if status and status["phase"] in {"stopping", "running"}:
+        stop_background(root, output=output)
     require_key(root)
     require_dependencies_ready(root)
     if output is None:
-        repair_installation(root)
         print('Starting bridge in background. Getting URL...', flush=True)
     else:
-        repair_installation(root, output=output)
         output('Waiting for the tunnel')
     previous = read_state(root).get('instance')
     command = [str(VENV_PYTHON), str(root / 'launch.py'), '--worker']
@@ -954,13 +803,14 @@ def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, *, 
     if tunnel != DEFAULT_TUNNEL:
         command.append(f'--{tunnel}')
     child = spawn_detached(command, root)
-    status = wait_ready(root, child, previous, on_fallback=fallback)
+    status = wait_ready(root, child, previous)
     if output is None:
         show_status(status)
+    return status
 
 
 def menu_status(root):
-    current = control(root) or legacy_status(root)
+    current = control(root)
     if current:
         return current
     error = read_state(root).get('error')
@@ -981,10 +831,14 @@ RESTART_MARKER = "logs/runtime/restart-after-update.json"
 def resume_bridge(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, **display) -> bool:
     """Start the bridge again after an update stopped it. Idempotent."""
     marker = root / RESTART_MARKER
-    if not marker.is_file():
+    try:
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return False
-    marker.unlink(missing_ok=True)
+    if previous.get("tunnel") in {DEFAULT_TUNNEL, "serveo"}:
+        tunnel = previous["tunnel"]
     start_background(root, skip_ultravnc, tunnel, **display)
+    marker.unlink(missing_ok=True)
     return True
 
 
@@ -996,33 +850,41 @@ def repository_update(root: Path, check_only=False, *, progress=None, output=Non
         if result.get('kind')=='release':
             return f"Installed: {result['installed']}; latest release: {result['version']}. " + ('Update available.' if result['behind'] else 'Up to date.')
         return f"GitHub: {result['behind']} update commit(s) available; {result['ahead']} local commit(s)."
-    current = control(root) or legacy_status(root) or {}
+    current = control(root) or {}
     if current.get('phase') == 'stopping':
         raise ConfigurationError('Wait for bridge cleanup to finish before updating.')
-    if current.get('phase') in {'running','starting','legacy'} and not current.get('live_updates'):
-        raise ConfigurationError('Stop this older bridge before updating; it cannot safely apply live updates.')
     active = current.get('phase') in {'running','starting'}
     display = {'output': output} if output is not None else {}
     try:
-        return update(root, active=active,
-                      apply_live=lambda: update_background(root, **display), progress=progress, **display)
+        message = update(root, active=active, progress=progress, **display)
+        if resume_bridge(root, skip_ultravnc, tunnel, **display):
+            return message + ' The bridge is running.'
+        return message
     except RestartRequired:
-        pass
+        if not active:
+            raise
     # The release changes files a running bridge is using. Stop it, install,
     # then start it again so the user never has to do this by hand.
     marker = root / RESTART_MARKER
+    from pre_vnc.display import atomic_json
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text('{"restart": true}\n')
+    atomic_json(marker, {'tunnel': current.get('tunnel', tunnel)})
     try:
         stop_background(root, **display)
         message = update(root, active=False, apply_live=None, progress=progress, **display)
     except DependencyUpdateStarted:
         # The launcher finishes the dependency step, then resumes the bridge.
         raise
-    except BaseException:
-        resume_bridge(root, skip_ultravnc, tunnel, **display)
+    except Exception:
+        try:
+            resume_bridge(root, skip_ultravnc, tunnel, **display)
+        except (RuntimeError, OSError) as error:
+            logging.warning('Could not resume the bridge after the update failed: %s', error)
         raise
-    resume_bridge(root, skip_ultravnc, tunnel, **display)
+    try:
+        resume_bridge(root, skip_ultravnc, tunnel, **display)
+    except (RuntimeError, OSError) as error:
+        raise ConfigurationError(f'{message} The bridge could not restart: {error}') from None
     return message + (' The bridge was restarted (new URL).' if output is None else ' Bridge restarted.')
 
 
@@ -1048,11 +910,9 @@ def main() -> None:
     modes.add_argument("--resume-bridge", action="store_true", help=argparse.SUPPRESS)
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--direct", dest="tunnel", action="store_const", const=DEFAULT_TUNNEL,
-                           help="use TunnelRunner, or a direct HTTPS URL on port 8444 (default; never falls back to Serveo)")
+                           help="use the configured direct HTTPS mode (default)")
     providers.add_argument("--serveo", dest="tunnel", action="store_const", const="serveo",
                            help="use Serveo over SSH (opt-in only; never used automatically)")
-    providers.add_argument("--cloudflare", dest="tunnel", action="store_const", const="cloudflare",
-                           help="use a Cloudflare Quick Tunnel")
     parser.set_defaults(tunnel=DEFAULT_TUNNEL)
     parser.add_argument("--skip-ultravnc-preflight", action="store_true", help="test-only: skip service lifecycle")
     args = parser.parse_args()
@@ -1077,10 +937,10 @@ def main() -> None:
             if args.foreground:
                 require_key(root)
                 require_dependencies_ready(root)
-                repair_installation(root)
             asyncio.run(worker_main(root, args.skip_ultravnc_preflight, args.tunnel))
         elif args.stop:
             stop_background(root)
+            (root / RESTART_MARKER).unlink(missing_ok=True)
         elif args.start:
             start_background(root, args.skip_ultravnc_preflight, args.tunnel)
         elif args.restart:
@@ -1101,7 +961,7 @@ def main() -> None:
                 root, progress=progress, skip_ultravnc=args.skip_ultravnc_preflight,
                 tunnel=args.tunnel)), flush=True)
         elif args.status:
-            status = control(root) or legacy_status(root)
+            status = control(root)
             show_status(status) if status else print('Bridge is not running.', flush=True)
             issue = installation_issue(root)
             if issue:
@@ -1113,7 +973,7 @@ def main() -> None:
         else:
             message = ''
             if os.environ.pop(UPDATE_COMPLETED, None) == '1':
-                message = 'Update complete. Dependencies verified.'
+                message = f'Installed Windows {project_version(root)}. Dependencies verified.'
             run_menu('PC Remote Desktop', lambda: menu_status(root),
                      lambda *, output: start_background(
                          root, args.skip_ultravnc_preflight, args.tunnel, output=output),

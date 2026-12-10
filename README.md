@@ -13,8 +13,7 @@ Each version's update command only follows changes in its own folder (plus the
 shared revocation list in `access/`). A Mac-only change never prompts or changes
 a Windows install, and the reverse.
 
-Both versions try **TunnelRunner** first. Its HTTPS URL is direct-to-home and DNS-only.
-On Windows, Serveo requires `--serveo`. On Mac, the launcher can try Serveo if TunnelRunner is unavailable. Viewers only need a browser.
+Both source installs use **TunnelRunner** for direct HTTPS. The Windows ZIP can use its own direct HTTPS setup. Serveo requires `--serveo` on both platforms. Viewers only need a browser.
 
 ## Windows quick start (friends)
 
@@ -73,7 +72,7 @@ IP, or turn on UPnP. If Windows asks whether to allow the app to make changes wh
 It never switches to Serveo by itself; run `remote --start --serveo` if
 you want Serveo.
 
-**Updating later:** choose Update in the `remote` menu or run `remote --upgrade`. A Git checkout follows GitHub main. Packaged installs and clones without Git use the signed release feed.
+**Updating later:** choose Update in the `remote` menu or run `remote --upgrade`. A Git checkout follows GitHub main. Packaged installs use the signed release feed.
 
 **Repairing a Windows install:** with Git for Windows installed, paste this command into Windows PowerShell or Command Prompt.
 

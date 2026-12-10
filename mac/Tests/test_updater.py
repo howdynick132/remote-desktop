@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from mac_remote import updater
 
@@ -26,7 +27,7 @@ class MacUpdaterTests(unittest.TestCase):
             (self.publisher / package).mkdir()
             (self.publisher / package / 'app.py').write_text('version = 1\n')
         (self.publisher / 'mac/project.json').write_text(json.dumps(
-            {'repository': str(self.origin), 'branch': 'main'}))
+            {'repository': str(self.origin), 'branch': 'main', 'version': '0.1.0'}))
         (self.publisher / '.gitignore').write_text('mac/config/\nmac/logs/\n')
         git(self.publisher, 'add', '.')
         git(self.publisher, 'commit', '-q', '-m', 'initial')
@@ -46,7 +47,7 @@ class MacUpdaterTests(unittest.TestCase):
     def test_windows_only_change_is_not_a_mac_update(self):
         self.publish('windows/app.py')
         self.assertEqual(updater.check_updates(self.root)['behind'], 0)
-        self.assertEqual(updater.update(self.root), 'Already up to date.')
+        self.assertEqual(updater.update(self.root), 'Mac 0.1.0 is up to date.')
         self.assertEqual((self.client / 'windows/app.py').read_text(), 'version = 1\n')
 
     def test_mac_change_updates_and_keeps_private_config(self):
@@ -54,7 +55,7 @@ class MacUpdaterTests(unittest.TestCase):
         (self.root / 'config/access-key.txt').write_text('private')
         self.publish('mac/app.py')
         self.assertEqual(updater.check_updates(self.root)['behind'], 1)
-        self.assertIn('Updated the Mac version', updater.update(self.root))
+        self.assertIn('Installed Mac 0.1.0', updater.update(self.root))
         self.assertEqual((self.root / 'app.py').read_text(), 'version = 2\n')
         self.assertEqual((self.root / 'config/access-key.txt').read_text(), 'private')
 
@@ -62,18 +63,37 @@ class MacUpdaterTests(unittest.TestCase):
         self.publish('access/revocations.json', '{}')
         self.assertEqual(updater.check_updates(self.root)['behind'], 1)
 
-    def test_running_bridge_dirty_tree_and_local_commits_are_refused(self):
+    def test_source_update_runs_with_active_bridge_and_keeps_untracked_files(self):
         self.publish('mac/app.py')
-        with self.assertRaisesRegex(RuntimeError, 'Stop the bridge'):
-            updater.update(self.root, running=True)
+        (self.root / 'untracked.txt').write_text('keep it')
+        self.assertIn('active session keeps its link', updater.update(self.root, running=True))
+        self.assertEqual((self.root / 'untracked.txt').read_text(), 'keep it')
+
+    def test_local_edits_are_preserved_on_conflict(self):
+        self.publish('mac/app.py')
         (self.root / 'app.py').write_text('local edit\n')
-        with self.assertRaisesRegex(RuntimeError, 'Local changes'):
+        with self.assertRaisesRegex(RuntimeError, 'fast-forward safely'):
             updater.update(self.root)
         self.assertEqual((self.root / 'app.py').read_text(), 'local edit\n')
 
-    def test_native_change_mentions_rebuild(self):
+    def test_interrupted_native_step_can_be_retried(self):
         self.publish('mac/Sources/x.swift', '// x\n')
-        self.assertIn('build_and_run.sh', updater.update(self.root))
+        run = subprocess.run
+        def fail_build(command, *args, **kwargs):
+            if command[0] == '/bin/bash':
+                raise OSError('interrupted')
+            return run(command, *args, **kwargs)
+        with patch.object(updater.subprocess, 'run', side_effect=fail_build):
+            with self.assertRaisesRegex(RuntimeError, 'Run Update again'):
+                updater.update(self.root)
+        self.assertTrue((self.root / updater.UPDATE_RECEIPT).exists())
+        def succeed_build(command, *args, **kwargs):
+            if command[0] == '/bin/bash':
+                return None
+            return run(command, *args, **kwargs)
+        with patch.object(updater.subprocess, 'run', side_effect=succeed_build):
+            self.assertIn('Installed Mac', updater.update(self.root))
+        self.assertFalse((self.root / updater.UPDATE_RECEIPT).exists())
 
     def test_upgrade_does_not_overwrite_an_ignored_private_file(self):
         path = self.root / 'config/private.txt'
@@ -85,7 +105,7 @@ class MacUpdaterTests(unittest.TestCase):
         git(self.publisher, 'add', '-f', 'mac/config/private.txt')
         git(self.publisher, 'commit', '-qm', 'add conflicting file')
         git(self.publisher, 'push', '-q', 'origin', 'main')
-        with self.assertRaisesRegex(RuntimeError, 'Git update failed'):
+        with self.assertRaisesRegex(RuntimeError, 'fast-forward safely'):
             updater.update(self.root)
         self.assertEqual(path.read_text(), 'private')
 

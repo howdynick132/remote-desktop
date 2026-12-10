@@ -10,7 +10,6 @@ from launch import (
     _terminate_ultravnc_processes,
     check_ultravnc,
     migrate_single_click_mode,
-    reclaim_port,
     remove_legacy_scheduled_tasks,
     forward_to_project_python,
     main,
@@ -146,94 +145,6 @@ def test_finds_every_process_using_local_port(monkeypatch: pytest.MonkeyPatch) -
     assert _pids_using_tcp_port(6080) == {123, 456}
 
 
-def test_reclaim_port_force_kills_process_trees(monkeypatch: pytest.MonkeyPatch) -> None:
-    port_owners = iter(({123, 456}, set()))
-    killed: list[list[str]] = []
-
-    monkeypatch.setattr("launch._pids_using_tcp_port", lambda port: next(port_owners))
-    monkeypatch.setattr(
-        "launch.subprocess.run",
-        lambda command, **kwargs: killed.append(command),
-    )
-
-    reclaim_port(6080)
-
-    assert killed == [
-        ["taskkill.exe", "/PID", "123", "/T", "/F"],
-        ["taskkill.exe", "/PID", "456", "/T", "/F"],
-    ]
-
-
-def test_reclaim_port_reports_stale_elevated_owner_without_uac(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    port_owners = iter(({123}, {123}))
-
-    monkeypatch.setattr("launch._pids_using_tcp_port", lambda port: next(port_owners))
-    monkeypatch.setattr("launch.subprocess.run", lambda *args, **kwargs: None)
-
-    with pytest.raises(ConfigurationError, match="normal Windows SSH session"):
-        reclaim_port(6080, timeout=0)
-
-
-def test_reclaim_port_waits_for_delayed_exit_and_reclaims_replacement(monkeypatch):
-    owners = iter(({123}, {123}, {456}, set()))
-    killed, sleeps = [], []
-    monkeypatch.setattr("launch._pids_using_tcp_port", lambda port: next(owners))
-    monkeypatch.setattr("launch.subprocess.run", lambda cmd, **kw: killed.append(cmd))
-    monkeypatch.setattr("launch.time.sleep", lambda seconds: sleeps.append(seconds))
-    reclaim_port(6080)
-    assert killed == [["taskkill.exe", "/PID", "123", "/T", "/F"],
-                      ["taskkill.exe", "/PID", "456", "/T", "/F"]]
-    assert sleeps == [.1, .1]
-
-
-def test_reclaim_port_with_only_time_wait_never_kills(monkeypatch):
-    result = SimpleNamespace(returncode=0, stdout=
-        "TCP 127.0.0.1:6080 127.0.0.1:50000 TIME_WAIT 0\n")
-    commands = []
-
-    def execute(command, **kwargs):
-        commands.append(command)
-        return result
-
-    monkeypatch.setattr("launch.subprocess.run", execute)
-    reclaim_port(6080)
-    assert commands == [["netstat.exe", "-ano", "-p", "tcp"]]
-
-
-def test_reclaim_port_releases_real_isolated_windows_listener():
-    import os
-    import socket
-    import subprocess
-    import sys
-
-    if os.name != 'nt':
-        pytest.skip('Windows port reclamation')
-    # Use an ephemeral loopback port, never the user's live 6080 listener.
-    child = subprocess.Popen(
-        [getattr(sys, '_base_executable', sys.executable), '-u', '-c',
-         "import socket,time; s=socket.socket(); s.bind(('127.0.0.1',0)); "
-         "s.listen(); print(s.getsockname()[1],flush=True); time.sleep(60)"],
-        stdout=subprocess.PIPE, text=True, creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    try:
-        port = int(child.stdout.readline())
-        assert 0 < port < 65536
-        assert child.pid in _pids_using_tcp_port(port)
-        reclaim_port(port)
-        child.wait(timeout=5)
-        assert not _pids_using_tcp_port(port)
-        with socket.socket() as replacement:
-            replacement.bind(('127.0.0.1', port))
-            replacement.listen()
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait(timeout=5)
-        child.stdout.close()
-
-
 def test_service_start_uses_direct_service_control(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -312,7 +223,7 @@ def test_runtime_forwarding_waits_for_child_cleanup(monkeypatch, capsys, tmp_pat
     commands = []
 
     class Child:
-        def wait(self):
+        def wait(self, timeout=None):
             result = next(waits)
             if isinstance(result, BaseException):
                 raise result
@@ -346,7 +257,7 @@ def test_interactive_dependency_handoff_returns_to_menu_in_same_terminal(monkeyp
             events.append('alternate-screen-closed')
 
     class Child:
-        def wait(self):
+        def wait(self, timeout=None):
             code = next(codes)
             events.append(('child-exited', code))
             return code
@@ -389,7 +300,7 @@ def test_check_mode_has_no_service_or_port_mutations(monkeypatch, tmp_path, caps
     def forbidden(*args):
         pytest.fail("Read-only check attempted to change machine state")
 
-    for name in ("reclaim_port", "start_ultravnc", "stop_ultravnc",
+    for name in ("start_ultravnc", "stop_ultravnc",
                  "migrate_single_click_mode", "remove_legacy_scheduled_tasks"):
         monkeypatch.setattr(f"launch.{name}", forbidden)
     main()
@@ -410,18 +321,16 @@ def test_menu_start_reports_progress_without_printing_a_second_url(monkeypatch, 
 
     notices = []
     monkeypatch.setattr(launch, 'control', lambda root: None)
-    monkeypatch.setattr(launch, 'legacy_status', lambda root: None)
     monkeypatch.setattr(launch, 'require_dependencies_ready', lambda root: None)
-    monkeypatch.setattr(launch, 'repair_installation', lambda root, *, output: output('Checking installation'))
+    monkeypatch.setattr(launch, 'require_key', lambda root: None)
     monkeypatch.setattr(launch, 'spawn_detached', lambda command, root: object())
 
-    def ready(root, child, previous, *, on_fallback):
-        on_fallback('Trying the backup connection')
+    def ready(root, child, previous):
         return {'phase': 'running', 'url': 'https://fixture.example.test'}
 
     monkeypatch.setattr(launch, 'wait_ready', ready)
     launch.start_background(tmp_path, output=notices.append)
-    assert notices == ['Checking installation', 'Waiting for the tunnel', 'Trying the backup connection']
+    assert notices == ['Waiting for the tunnel']
     assert capsys.readouterr().out == ''
 
 
@@ -445,8 +354,6 @@ def test_project_python_foreground_with_real_child(monkeypatch, tmp_path) -> Non
 
 
 async def test_runner_cleanup_on_gateway_start_failure(monkeypatch, tmp_path) -> None:
-    executable = tmp_path / "cloudflared.exe"
-    executable.touch()
     cleaned = []
 
     class Runner:
@@ -459,146 +366,11 @@ async def test_runner_cleanup_on_gateway_start_failure(monkeypatch, tmp_path) ->
         async def cleanup(self):
             cleaned.append(True)
 
-    monkeypatch.setattr("launch.shutil.which", lambda name: str(executable))
     monkeypatch.setattr("launch.create_app", lambda settings: None)
     monkeypatch.setattr("launch.web.AppRunner", Runner)
     with pytest.raises(OSError, match="bind failure"):
         await run(_settings(tmp_path))
     assert cleaned == [True]
-
-
-async def test_tunnel_forced_kill_and_gateway_cleanup_on_cancel(monkeypatch, tmp_path) -> None:
-    executable = tmp_path / "cloudflared.exe"
-    executable.touch()
-    calls = []
-
-    class Runner:
-        def __init__(self, *args, **kwargs):
-            self.app = {STREAMING_KEY: SimpleNamespace(enabled=False)}
-
-        async def setup(self):
-            pass
-
-        async def cleanup(self):
-            calls.append("cleanup")
-
-    class Site:
-        def __init__(self, *args):
-            pass
-
-        async def start(self):
-            pass
-
-    class Process:
-        returncode = None
-
-        def terminate(self):
-            calls.append("terminate")
-
-        def kill(self):
-            calls.append("kill")
-            self.returncode = -1
-
-        async def wait(self):
-            if self.returncode is None:
-                raise TimeoutError()
-            return self.returncode
-
-    async def spawn(*args, **kwargs):
-        assert args[-2:] == ("--protocol", "http2")
-        return Process()
-
-    async def stream(process):
-        raise asyncio.CancelledError()
-
-    monkeypatch.setattr("launch.shutil.which", lambda name: str(executable))
-    monkeypatch.setattr("launch.create_app", lambda settings: None)
-    monkeypatch.setattr("launch.web.AppRunner", Runner)
-    monkeypatch.setattr("launch.web.TCPSite", Site)
-    monkeypatch.setattr("launch.asyncio.create_subprocess_exec", spawn)
-    monkeypatch.setattr("launch._stream_tunnel", stream)
-    with pytest.raises(asyncio.CancelledError):
-        await run(_settings(tmp_path), tunnel="cloudflare")
-    assert calls == ["terminate", "kill", "cleanup"]
-
-
-@pytest.mark.parametrize("advertised", [False, True])
-async def test_real_zero_exit_before_tunnel_registration_is_not_success(advertised):
-    import launch
-    command = 'print("https://fixture.trycloudflare.com")' if advertised else 'print("Usage: cloudflared")'
-    process = await asyncio.create_subprocess_exec(
-        sys.executable, "-c", command, stdout=asyncio.subprocess.PIPE,
-    )
-    with pytest.raises(launch.ConfigurationError, match=(
-        "before registering a connection" if advertised else "before providing a URL"
-    )):
-        await launch._stream_tunnel(process)
-    assert process.returncode == 0
-
-
-async def test_tunnel_start_requires_registration_and_url():
-    import launch
-    stdout = asyncio.StreamReader()
-    process = SimpleNamespace(stdout=stdout)
-    activity = asyncio.create_task(launch._stream_tunnel(process))
-    stdout.feed_data(b" | https://fixture.trycloudflare.com |\n")
-    await asyncio.sleep(0)
-    assert not activity.done()
-    stdout.feed_data(b"INFO Registered tunnel connection connIndex=0\n")
-    assert await asyncio.wait_for(activity, 1) == "https://fixture.trycloudflare.com"
-
-
-async def test_start_recovers_from_one_early_zero_exit(monkeypatch, tmp_path, capsys):
-    import launch
-    from aiohttp import web
-
-    app = web.Application()
-    app[STREAMING_KEY] = SimpleNamespace(enabled=False)
-    spawn = asyncio.create_subprocess_exec
-    processes = []
-    configs = []
-    ready = asyncio.Event()
-
-    class Runtime:
-        update_task = None
-
-        def ready(self, url):
-            assert url == "https://fixture.trycloudflare.com"
-            ready.set()
-
-        def publish(self, **kwargs):
-            assert kwargs["tunnel_pid"] == processes[-1].pid
-
-    async def fake_tunnel(*args, **kwargs):
-        assert args[1] == "tunnel"
-        configs.append(Path(args[args.index("--config") + 1]))
-        assert configs[-1].read_text().strip() == "{}"
-        assert "TUNNEL_TOKEN" not in kwargs["env"]
-        code = ("print('Usage: fake-tunnel')" if not processes else
-                "import time; print('https://fixture.trycloudflare.com'); "
-                "print('Registered tunnel connection'); time.sleep(60)")
-        process = await spawn(sys.executable, "-u", "-c", code,
-                             stdout=kwargs["stdout"], stderr=kwargs["stderr"])
-        processes.append(process)
-        return process
-
-    monkeypatch.setenv("TUNNEL_TOKEN", "disposable-not-a-real-token")
-    monkeypatch.setattr(launch, "find_cloudflared", lambda _: "owned-tunnel")
-    monkeypatch.setattr(launch, "create_app", lambda *args: app)
-    monkeypatch.setattr(launch.asyncio, "create_subprocess_exec", fake_tunnel)
-    settings = Settings(tmp_path, "owned-fixture", "ownedvnc", port=0)
-    # A custom controller selects the isolated gateway fixture, not the native
-    # supervisor. Runtime still proves readiness was published only once.
-    task = asyncio.create_task(run(settings, runtime=Runtime(), controller=object(), tunnel="cloudflare"))
-    try:
-        await asyncio.wait_for(ready.wait(), 8)
-        assert len(processes) == 2 and processes[0].returncode == 0
-        assert capsys.readouterr().out.count("https://fixture.trycloudflare.com") == 1
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-    assert all(process.returncode is not None for process in processes)
-    assert len(set(configs)) == 1 and not configs[0].exists()
 
 
 @pytest.mark.parametrize("install_fails", [False, True])

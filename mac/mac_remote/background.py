@@ -69,8 +69,8 @@ def control(root: Path, operation="status") -> dict | None:
 
 
 class InstanceLock:
-    def __init__(self, root: Path):
-        self.path = state_path(root).with_name("bridge.lock")
+    def __init__(self, root: Path, *, name="bridge.lock"):
+        self.path = state_path(root).with_name(name)
         self.stream = None
 
     def acquire(self) -> bool:
@@ -101,6 +101,15 @@ class InstanceLock:
             self.stream = None
 
 
+
+def worker_released(root):
+    lock = InstanceLock(root)
+    try:
+        return lock.acquire()
+    finally:
+        lock.close()
+
+
 class BridgeRuntime:
     def __init__(self, root: Path, *, now=datetime.now):
         self.root = root
@@ -128,6 +137,8 @@ class BridgeRuntime:
     async def open(self) -> bool:
         if not self.lock.acquire():
             return False
+
+        self.previous_state = read_state(self.root)
 
         @web.middleware
         async def auth(request, handler):
@@ -235,24 +246,18 @@ def spawn_detached(command: list[str], root: Path) -> subprocess.Popen:
             ) from exc
 
 
-def wait_ready(root: Path, process, previous_instance=None, timeout=330, *, on_fallback=None) -> dict:
-    # Direct registration, TLS and cleanup can use most of the wait before Serveo starts.
-    deadline = time.monotonic() + timeout
-    reported_fallback = False
-    while time.monotonic() < deadline:
+def wait_ready(root: Path, process, previous_instance=None, timeout=270) -> dict:
+    started = time.monotonic()
+    while time.monotonic() < started + timeout:
         status = control(root)
-        saved = status or read_state(root)
-        if not reported_fallback and saved.get("instance") != previous_instance and saved.get("fallback_notice"):
-            if on_fallback is None:
-                print(saved["fallback_notice"], flush=True)
-            else:
-                on_fallback(saved["fallback_notice"])
-            reported_fallback = True
-        if status and status["phase"] == "running":
+        if status and status.get("phase") == "running" and status.get("url"):
             return status
-        if saved.get("instance") != previous_instance and saved.get("phase") in {"failed", "stopped"}:
+        saved = status or read_state(root)
+        if (process is None or saved.get("instance") != previous_instance) and saved.get("phase") in {"failed", "stopped"}:
             raise RuntimeError(saved.get("error") or saved.get("reason") or "Bridge stopped during startup")
-        if not status and process is not None and process.poll() not in {None, 0}:
-            raise RuntimeError("Background startup failed; see logs/background.log and logs/launch.log")
+        if status is None and process is not None and process.poll() is not None:
+            # A concurrent launcher may hold the lock before publishing control.
+            if process.poll() != 0 or time.monotonic() >= started + 3:
+                raise RuntimeError("Bridge worker exited before it was ready. See logs/background.log.")
         time.sleep(0.2)
-    raise RuntimeError("Still starting in background; run launch.py --status or check logs/background.log")
+    raise RuntimeError("The bridge did not produce a URL before the startup deadline. Check logs/background.log.")

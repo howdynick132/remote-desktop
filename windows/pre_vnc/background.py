@@ -129,6 +129,15 @@ class InstanceLock:
             self.stream = None
 
 
+
+def worker_released(root):
+    lock = InstanceLock(root)
+    try:
+        return lock.acquire()
+    finally:
+        lock.close()
+
+
 class BridgeRuntime:
     def __init__(self, root: Path, *, now=datetime.now):
         self.root = root
@@ -277,24 +286,18 @@ def spawn_detached(command: list[str], root: Path) -> subprocess.Popen:
             ) from exc
 
 
-def wait_ready(root: Path, process, previous_instance=None, timeout=270, *, on_fallback=None) -> dict:
+def wait_ready(root: Path, process, previous_instance=None, timeout=270) -> dict:
     started = time.monotonic()
-    deadline = started + timeout
-    while time.monotonic() < deadline:
+    while time.monotonic() < started + timeout:
         status = control(root)
-        saved = read_state(root)
-        notice = (status or saved).get("fallback_notice")
-        if on_fallback and notice and (status is not None or saved.get("instance") != previous_instance):
-            on_fallback(notice)
-            on_fallback = None
-        if status and status["phase"] == "running":
+        if status and status.get("phase") == "running" and status.get("url"):
             return status
-        if saved.get("instance") != previous_instance and saved.get("phase") in {"failed", "stopped"}:
+        saved = status or read_state(root)
+        if (process is None or saved.get("instance") != previous_instance) and saved.get("phase") in {"failed", "stopped"}:
             raise RuntimeError(saved.get("error") or saved.get("reason") or "Bridge stopped during startup")
-        if not status and process is not None and process.poll() is not None:
-            # Another launcher can hold the lock just before publishing its
-            # control address. Briefly allow that worker to announce itself.
-            if process.poll() != 0 or time.monotonic() >= started + 2:
-                raise RuntimeError("Bridge worker exited before it was ready. See logs/background.log and logs/launch.log.")
+        if status is None and process is not None and process.poll() is not None:
+            # A concurrent launcher may hold the lock before publishing control.
+            if process.poll() != 0 or time.monotonic() >= started + 3:
+                raise RuntimeError("Bridge worker exited before it was ready. See logs/background.log.")
         time.sleep(0.2)
-    raise RuntimeError("Still starting in background; run launch.py --status or check logs/background.log")
+    raise RuntimeError("The bridge did not produce a URL before the startup deadline. Check logs/background.log.")

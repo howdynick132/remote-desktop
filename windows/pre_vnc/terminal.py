@@ -601,7 +601,7 @@ def run_settings(terminal, read_port, save_port, change_password, read_version, 
                     save_port(ports[selection])
                     port = ports[selection]
                     choosing_port, selection = False, 0
-                    message = f'Port {port} saved. The next session uses it if HTTPS is reachable.'
+                    message = f'Port {port} saved. The next session will check HTTPS on this port.'
                 elif selection == 0:
                     choosing_port, selection, message = True, ports.index(port), ''
                 else:

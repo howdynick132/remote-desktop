@@ -191,8 +191,9 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         reader = asyncio.StreamReader(); reader.feed_data(struct.pack('!I', 10) + b'abc'); reader.feed_eof()
         with self.assertRaises(asyncio.IncompleteReadError): await packet(reader)
     async def test_public_readiness_requires_our_login_page(self):
-        from launch import wait_for_public
-        await wait_for_public(self.origin)
+        from aiohttp import TCPConnector
+        from mac_remote.resolver import wait_for_login
+        await wait_for_login(self.origin, connector=TCPConnector(), timeout=1)
     async def test_daily_cutoff_cancels_worker(self):
         with tempfile.TemporaryDirectory() as temporary:
             current=[datetime(2026,10,19,14,44)]

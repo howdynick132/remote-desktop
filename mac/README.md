@@ -62,11 +62,10 @@ to select Start or Stop, Restart, Update, Settings, or Exit. Esc, Q, and Ctrl+C 
 menu while the detached worker continues running. Stop ends
 remote access; Restart waits for cleanup before getting a new URL. Noninteractive
 invocations print status without starting anything; use `--start` for automation.
-Serveo and Cloudflare wait for the gateway login form through the public HTTPS URL before reporting Running.
-The Cloudflare fallback also supports a project-only encrypted DNS lookup if the Mac's resolver rejects a fresh Quick Tunnel name. [Cloudflare DNS over HTTPS](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/)
+Public Start waits for this Mac’s login page over trusted HTTPS.
 
 Stops automatically at the next 2:45 PM in the Mac's local timezone. There is no persistence across reboot/log out.
-Tunnel URLs are temporary. After a tunnel restart, use the URL from `--status`. If a tunnel exits, run `--start` to open a new one.
+TunnelRunner keeps this installation’s hostname across restarts. Serveo can assign a different hostname to each session.
 `--foreground` is a diagnostic mode stopped by Ctrl+C; normal background mode is stopped with `--stop`.
 
 If the Mac is asleep/off/unreachable, the Pi cannot wake it over Wi-Fi. If locked/logged out, this version refuses capture/input and waits for a local sign-in. It is not a pre-login bridge and does not bypass FileVault or macOS privacy controls.
@@ -83,34 +82,22 @@ upgrades `/stream` on the same hostname. That WebSocket carries H.264 video and
 audio to the browser and keyboard and mouse events back to the Mac. The password
 gate allows up to three failed attempts per visitor IP in 30 seconds.
 
-If Serveo is unavailable, use the `--cloudflare` flag for a Cloudflare Quick Tunnel.
-[Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
-
 ## Direct mode setup
 
 Follow the one-time setup in `~/Projects/TunnelRunner/README.md`. The bridge
-starts a loopback gateway, waits for TunnelRunner's TLS check, and prints
-TunnelRunner's advertised URL. Stop removes that session's route.
+registers its loopback gateway in TunnelRunner, verifies the public HTTPS login,
+and prints the link. Stop removes the route. Start can recover its route after
+an interrupted session.
 
-In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md), the router sends WAN TCP
-8443 directly to Mac Caddy. Nick's private TunnelRunner `config.json` sets
-`"external_port": 8443`, so `remote --start` and `remote --status` display
-`https://<name>.personal.serverregister.link:8443`. The setting defaults to
-443 on macOS. Start and status can look up the latest advertised URL for an
-existing direct session.
+Nick’s router sends WAN TCP 443 to the Mac listener on TCP 8443.
+Settings shows the installed version and any active public port and link.
+Choose **Port** to select 443 or 80 for the next session. The default is 443.
+Port 80 requires a WAN TCP 80 forward to the Mac’s HTTPS listener. Use
+**Restart** to apply a saved preference. On a router without NAT loopback,
+the Mac may be unable to verify the selected public URL from inside the LAN.
 
-Settings shows the installed version and the public port and link for a
-running session. Choose **Port** to select 443
-or 80 for the next direct session. The Settings default is 443. An explicit
-selection is saved locally in `config/terminal-settings.json`. Port 80 still
-requires HTTPS, and the public route must forward to the existing Mac listener.
-The bridge publishes the selected port only after HTTPS reaches this session's
-Mac login page. If that check fails, it checks TunnelRunner's configured URL
-before trying Serveo. Use **Restart** to apply the saved preference.
-
-If TunnelRunner is missing, its token or config is missing or invalid, DNS fails its direct-to-home check, or `tunnelrunner up` fails, the launcher prints the reason and automatically tries Serveo. The `--direct` flag is still accepted as an alias for the default.
-
-An existing session keeps its current mode when you run `--start`. Use `--restart` to retry direct mode or `--restart` with an explicit tunnel flag to switch modes. The same password, three failed attempts per visitor IP in 30 seconds, and 2:45 PM local cutoff apply.
+`remote --start` shows the running session’s current link. Use `--restart`
+for a new session and `--restart --serveo` to select Serveo explicitly.
 
 ## Browser controls
 
@@ -182,8 +169,11 @@ a bridge started with live browser update support.
 
 The menu’s Update action and `remote --upgrade` install code from GitHub. Run
 `remote --check-updates` to check first. An upgrade fast-forwards `main` when
-`mac/` or the shared `access/` list changed. It requires a clean checkout and
-a stopped bridge, and reports any native rebuild or dependency setup needed.
+`mac/` or the shared `access/` list changed. It reports the installed version
+and preserves local files. Source-only updates leave the running session
+available and take effect when the bridge next starts. Python or native changes
+require stopping the bridge first. The updater runs only the affected setup
+steps and retries incomplete steps on the next update.
 
 ```sh
 git clone https://github.com/howdynick132/remote-desktop.git
@@ -205,7 +195,6 @@ cd mac
 .venv/bin/python -m unittest discover -s Tests -v
 ```
 
-Install `cloudflared` with Homebrew if you use the Cloudflare fallback.
 
 Run action: `./script/build_and_run.sh`. It opens the app through LaunchServices for a stable TCC identity; no raw GUI-binary launch.
 Optional `--debug`, `--logs`, and `--telemetry` build/run modes provide attach/log/status instructions.

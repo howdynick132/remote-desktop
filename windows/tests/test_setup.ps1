@@ -300,7 +300,7 @@ function Invoke-SetupCommand([string]$File, [string[]]$CommandArguments = @(), [
 }
 Invoke-RemoteDesktopSetup
 $eventsText = $script:events -join "`n"
-foreach ($expected in @('install:python-3.12.10-amd64.exe', 'install:vc_redist.x64.exe', 'bootstrap.ps1:', 'install_streaming.ps1:', '-m pip install', 'launch.py --check', 'cloudflared.exe:--version', '-m pre_vnc.updater --record-install')) {
+foreach ($expected in @('install:python-3.12.10-amd64.exe', 'install:vc_redist.x64.exe', 'bootstrap.ps1:', 'install_streaming.ps1:', '-m pip install', 'launch.py --check', '-m pre_vnc.updater --record-install')) {
     Assert ($eventsText.Contains($expected)) "full setup reaches $expected"
 }
 Assert (!(Test-Path -LiteralPath (Join-Path $sandbox 'logs\runtime'))) 'mocked setup did not start engines or touch display runtime'
