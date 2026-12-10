@@ -298,6 +298,25 @@ function Assert-PackageIntegrity {
     Write-Host "Package integrity verified ($($manifest.files.Count) files)."
 }
 
+function Copy-PinnedArchiveEntry($Spec, [string]$Archive, [string]$Destination) {
+    if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $Spec.archive_sha256) {
+        throw 'The published dependency archive failed its SHA-256 check.'
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        $entry = $zip.GetEntry($Spec.archive_entry)
+        if (!$entry -or $entry.Length -le 0 -or $entry.Length -gt 64MB) {
+            throw 'The published dependency archive does not contain the pinned installer.'
+        }
+        $entryStream = $entry.Open()
+        try {
+            $output = [IO.File]::Open($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            try { $entryStream.CopyTo($output) } finally { $output.Dispose() }
+        } finally { $entryStream.Dispose() }
+    } finally { $zip.Dispose() }
+}
+
 function Get-VerifiedDownload($Spec) {
     $directory = Join-Path $SetupRoot 'vendor\installers'
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
@@ -305,13 +324,33 @@ function Get-VerifiedDownload($Spec) {
     $verified = (Test-Path -LiteralPath $path -PathType Leaf) -and
         ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $Spec.sha256)
     if (!$verified) {
-        if (!$Spec.url) { throw "Bundled installer missing or damaged: $($Spec.file). Extract the complete zip." }
+        if (!$Spec.url -and !$Spec.archive_url) { throw "Bundled installer missing or damaged: $($Spec.file). Extract the complete zip." }
         Write-Host "Downloading $($Spec.file)..."
         $partial = "$path.$([guid]::NewGuid().ToString('N')).partial"
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri $Spec.url -OutFile $partial
-            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Spec.sha256) {
-                throw "Download checksum failed: $($Spec.file). Nothing from this download was executed."
+            $fromArchive = $false
+            if ($Spec.archive_url) {
+                $archive = "$partial.zip"
+                try {
+                    Invoke-WebRequest -UseBasicParsing -Uri $Spec.archive_url -OutFile $archive -TimeoutSec 90
+                    Copy-PinnedArchiveEntry $Spec $archive $partial
+                    if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Spec.sha256) {
+                        throw 'The extracted installer failed its SHA-256 check.'
+                    }
+                    $fromArchive = $true
+                }
+                catch {
+                    if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) }
+                    Write-Warning "The pinned release copy of $($Spec.file) was unavailable. Trying the vendor download."
+                }
+                finally { if ([IO.File]::Exists($archive)) { [IO.File]::Delete($archive) } }
+            }
+            if (!$fromArchive) {
+                if (!$Spec.url) { throw "No verified download was available for $($Spec.file)." }
+                Invoke-WebRequest -UseBasicParsing -Uri $Spec.url -OutFile $partial -TimeoutSec 90
+                if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Spec.sha256) {
+                    throw "Download checksum failed: $($Spec.file). Nothing from this download was executed."
+                }
             }
             if ([IO.File]::Exists($path)) { [IO.File]::Replace($partial,$path,[NullString]::Value) }
             else { [IO.File]::Move($partial,$path) }
@@ -764,7 +803,7 @@ function Install-RemoteDesktopComponents([string]$python, $lock) {
     Write-Host '  3. Open the URL and sign in with your VNC password (the one just set or kept).'
     Write-Host '     Forgot it, or want a new one? From an administrator Command Prompt: remote --set-password'
     Write-Host '  Update later with: remote --check-updates   then   remote --upgrade'
-    Write-Host 'Start uses TunnelRunner when it is installed, otherwise Serveo (needs Windows OpenSSH Client).'
+    Write-Host 'Start uses TunnelRunner when configured. Otherwise, the access key provides direct HTTPS. Serveo is an explicit option.'
     Write-Host 'For lock/login access, sign in with THIS PC''s own Windows account.'
     Write-Host "Installed folder (keep in place): $SetupRoot"
 }
@@ -782,6 +821,8 @@ function Test-ExistingInstallation {
 }
 
 function Test-UserPythonPins([string]$Python) {
+    & $Python -c 'import aiohttp; from Crypto.Cipher import DES; from cryptography import x509' 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
     $listing = & $Python -m pip list --format=json --disable-pip-version-check
     if ($LASTEXITCODE -ne 0) { return $false }
     $packages = @{}
@@ -941,13 +982,17 @@ function Invoke-RemoteDesktopUserUpdate {
         Invoke-SetupCommand $python @('-m','pre_vnc.updater','--begin-install')
         if (!(Test-UserPythonPins $python)) {
             Stop-UserUpdateAgentIfNeeded
-            Invoke-SetupCommand $python @('-m','pip','install','--no-input','--disable-pip-version-check','-r',(Join-Path $SetupRoot 'requirements.txt'))
+            Invoke-SetupCommand $python @('-m','pip','install','--no-input','--disable-pip-version-check','--force-reinstall','-r',(Join-Path $SetupRoot 'requirements.txt'))
         }
         Invoke-SetupCommand $python @('-m','pip','check','--disable-pip-version-check')
         $pins = (Get-Content -LiteralPath (Join-Path $SetupRoot 'config\setup.lock.json') -Raw | ConvertFrom-Json)
         Install-CaddyTool $pins.caddy (Join-Path $SetupRoot 'vendor\tools')
         $health = Get-InstallHealth $python -RefreshStreaming
         Repair-InstallHealth $python $health
+        $command = Join-Path $env:LOCALAPPDATA 'RemoteDesktop\bin\remote.cmd'
+        if ((Get-RemoteWrapperRoot $command) -eq $SetupRoot) {
+            Invoke-SetupCommand (Join-Path $SetupRoot 'scripts\install_command.ps1') @() @{NoPathChange=$true}
+        }
         Invoke-SetupCommand $python @('-m','pre_vnc.updater','--record-install')
     }
     finally {

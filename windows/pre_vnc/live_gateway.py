@@ -106,7 +106,8 @@ def main():
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--owner', type=int, required=True)
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(message)s")
     asyncio.run(serve(args.root, args.owner))
 
 

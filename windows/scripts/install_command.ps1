@@ -25,7 +25,17 @@ if ($projectRoot -eq (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'r
     # Keep the batch file ASCII even when the account name is not.
     $batchRoot = '%USERPROFILE%\remotedesktop'
 }
-$content = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nif not exist `"$batchRoot\.venv\Scripts\python.exe`" (`r`n  echo Remote Desktop setup is incomplete. Run setup.cmd in the installed folder.`r`n  exit /b 1`r`n)`r`n`"$batchRoot\.venv\Scripts\python.exe`" `"$batchRoot\launch.py`" %*`r`nexit /b %ERRORLEVEL%`r`n"
+$content = @"
+@echo off
+setlocal DisableDelayedExpansion
+if not exist "$batchRoot\.venv\Scripts\python.exe" (
+  "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$batchRoot\setup.ps1" -UpdateOnly
+  if errorlevel 1 exit /b 1
+)
+"$batchRoot\.venv\Scripts\python.exe" "$batchRoot\launch.py" %*
+exit /b %ERRORLEVEL%
+"@ -replace "`r?`n", "`r`n"
+$content += "`r`n"
 $backupSuffix = '.before-setup-' + [Guid]::NewGuid().ToString('N') + '.bak'
 $exists = Test-Path -LiteralPath $commandPath
 if ($exists -and !(Get-RemoteWrapperRoot $commandPath)) {

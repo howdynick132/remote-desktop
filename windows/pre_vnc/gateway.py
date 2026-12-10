@@ -489,10 +489,14 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
         # has already authenticated the backend and only relays a private loopback stream.
         await ws.send_bytes(b"RFB 003.008\n")
         message = await ws.receive(timeout=10)
+        if message.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED}:
+            return ws
         if message.type is not WSMsgType.BINARY or message.data != b"RFB 003.008\n":
             raise RfbError("browser did not negotiate RFB 3.8")
         await ws.send_bytes(b"\x01\x01")
         message = await ws.receive(timeout=10)
+        if message.type in {WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED}:
+            return ws
         if message.type is not WSMsgType.BINARY or message.data != b"\x01":
             raise RfbError("browser did not choose bridge security")
         await ws.send_bytes(b"\x00\x00\x00\x00")

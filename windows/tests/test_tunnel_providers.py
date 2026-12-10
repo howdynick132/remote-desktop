@@ -72,8 +72,10 @@ async def test_default_never_falls_back_to_serveo(monkeypatch, tmp_path, capsys,
     assert commands == ([] if failure == "missing" else ["up", "down"])
 
 
-async def test_default_uses_direct_when_tunnelrunner_is_not_installed(monkeypatch, tmp_path, capsys):
+async def test_git_install_uses_direct_when_tunnelrunner_is_not_installed(monkeypatch, tmp_path, capsys):
     settings, app = fake_gateway(tmp_path / "Remotedesktop")
+    settings.project_root.mkdir()
+    (settings.project_root / ".git").mkdir()
     monkeypatch.setattr(launch, "create_app", lambda settings: app)
 
     async def direct(settings_obj, port, ready):
@@ -393,3 +395,5 @@ def test_find_tunnelrunner_in_split_layout_and_override(monkeypatch, tmp_path):
     (other / "tunnelrunner.py").touch()
     monkeypatch.setenv("TUNNELRUNNER_HOME", str(other))
     assert tunnelrunner.find_tunnelrunner(app) == other / "tunnelrunner.py"
+    monkeypatch.setenv("TUNNELRUNNER_HOME", str(tmp_path / "absent"))
+    assert tunnelrunner.find_tunnelrunner(app) is None

@@ -154,13 +154,13 @@ def find_tunnelrunner(project_root):
     In the shared mac/ + windows/ repository this app lives in <repo>/windows, so
     the checkout sits next to the repository folder, one level further up."""
     root = Path(project_root)
-    candidates = []
     override = os.environ.get("TUNNELRUNNER_HOME")
     if override:
-        candidates.append(Path(override))
-    candidates.append(root.parent / "TunnelRunner")
-    if root.name.casefold() == "windows":
-        candidates.append(root.parent.parent / "TunnelRunner")
+        candidates = [Path(override)]
+    else:
+        candidates = [root.parent / "TunnelRunner"]
+        if root.name.casefold() == "windows":
+            candidates.append(root.parent.parent / "TunnelRunner")
     for folder in candidates:
         script = folder / "tunnelrunner.py"
         if script.is_file():
@@ -192,7 +192,9 @@ async def recover_tunnelrunner_route(project_root):
 
     script = find_tunnelrunner(project_root)
     if script is None:
-        raise TunnelRunnerUnavailable("Restore the TunnelRunner checkout to clean up the previous route")
+        # Keep the marker for a later TunnelRunner session. A standalone
+        # HTTPS registration can start independently when its port is free.
+        return
     await _remove_owned_route(script, name, marker)
 
 

@@ -292,3 +292,26 @@ async def test_detach_closes_actual_backend_media_socket_but_keeps_host_ready(tm
     finally:
         await server.close()
         await native_server.close()
+
+
+async def test_logged_out_console_keeps_vnc_available_without_retrying_agent(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from pre_vnc.video_status import ISSUES
+
+    controller = StreamingController(tmp_path)
+    controller.enabled = True
+    controller.agent = AsyncMock(side_effect=ConnectionRefusedError)
+    controller.ensure_console_agent = AsyncMock()
+    monkeypatch.setattr("pre_vnc.streaming.console_user_present", lambda: False)
+
+    await controller.check_once()
+
+    state = controller.public_state()
+    assert state["available"] and not state["unlocked"]
+    assert state["video_issue"] == ISSUES["desktop_locked"]
+    controller.ensure_console_agent.assert_not_awaited()
+
+    monkeypatch.setattr("pre_vnc.streaming.console_user_present", lambda: True)
+    await controller.check_once()
+    assert controller.public_state()["video_issue"] == ISSUES["agent_unavailable"]
+    controller.ensure_console_agent.assert_awaited_once()

@@ -46,7 +46,7 @@ Setup uses the old remote command or console task to locate the installation.
 It also recognizes older Remote Desktop batch launchers on PATH. Setup puts
 the repaired command first on your user PATH and backs up known superseded
 launchers in its command directory. It does not delete unrelated commands.
-In a new SSH session, run remote --version. This ZIP should report 0.5.25.
+In a new SSH session, run remote --version. This ZIP should report 0.5.26.
 Plain remote opens the interactive menu; Start shows this run's tunnel URL.
 For routine upgrades, choose Update in the menu. Update reports the installed
 version and runs setup if dependencies changed or an install was interrupted. Missing

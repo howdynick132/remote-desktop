@@ -13,7 +13,7 @@ Each version's update command only follows changes in its own folder (plus the
 shared revocation list in `access/`). A Mac-only change never prompts or changes
 a Windows install, and the reverse.
 
-Both source installs use **TunnelRunner** for direct HTTPS. The Windows ZIP can use its own direct HTTPS setup. Serveo requires `--serveo` on both platforms. Viewers only need a browser.
+Mac and Windows use a configured **TunnelRunner** when present. They can also use direct HTTPS with a supplied access key and a local Caddy listener. Serveo requires the explicit --serveo flag. Viewers only need a browser.
 
 ## Windows quick start (friends)
 

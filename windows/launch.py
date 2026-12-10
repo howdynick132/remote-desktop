@@ -8,6 +8,7 @@ import configparser
 import contextlib
 import getpass
 import hashlib
+import importlib
 import json
 import logging
 from dataclasses import replace
@@ -29,7 +30,8 @@ VENV_PYTHON = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
 LAUNCH_CHILD = "PREVNC_LAUNCH_CHILD"
 UPDATE_COMPLETED = "PREVNC_MENU_UPDATE_COMPLETED"
 UPDATE_WARNING = "PREVNC_MENU_UPDATE_WARNING"
-HANDOFF_COMMANDS = ([], ["--upgrade"], ["--start"])
+def dependency_handoff_allowed(arguments):
+    return not arguments or any(arg in {"--upgrade", "--start", "--restart"} for arg in arguments)
 
 
 def project_version(root):
@@ -133,7 +135,7 @@ def forward_to_project_python() -> int:
             except (RuntimeError, OSError) as exc:
                 diagnostics.append(f"Update failed: {exc}")
                 break
-            if sys.argv[1:] and sys.argv[1:] != ["--start"]:
+            if sys.argv[1:] and not {"--start", "--restart"}.intersection(sys.argv[1:]):
                 print(update_bar(4, f'Installed Windows {project_version(PROJECT_ROOT)}. Dependencies verified.'), flush=True)
                 return 0
             updated = True
@@ -145,7 +147,7 @@ def forward_to_project_python() -> int:
 
 if (__name__ == "__main__" and os.name == "nt" and VENV_PYTHON.is_file()
         and os.environ.get(LAUNCH_CHILD) != "1"
-        and (sys.argv[1:] in HANDOFF_COMMANDS
+        and (dependency_handoff_allowed(sys.argv[1:])
              or Path(sys.executable).resolve() != VENV_PYTHON.resolve())):
     raise SystemExit(forward_to_project_python())
 
@@ -169,7 +171,7 @@ def resume_pending_dependency_install(root):
     return True
 
 
-if __name__ == '__main__' and sys.argv[1:] in HANDOFF_COMMANDS:
+if __name__ == '__main__' and dependency_handoff_allowed(sys.argv[1:]):
     if resume_pending_dependency_install(PROJECT_ROOT):
         from pre_vnc.updater import DEPENDENCY_HANDOFF_EXIT
         raise SystemExit(DEPENDENCY_HANDOFF_EXIT)
@@ -186,8 +188,10 @@ if __name__ == '__main__' and sys.argv[1:] == ['--update']:
 
 try:
     from aiohttp import web
+    importlib.import_module("Crypto.Cipher.DES")
+    importlib.import_module("cryptography.x509")
 except ImportError:
-    if (__name__ != "__main__" or os.name != "nt" or sys.argv[1:] not in HANDOFF_COMMANDS
+    if (__name__ != "__main__" or os.name != "nt" or not dependency_handoff_allowed(sys.argv[1:])
             or os.environ.get(UPDATE_COMPLETED) == "1"):
         raise
     from pre_vnc.updater import DEPENDENCY_HANDOFF_EXIT, install_state, save_install_state
@@ -210,7 +214,7 @@ from pre_vnc.tunnelrunner import (  # noqa: E402
 )
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, menu_update_available,
-    require_dependencies_ready,
+    install_state, require_dependencies_ready, save_install_state,
 )
 
 SERVEO_URL_RE = re.compile(
@@ -614,19 +618,15 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
         if tunnel != DEFAULT_TUNNEL:
             raise ConfigurationError("Unknown tunnel provider. Use TunnelRunner or explicit --serveo.")
 
-        # Source installs with TunnelRunner and standalone ZIPs have separate
-        # DNS credentials. Choose the configured HTTPS path before starting it.
+        # Choose the configured local HTTPS path before starting it.
         listener = listen_port()
         if find_tunnelrunner(settings.project_root) is not None:
             firewall_error = ensure_firewall(listener, elevate=False)
             if firewall_error:
                 logging.getLogger("tunnel").warning("%s", firewall_error)
             await run_tunnelrunner(settings, port, ready, listener=listener)
-        elif (settings.project_root / "package-manifest.json").is_file() or not (
-                (settings.project_root / ".git").exists() or (settings.project_root.parent / ".git").exists()):
-            await run_direct(settings, port, ready)
         else:
-            raise ConfigurationError("TunnelRunner was not found. Set it up next to this checkout or use explicit --serveo.")
+            await run_direct(settings, port, ready)
     finally:
         if runtime and runtime.update_task and not runtime.update_task.done():
             runtime.update_task.cancel()
@@ -777,6 +777,26 @@ def set_password(root: Path, reader=None) -> str:
     return "Saved. The VNC password and the remote desktop login are now the new password." + note
 
 
+def repair_missing_components(root):
+    if os.name != "nt":
+        return
+    state = install_state(root)
+    if not state.get("digest"):
+        return  # Initial installation owns system services and installers.
+    issue = installation_issue(root)
+    missing_video = issue in {"sunshine_missing", "moonlight_missing", "display_helper",
+                              "stream_runtime", "stream_secrets"}
+    missing_viewer = not asset_present(root, "noVNC")
+    missing_caddy = (find_tunnelrunner(root) is None
+                     and not (root / "vendor/tools/caddy.exe").is_file()
+                     and not shutil.which("caddy"))
+    if missing_video or missing_viewer or missing_caddy:
+        if os.environ.get(UPDATE_COMPLETED) == "1":
+            raise ConfigurationError("A required Remote Desktop component is still missing after repair.")
+        save_install_state(root, {**state, "pending": True})
+        raise DependencyUpdateStarted()
+
+
 def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, *, output=None):
     status = control(root)
     if status and status["phase"] == "running" and status.get("url"):
@@ -792,6 +812,8 @@ def start_background(root: Path, skip_ultravnc=False, tunnel=DEFAULT_TUNNEL, *, 
         stop_background(root, output=output)
     require_key(root)
     require_dependencies_ready(root)
+    if not skip_ultravnc:
+        repair_missing_components(root)
     if output is None:
         print('Starting bridge in background. Getting URL...', flush=True)
     else:
@@ -968,8 +990,9 @@ def main() -> None:
                 print("Video: " + ISSUES[issue], flush=True)
             if not asset_present(root, "noVNC"):
                 print("Video: " + ISSUES["vnc_assets"], flush=True)
-            for error in recent_issues(root, limit=2):
-                print("Recent video error: " + error, flush=True)
+            if status and status.get("started_at"):
+                for error in recent_issues(root, limit=2, since=status["started_at"]):
+                    print("Recent video error: " + error, flush=True)
         else:
             message = ''
             if os.environ.pop(UPDATE_COMPLETED, None) == '1':

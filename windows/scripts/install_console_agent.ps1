@@ -7,6 +7,20 @@ if (!(Test-Path -LiteralPath $python)) { throw 'Project pythonw runtime missing.
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $account = $identity.Name
 $taskName = Get-ConsoleTaskName
+function Start-ConsoleTaskIfSignedIn($Task) {
+    # Task Scheduler requires an interactive user token. Registration at logon
+    # is enough until the console is actually signed in.
+    $pythonCli = Join-Path $projectRoot '.venv\Scripts\python.exe'
+    Push-Location -LiteralPath $projectRoot
+    try {
+        $state = & $pythonCli -c 'from pre_vnc.display import console_user_present; print(console_user_present())'
+    } finally { Pop-Location }
+    if ($state -eq 'False') {
+        Write-Output 'The capture agent will start after Windows sign-in.'
+    } else {
+        Start-ScheduledTask -InputObject $Task
+    }
+}
 $existing = if ($PreserveLocalState) { Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue }
 if ($existing) {
     $owned = @($existing.Actions | Where-Object { $_.WorkingDirectory -and
@@ -24,7 +38,7 @@ if ($existing) {
         Set-ScheduledTask -TaskName $existing.TaskName -TaskPath $existing.TaskPath -Action $updatedAction | Out-Null
         $existing = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
     }
-    if (!$LeaveStopped -and $existing.State -notin @('Disabled','Running','Queued')) { Start-ScheduledTask -InputObject $existing }
+    if (!$LeaveStopped -and $existing.State -notin @('Disabled','Running','Queued')) { Start-ConsoleTaskIfSignedIn $existing }
     Write-Output 'Existing console agent verified; its account and settings were preserved.'
     return
 }
@@ -37,5 +51,5 @@ $registration = @{TaskName=$taskName; TaskPath='\'; Action=$action; Trigger=$tri
     Description='Loopback-only console worker. No capture or monitor changes until the authenticated launcher owns a session.'}
 if (!$PreserveLocalState) { $registration.Force = $true }
 $task = Register-ScheduledTask @registration
-Start-ScheduledTask -InputObject $task
-Write-Output 'Console agent registered at logon and started. It is idle until the bridge launcher starts.'
+Start-ConsoleTaskIfSignedIn $task
+Write-Output 'Console agent registered at Windows sign-in. It is idle until the bridge launcher starts.'

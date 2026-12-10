@@ -16,7 +16,7 @@ from collections import deque
 import aiohttp
 
 from .performance import sanitize_health
-from .display import atomic_json
+from .display import atomic_json, console_user_present
 from .video_status import ISSUES, VideoError, console_task_state, engine_install_issue, record_issue, streaming_settings
 
 LOG = logging.getLogger(__name__)
@@ -104,7 +104,7 @@ class StreamingController:
         self.task = asyncio.create_task(self._watch())
 
     def set_issue(self, code):
-        if code != self.issue:
+        if code != self.issue and code != "desktop_locked":
             record_issue(code)
         self.issue = code
         self.reason = ISSUES[code]
@@ -423,6 +423,12 @@ class StreamingController:
             if session.get('unlocked') and not self.nonce and status.get('active') is False:
                 await self._keep_warm()
         except Exception as exc:
+            if not self.nonce and not self.owner_session and console_user_present() is False:
+                self.ipc_failed_at = None
+                self.status = {'session': {'unlocked': False}}
+                self.phase = 'recovery'
+                self.set_issue('desktop_locked')
+                return
             now = time.monotonic()
             if self.ipc_failed_at is None:
                 self.ipc_failed_at = now

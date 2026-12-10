@@ -1,6 +1,7 @@
-Remote Desktop for Windows 0.5.25
+Remote Desktop for Windows 0.5.26
 
-- Start checks the selected HTTPS port and confirms the link belongs to this PC. Windows defaults to port 80.
-- Start shows an existing session's link and cleans up interrupted TunnelRunner registrations.
-- Git updates fast-forward and report their installed version. Signed ZIP updates keep their verified package path.
-- Dependency setup runs when needed and preserves passwords, access keys and settings.
+- Git and ZIP installs both support direct HTTPS with a supplied access key when TunnelRunner is unavailable.
+- Start repairs missing viewer and capture components. The installed command can rebuild missing private Python files.
+- Windows sign-in stays available while the hardware capture agent waits for an interactive user.
+- Closing a browser during its RFB greeting no longer produces a video failure warning.
+- Fresh setup can use the pinned UltraVNC installer from the project’s signed release archive.

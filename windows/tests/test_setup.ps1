@@ -31,6 +31,25 @@ $detectExistingInstallation = ${function:Test-ExistingInstallation}
 $sandbox = Join-Path $project ('.package-cache\setup-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $sandbox 'config') -Force | Out-Null
 $SetupRoot = $sandbox
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archivePath=Join-Path $sandbox 'installer-fixture.zip'
+$entryName='RemoteDesktop/vendor/installers/pinned-fixture.exe'
+$archive=[IO.Compression.ZipFile]::Open($archivePath,[IO.Compression.ZipArchiveMode]::Create)
+try {
+    $entry=$archive.CreateEntry($entryName)
+    $writer=[IO.StreamWriter]::new($entry.Open())
+    try { $writer.Write('fixture binary') } finally { $writer.Dispose() }
+} finally { $archive.Dispose() }
+$extracted=Join-Path $sandbox 'checked-fixture.exe'
+$archivePin=@{archive_sha256=(Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash;archive_entry=$entryName}
+Copy-PinnedArchiveEntry $archivePin $archivePath $extracted
+Assert ((Get-Content -LiteralPath $extracted -Raw) -ceq 'fixture binary') 'extract only the pinned dependency from the verified release archive'
+$archivePin.archive_sha256='0'*64
+$rejectedArchive=$false
+try { Copy-PinnedArchiveEntry $archivePin $archivePath ($extracted + '.invalid') } catch { $rejectedArchive=$true }
+Assert ($rejectedArchive -and !(Test-Path ($extracted + '.invalid'))) 'archive hash mismatch is rejected before extraction'
+Write-Host 'PASS: verified release archive dependency and fail-closed hash check.'
+
 $legacyRoot=Join-Path $sandbox 'old install with spaces'
 New-Item -ItemType Directory -Path (Join-Path $legacyRoot 'config') -Force|Out-Null
 [IO.File]::WriteAllText((Join-Path $legacyRoot 'launch.py'),'# old fixture')
@@ -136,7 +155,7 @@ Assert ((Get-VerifiedDownload $spec) -eq $testFile) 'verified cached downloads a
 $rejected = $false
 try { Get-VerifiedDownload $spec | Out-Null } catch { $rejected = $true }
 Assert $rejected 'tampered downloads are rejected'
-function Invoke-WebRequest { param([switch]$UseBasicParsing,[string]$Uri,[string]$OutFile)
+function Invoke-WebRequest { param([switch]$UseBasicParsing,[string]$Uri,[string]$OutFile,[int]$TimeoutSec)
     [IO.File]::WriteAllText($OutFile, 'known-test-data')
 }
 $spec | Add-Member -NotePropertyName url -NotePropertyValue 'https://example.invalid/owned-fixture'

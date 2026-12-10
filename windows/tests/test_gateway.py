@@ -115,6 +115,34 @@ async def test_vnc_failure_survives_reconnect_and_is_visible_in_bridge_state(tmp
         await backend.wait_closed()
 
 
+@pytest.mark.parametrize("stage", ["version", "security"])
+async def test_viewer_closing_during_rfb_negotiation_does_not_report_video_failure(tmp_path, monkeypatch, stage):
+    class Backend:
+        def __init__(self, *_):
+            self.reader = self.writer = object()
+
+        async def connect_and_authenticate(self):
+            return None
+
+        async def close(self):
+            return None
+
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web/login.html").write_text("<form>{{ERROR}}</form>")
+    monkeypatch.setattr("pre_vnc.gateway.RfbBackend", Backend)
+    app = create_app(Settings(tmp_path, "fixture", "fixture8"))
+    async with TestClient(TestServer(app)) as client:
+        await client.post("/login", data={"password": "fixture"}, allow_redirects=False)
+        async with client.ws_connect("/websockify", origin=str(client.make_url("")).rstrip("/")) as ws:
+            assert (await ws.receive(timeout=2)).data == b"RFB 003.008\n"
+            if stage == "security":
+                await ws.send_bytes(b"RFB 003.008\n")
+                assert (await ws.receive(timeout=2)).data == b"\x01\x01"
+            await ws.close()
+        state = await (await client.get("/api/bridge/state")).json()
+        assert state["vnc_issue"] is None
+
+
 async def test_login_protects_desktop(tmp_path: Path) -> None:
     web = tmp_path / "web"
     (web / "assets").mkdir(parents=True)

@@ -12,6 +12,36 @@ from pathlib import Path
 from typing import Any
 
 
+def console_user_present() -> bool | None:
+    """Return a confirmed console sign-in state without starting an agent."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    active_console = kernel.WTSGetActiveConsoleSessionId
+    active_console.restype = wintypes.DWORD
+    session = active_console()
+    if session == 0xFFFFFFFF:
+        return None  # Windows can be switching console sessions.
+    wts = ctypes.WinDLL('wtsapi32', use_last_error=True)
+    query = wts.WTSQuerySessionInformationW
+    query.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                      ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(wintypes.DWORD)]
+    query.restype = wintypes.BOOL
+    free = wts.WTSFreeMemory
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = None
+    username, size = wintypes.LPWSTR(), wintypes.DWORD()
+    if not query(None, session, 5, ctypes.byref(username), ctypes.byref(size)):  # WTSUserName
+        return None
+    try:
+        return bool(username.value)
+    finally:
+        free(username)
+
+
 def atomic_json(path: Path, value: Any) -> None:
     temporary = path.with_suffix(f".{secrets.token_hex(4)}.tmp")
     with temporary.open("w", encoding="utf-8") as stream:

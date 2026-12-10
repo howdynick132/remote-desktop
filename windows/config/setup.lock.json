@@ -20,6 +20,9 @@
     "version": "1.8.2.4",
     "file": "UltraVNC_1824_x64_Setup.exe",
     "url": "https://uvnc.eu/download/1800/UltraVNC_1824_x64_Setup.exe",
+    "archive_url": "https://github.com/howdynick132/remote-desktop-updates/releases/download/v0.5.25/RemoteDesktop-update.zip",
+    "archive_sha256": "8E7B9ED1887E16581F899D493473DD2B7E9DB59E19716533E877933CE4CE1C49",
+    "archive_entry": "RemoteDesktop/vendor/installers/UltraVNC_1824_x64_Setup.exe",
     "sha256": "9EF5C8275AA0431F058369305C444D7303ADC807A9E4B80BC9FFAD7C3BF210B2"
   },
   "vigembus": {

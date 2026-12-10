@@ -1,5 +1,6 @@
 """Shareable video diagnostics. Raw logs and configuration values stay local."""
 
+from datetime import datetime, timedelta
 import json
 import logging
 import os
@@ -142,7 +143,13 @@ def native_issue(log):
     return None
 
 
-def recent_issues(root, limit=5):
+def recent_issues(root, limit=5, *, since=None):
+    cutoff = None
+    if since is not None:
+        try:
+            cutoff = max(datetime.fromisoformat(since), datetime.now() - timedelta(minutes=5))
+        except ValueError:
+            pass
     entries = []
     for name in ("gateway-update.log", "console-agent.log", "launch.log", "sunshine.log",
                  "sunshine-process.log", "moonlight-process.log", "moonlight.log"):
@@ -155,7 +162,14 @@ def recent_issues(root, limit=5):
             marker = re.search(r"\bVideo issue: ([a-z_]+)$", line)
             code = marker[1] if marker else native_issue(line)
             if code in ISSUES:
-                entries.append((modified, code))
+                try:
+                    timestamp = datetime.fromisoformat(line[:23].replace(',', '.'))
+                except ValueError:
+                    if cutoff is not None:
+                        continue
+                    timestamp = datetime.fromtimestamp(modified)
+                if cutoff is None or timestamp >= cutoff:
+                    entries.append((timestamp, code))
     return list(dict.fromkeys(ISSUES[code] for _, code in sorted(entries, key=lambda row: row[0], reverse=True)))[:limit]
 
 

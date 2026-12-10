@@ -223,9 +223,8 @@ remote --start --serveo
 remote --check
 ```
 
-Source installs use a configured TunnelRunner checkout beside Remote Desktop.
-The standalone Windows ZIP can use its per-installation DNS and local Caddy
-listener. Both Windows paths default to HTTPS on public port 80. Settings lets you
+Windows uses a configured TunnelRunner checkout when present. Git and ZIP
+installs can also use their per-key DNS registration and local Caddy listener. Both Windows paths default to HTTPS on public port 80. Settings lets you
 select public port 443 or 80 and shows the installed version and current link.
 
 Forward the selected WAN TCP port to this PC’s HTTPS listener on TCP 8444.

@@ -403,3 +403,19 @@ def test_update_restarts_a_running_bridge_when_the_release_needs_it(tmp_path, mo
         assert calls == ['stop', 'install', 'start']
         assert 'Release updated to 9.9.9' in message and 'restarted' in message
     assert not (tmp_path / launch.RESTART_MARKER).exists()
+
+
+def test_start_requests_dependency_handoff_when_installed_viewer_is_missing(tmp_path, monkeypatch):
+    import launch
+
+    saved = []
+    monkeypatch.setattr(launch, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(launch, "install_state", lambda _: {"digest": "installed"})
+    monkeypatch.setattr(launch, "installation_issue", lambda _: None)
+    monkeypatch.setattr(launch, "asset_present", lambda *_: False)
+    monkeypatch.setattr(launch, "find_tunnelrunner", lambda _: "configured")
+    monkeypatch.setattr(launch, "save_install_state", lambda root, state: saved.append((root, state)))
+
+    with pytest.raises(launch.DependencyUpdateStarted):
+        launch.repair_missing_components(tmp_path)
+    assert saved == [(tmp_path, {"digest": "installed", "pending": True})]

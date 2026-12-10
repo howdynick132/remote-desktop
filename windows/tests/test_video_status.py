@@ -69,3 +69,16 @@ WARNING Video issue: fast_no_frame
     assert f"Console agent task: {task}" in report and "UltraVNC service: Running" in report
     assert all(ISSUES[code] in report for code in ("vnc_auth", "fast_no_frame", "capture_or_encoder"))
     assert "fixture-private-secret" not in report and "https://" not in report
+
+
+def test_status_excludes_video_issues_from_before_this_bridge_started(tmp_path):
+    from datetime import datetime, timedelta
+    from pre_vnc.video_status import recent_issues
+
+    now = datetime.now()
+    before = (now - timedelta(minutes=10)).isoformat(sep=' ', timespec='milliseconds')
+    after = now.isoformat(sep=' ', timespec='milliseconds')
+    write(tmp_path, 'logs/gateway-update.log',
+          f'{before} WARNING Video issue: agent_unavailable\n{after} WARNING Video issue: desktop_locked\n')
+
+    assert recent_issues(tmp_path, since=(now - timedelta(seconds=30)).isoformat()) == [ISSUES['desktop_locked']]
