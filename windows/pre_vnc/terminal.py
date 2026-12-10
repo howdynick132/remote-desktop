@@ -10,7 +10,6 @@ import time
 import unicodedata
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
 from functools import partial
 
 
@@ -58,8 +57,9 @@ def clean(value):
 
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 PALETTE = {
-    'title': '1;96', 'muted': '90', 'text': '97', 'link': '94',
-    'focus': '1;30;106', 'key': '1;96', 'busy': '1;93',
+    'title': '1;97', 'muted': '90', 'text': '97', 'link': '94',
+    'action': '97;48;2;32;43;57',
+    'focus': '1;38;2;13;32;48;48;2;117;226;197', 'key': '1;96', 'busy': '1;93',
     'success': '1;92', 'error': '1;91', 'track': '90', 'fill': '96',
 }
 PHASES = {
@@ -108,6 +108,30 @@ def paint(value, style, color):
 
 def centered(value, width):
     return ' ' * max(0, (width - cell_width(value)) // 2) + value
+
+
+def action_strip(actions, selected, width, *, color, glyphs):
+    names = [action.capitalize() for action in actions]
+    roomy_width = sum(len(name) + 4 for name in names) + 2 * (len(names) - 1)
+    pad, gap = ('  ', '  ') if roomy_width <= width else (' ', ' ')
+    buttons = []
+    for index, name in enumerate(names):
+        if color:
+            buttons.append(paint(f'{pad}{name}{pad}', 'focus' if index == selected else 'action', color))
+        elif index == selected:
+            buttons.append(f'{pad[:-1]}[{name}]{pad[:-1]}')
+        else:
+            buttons.append(f'{pad}{name}{pad}')
+    row = gap.join(buttons)
+    if cell_width(row) <= width:
+        return row
+
+    name = short(names[selected], max(1, width - 6))
+    if width < 3:
+        return name
+    chosen = paint(f' {name} ', 'focus', color) if color else f'[{name}]'
+    left, right = ('←', '→') if glyphs else ('<', '>')
+    return f'{left} {chosen} {right}' if cell_width(chosen) + 4 <= width else chosen
 
 
 def duration(seconds):
@@ -187,9 +211,7 @@ def render(title, status, selected, message='', with_update=False, *, size=(84, 
            elapsed=0, frame=0):
     state = status or {}
     width, height = max(1, size[0] - 1), max(1, size[1])
-    panel = min(74, width)
-    inner = panel - 6 if panel >= 42 else panel
-    small = height < 15
+    panel = min(68, width)
     styled = partial(paint, color=color)
     align = partial(centered, width=panel)
     label, style = PHASES.get(busy or state.get('phase'), PHASES['stopped'])
@@ -199,80 +221,58 @@ def render(title, status, selected, message='', with_update=False, *, size=(84, 
     else:
         indicator = '● ' if glyphs and style in {'success', 'error'} else ''
 
-    def field(name, value, style):
-        prefix = f'{name:<10}' if inner >= 30 else name + ' '
-        space = max(1, inner - len(prefix))
-        if space < 5 or (name == 'URL' and cell_width(value) > space):
-            return [styled(short(name, inner), 'muted'),
-                    *[styled(row, style) for row in wrap_cells(value, inner)]]
-        rows = wrap_cells(value, space)
-        return [styled(prefix, 'muted') + styled(rows[0], style),
-                *[' ' * len(prefix) + styled(row, style) for row in rows[1:]]]
+    heading = clean(title)
+    status_text = indicator + label
+    spare = panel - cell_width(heading) - cell_width(status_text)
+    if spare >= 3:
+        header = [styled(heading, 'title') + ' ' * spare + styled(status_text, style)]
+    else:
+        header = [styled(short(heading, panel), 'title'), styled(short(status_text, panel), style)]
 
-    title_row = align(styled(short(clean(title), inner), 'title'))
-    rule = align(styled(('─' if glyphs else '-') * inner, 'track'))
-    status_rows = field('Status', indicator + label, style)
     url = clean(state.get('url') or ('Original terminal' if state.get('phase') == 'legacy'
                                      else ('—' if glyphs else '-')))
-    url_rows = field('URL', url, 'link' if state.get('url') else 'muted')
-    cutoff = clean(state.get('stop_at') or '')
-    if cutoff:
-        try:
-            cutoff = datetime.fromisoformat(cutoff).strftime('%b %d, %I:%M %p')
-        except ValueError:
-            cutoff = cutoff.replace('T', ' ')
-    cutoff_rows = (field('Auto stop', cutoff + (' PC time' if inner >= 36 else ' PC'), 'muted')
-                   if inner >= 25 and cutoff and state.get('phase') in {'running', 'starting'} else [])
-    summary_rows = [*(status_rows if height >= 2 else []), *url_rows]
-    summary_margin = ' ' * ((panel - inner) // 2)
-    summary = [summary_margin + row for row in summary_rows]
-    cutoff_rows = [summary_margin + row for row in cutoff_rows]
-    selected_row = ''
+    url_style = 'link' if state.get('url') else 'muted'
+    prefix = 'URL' + ' ' * (10 if panel >= 48 else 2)
+    if cell_width(prefix + url) <= panel:
+        address = [styled(prefix, 'muted') + styled(url, url_style)]
+    else:
+        address = [styled(short('URL', panel), 'muted'),
+                   *[styled(row, url_style) for row in wrap_cells(url, panel)]]
+
+    actions = []
     if busy:
         activity = progress.label if progress else clean(message)
-        notes = [align(styled(row, 'text')) for row in wrap_cells(activity, inner)[:2] if row]
+        notes = [align(styled(row, 'text')) for row in wrap_cells(activity, panel)[:2] if row]
         if progress:
-            bar_width = min(inner, 54)
+            bar_width = min(panel, 54)
             notes.extend(align(row) for row in progress.rows(bar_width, color=color, glyphs=glyphs))
         if note and note != activity:
-            notes.append(align(styled(short(note, inner), 'muted')))
-        controls = [align(styled(short(f'Elapsed {duration(elapsed)}', inner), 'muted'))]
-        choices = []
+            notes.append(align(styled(short(note, panel), 'muted')))
+        controls = [align(styled(short(f'Elapsed {duration(elapsed)}', panel), 'muted'))]
     else:
         issue = clean(error or state.get('error') or '')
         detail = issue or clean(message)
         notes = [align(styled(row, 'error' if issue else 'success'))
-                 for row in wrap_cells(('Error  ' if issue else '') + detail, inner)[:3] if row]
-        actions = menu_actions(state, with_update)
-        mark = '▸' if glyphs else '>'
-        names = [f' {mark if index == selected else " "}  {action.capitalize():<8} '
-                 for index, action in enumerate(actions)]
-        choices = [align(styled(short(value if inner >= 13 else value.strip(), inner),
-                                'focus' if index == selected else 'text'))
-                   for index, value in enumerate(names)]
-        selected_row = choices[selected]
-        if height < 11:
-            choices = [selected_row]
-        keys = '↑   ↓' if glyphs else 'Up / Down'
-        if inner >= 32:
-            controls = [align(styled(keys, 'key') + '  Move'),
-                        align(styled('Enter', 'key') + ' Select    ' + styled('Esc/Q', 'key') + ' Close menu')]
-        elif inner >= 22:
-            controls = [align(styled(keys, 'key') + '  Move'),
-                        align(styled('Enter', 'key') + ' Select  ' + styled('Esc', 'key') + ' Close')]
+                 for row in wrap_cells(('Error  ' if issue else '') + detail, panel)[:3] if row]
+        actions = [align(action_strip(menu_actions(state, with_update), selected, panel,
+                                      color=color, glyphs=glyphs))]
+        directions = '← →' if glyphs else 'Left / Right'
+        move = styled(directions, 'key') + ' Move'
+        shortcuts = styled('Enter', 'key') + ' Select   ' + styled('Esc', 'key') + ' Close menu'
+        hints = move + '     ' + shortcuts
+        if cell_width(hints) <= panel:
+            controls = [align(hints)]
         else:
-            hint = '↑↓ ↵ Esc' if glyphs and inner <= 15 else keys + ' / Enter / Esc'
-            controls = [align(styled(short(hint, inner), 'key'))]
+            compact = directions + '  Enter  Esc'
+            if cell_width(compact) > panel:
+                compact = '←→ ↵ Esc' if glyphs else '< > Enter'
+            controls = [align(styled(short(compact, panel), 'key'))]
 
-    rows = [title_row, *([] if small else [rule]), *summary, *cutoff_rows,
-            *([''] if not small else []), *notes, *choices,
-            *([''] if not small else []), *controls]
+    rows = [*header, '', *address, '', *notes, *actions, '', *controls]
     if len(rows) > height:
-        rows = [*summary, *notes, *choices, *controls]
+        rows = [*header, *address, *notes, *actions, *controls]
     if len(rows) > height:
-        footer = ([selected_row] if selected_row else []) + controls[:max(1, height - 5)]
-        if height < 4:
-            footer = []
+        footer = actions + controls if height >= len(header) + len(actions) + 2 else []
         rows = [*rows[:height - len(footer)], *footer]
     offset = ' ' * max(0, (width - panel) // 2)
     top = max(0, (height - len(rows)) // 2)
@@ -288,7 +288,7 @@ class Terminal:
         self.previous_size = None
         self.color = 'NO_COLOR' not in os.environ
         try:
-            '●▸↑↓↵█░─—⠋'.encode(sys.stdout.encoding or 'utf-8')
+            '●←→↵█░—⠋'.encode(sys.stdout.encoding or 'utf-8')
             self.glyphs = True
         except UnicodeEncodeError:
             self.glyphs = False
@@ -394,11 +394,11 @@ class Terminal:
     def read_key(self, timeout=1):
         key = self.character(timeout)
         if key in {'\x00', '\xe0'}:
-            return {'H': 'up', 'P': 'down'}.get(self.scan_code(), 'other')
+            return {'K': 'left', 'M': 'right', 'H': 'up', 'P': 'down'}.get(self.scan_code(), 'other')
         if key == '\x1b':
             following = self.character(.06)
             if following in {'[', 'O'}:
-                return {'A': 'up', 'B': 'down'}.get(self.character(.06), 'other')
+                return {'D': 'left', 'C': 'right', 'A': 'up', 'B': 'down'}.get(self.character(.06), 'other')
             return 'close'
         if key in {'\r', '\n'}:
             return 'enter'
@@ -518,8 +518,9 @@ def run_menu(title, status, start, stop, *, update=None, message='', terminal_fa
                 key = terminal.read_key(.1 if (current or {}).get('phase') in {'starting', 'stopping'} else .25)
                 if key == 'close':
                     return
-                if key in {'up', 'down'}:
-                    selected_action = actions[(selected + (-1 if key == 'up' else 1)) % len(actions)]
+                if key in {'left', 'right', 'up', 'down'}:
+                    direction = -1 if key in {'left', 'up'} else 1
+                    selected_action = actions[(selected + direction) % len(actions)]
                 elif key == 'enter':
                     action = selected_action
                     if action == 'close':

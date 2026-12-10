@@ -32,15 +32,15 @@ class MenuTests(unittest.TestCase):
     def test_open_inactive_and_close_does_not_start(self):
         state, calls, frames = self.exercise(['close'])
         self.assertEqual(calls, ['terminal-restored'])
-        self.assertRegex(frames[0], r'Status\s+Inactive')
-        self.assertRegex(frames[0], r'>\s+Start')
+        self.assertRegex(frames[0], r'Remote Desktop\s+Inactive')
+        self.assertIn('[Start]', frames[0])
 
     def test_active_close_preserves_worker_and_url(self):
-        state, calls, frames = self.exercise(['down', 'down', 'enter'],
+        state, calls, frames = self.exercise(['right', 'right', 'enter'],
             {'phase': 'running', 'url': 'https://existing.trycloudflare.com'})
         self.assertEqual(calls, ['terminal-restored'])
         self.assertEqual(state['phase'], 'running')
-        self.assertRegex(frames[0], r'Status\s+Active')
+        self.assertRegex(frames[0], r'Remote Desktop\s+Active')
         self.assertIn('https://existing.trycloudflare.com', frames[0])
 
     def test_start_then_stop_then_close(self):
@@ -51,7 +51,7 @@ class MenuTests(unittest.TestCase):
         self.assertFalse(any('Started.' in frame or 'Stopped.' in frame for frame in frames))
 
     def test_restart_waits_for_stop_before_start(self):
-        state, calls, _ = self.exercise(['down', 'enter', 'close'], {'phase': 'running'})
+        state, calls, _ = self.exercise(['right', 'enter', 'close'], {'phase': 'running'})
         self.assertEqual(calls, ['stop', 'start', 'terminal-restored'])
 
     def test_cleanup_failure_does_not_start_replacement(self):
@@ -60,8 +60,8 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(calls, ['stop', 'terminal-restored'])
         self.assertRegex(frames[-1], r'Error\s+cleanup failed')
 
-    def test_up_wraps_to_close(self):
-        _, calls, _ = self.exercise(['up', 'enter'])
+    def test_left_wraps_to_close(self):
+        _, calls, _ = self.exercise(['left', 'enter'])
         self.assertEqual(calls, ['terminal-restored'])
 
     def test_keyboard_interrupt_restores_terminal_without_stopping(self):
@@ -87,6 +87,8 @@ class MenuTests(unittest.TestCase):
         for sequence, expected in [(['\x1b', '[', 'A'], 'up'),
                 (['\x1b', 'O', 'B'], 'down'), (['\xe0', 'H'], 'up'),
                 (['\x00', 'P'], 'down'), (['\x1b', None], 'close'),
+                (['\x1b', '[', 'D'], 'left'), (['\x1b', 'O', 'C'], 'right'),
+                (['\xe0', 'K'], 'left'), (['\x00', 'M'], 'right'),
                 (['\r'], 'enter'), (['\x04'], 'close')]:
             with self.subTest(sequence=sequence), patch.object(Terminal, 'character', side_effect=sequence), patch.object(Terminal, 'scan_code', return_value=sequence[-1]):
                 self.assertEqual(Terminal().read_key(), expected)
@@ -109,18 +111,31 @@ class MenuTests(unittest.TestCase):
                     frame = render('PC Remote Desktop', state, 0, with_update=True,
                                    size=(cols, rows), color=True, glyphs=glyphs)
                     self.assertIn('\x1b[', frame)
-                    self.assertEqual(frame.count('Status'), 1)
+                    self.assertEqual(frame.count('Active'), 1)
                     self.assertEqual(frame.count('URL'), 1)
+                    self.assertNotIn('Auto stop', frame)
+                    self.assertNotIn('14:45', frame)
                     self.assertLessEqual(len(frame.splitlines()), rows)
                     self.assertTrue(all(cell_width(line) < cols for line in frame.splitlines()), frame)
                     plain = ANSI.sub('', frame)
                     if cols >= 48:
                         self.assertEqual(plain.count(url), 1)
-                    if cols >= 34:
+                    if cols >= 60:
                         row = next(line for line in plain.splitlines() if 'Move' in line)
                         offset = len(row) - len(row.lstrip())
                         self.assertLessEqual(abs(offset * 2 + len(row.strip()) - (cols - 1)), 2)
-                        self.assertNotIn('Enter', row)
+                        self.assertIn('Enter', row)
+
+    def test_actions_are_horizontal_and_compact_focus_is_visible_without_color(self):
+        state = {'phase': 'running'}
+        wide = render('PC Remote Desktop', state, 2, with_update=True, size=(80, 24),
+                      color=False, glyphs=False)
+        self.assertRegex(wide, r'Stop +Restart +\[Update\] +Close')
+        self.assertNotIn('-' * 10, wide)
+        narrow = render('PC Remote Desktop', state, 2, with_update=True, size=(20, 8),
+                        color=False, glyphs=False)
+        self.assertIn('< [Update] >', narrow)
+        self.assertNotIn('Restart', narrow)
 
     def test_download_progress_uses_real_samples_and_plain_fallback(self):
         progress = Progress(0, 'Checking')
@@ -178,7 +193,7 @@ class MenuTests(unittest.TestCase):
         self.assertTrue(any('50%' in frame and 'Updating' in frame for frame in frames))
         self.assertTrue(any('Installing verified program files' in frame for frame in frames))
         self.assertIn('Updated.', frames[-1])
-        self.assertIn('Up / Down', frames[-1])
+        self.assertIn('Left / Right', frames[-1])
 
     def test_update_error_returns_to_menu_without_showing_completion(self):
         frames = []
@@ -195,7 +210,7 @@ class MenuTests(unittest.TestCase):
         run_menu('Remote', lambda: {'phase': 'stopped'}, lambda: None, lambda: None,
                  update=update, terminal_factory=Fake, interactive=True)
         self.assertRegex(frames[-1], r'Error\s+Invalid package')
-        self.assertIn('Up / Down', frames[-1])
+        self.assertIn('Left / Right', frames[-1])
         self.assertFalse(any('=' * 54 in frame for frame in frames))
 
     def test_busy_spinner_redraws_a_blocking_start_and_discards_old_input(self):
