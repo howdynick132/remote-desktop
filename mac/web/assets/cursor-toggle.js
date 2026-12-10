@@ -1,6 +1,8 @@
-// Page-local choice. No polling or pointer-move work in the UI.
+// Keep the capture preference when this tab reloads or reconnects.
 export function setupCursorSettings({screen,button,onChange=()=>{},refocus=()=>{}}) {
   let mode='none',busy=false;
+  const storageKey='mac-remote-hide-host-cursor';
+  try{if(sessionStorage.getItem(storageKey)==='true')mode='host';}catch{}
   button.textContent='Cursor settings';
   button.removeAttribute('aria-pressed');
   button.setAttribute('aria-haspopup','dialog');
@@ -28,7 +30,11 @@ export function setupCursorSettings({screen,button,onChange=()=>{},refocus=()=>{
   async function select(next){
     if(busy)return;
     busy=true;render();
-    try{await onChange(next,mode);mode=next;note.textContent='Select one, or click it again for neither.';}
+    try{
+      await onChange(next,mode);mode=next;
+      try{sessionStorage.setItem(storageKey,String(mode==='host'));}catch{}
+      note.textContent='Select one, or click it again for neither.';
+    }
     catch(error){note.textContent=error.message || 'Cursor setting could not be applied.';}
     finally{busy=false;render();}
   }

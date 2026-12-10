@@ -182,17 +182,22 @@ def create_app(root, password, *, backend=native, display=None, tunnel='cloudfla
         if request.match_info['directory'] == 'assets':
             session(request)
         return browser_files.response(request.match_info['directory'] + '/' + request.match_info['name'])
+    host_recovery = asyncio.Lock()
+
     async def host_status(request):
         session(request)
-        try:
-            return web.json_response(await backend.status(root))
-        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
-            if hasattr(backend, 'ensure_host'):
-                try:
-                    return web.json_response(await backend.ensure_host(root))
-                except (OSError, RuntimeError, asyncio.TimeoutError, asyncio.IncompleteReadError):
-                    pass
-            return web.json_response({'ready': False, 'message': 'Mac host is unavailable. Reconnect or rerun launch.py.'}, status=503)
+        async with host_recovery:
+            try:
+                status = (await backend.status(root, require_cursor_protocol=True)
+                          if backend is native else await backend.status(root))
+                return web.json_response(status)
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+                if hasattr(backend, 'ensure_host'):
+                    try:
+                        return web.json_response(await backend.ensure_host(root))
+                    except (OSError, RuntimeError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+                        pass
+        return web.json_response({'ready': False, 'message': 'Mac host is unavailable. Reconnect or rerun launch.py.'}, status=503)
     async def diagnostics(request):
         identifier = session(request)
         if not safe_origin(request):
@@ -232,6 +237,11 @@ def create_app(root, password, *, backend=native, display=None, tunnel='cloudfla
             width, height = display_size(request.query.get('width', '1366'), request.query.get('height', '768'))
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc))
+        legacy_cursor = 'cursor' not in request.query
+        cursor = request.query.get('cursor', 'hidden')
+        if cursor not in {'hidden', 'visible'}:
+            raise web.HTTPBadRequest(text='Invalid cursor mode')
+        cursor_hidden = cursor == 'hidden'
         if gate.active is not None:
             record('stream.rejected_busy', identifier, request)
             raise web.HTTPConflict(text='Another browser is connected')
@@ -241,20 +251,34 @@ def create_app(root, password, *, backend=native, display=None, tunnel='cloudfla
         started = time.monotonic()
         record('stream.request', identifier, request)
         try:
-            if display and backend is native and not (await backend.status(root)).get('ready'):
+            if display and backend is native and not (await backend.status(root, require_cursor_protocol=True)).get('ready'):
                 raise web.HTTPServiceUnavailable(text='The Mac must be logged in and unlocked before changing its display')
             if display:
                 # Apply the real desktop before the existing native app selects
                 # CGMainDisplayID. No TCC app rebuild or pixel stretching.
                 details = await display.acquire(width, height)
                 record('stream.display', identifier, request, width=details['width'], height=details['height'], displayID=details['displayID'])
-            reader, writer = await backend.connect(root, 'stream')
+            reader, writer = await backend.connect(root, 'stream', cursor_hidden=cursor_hidden)
             await ws.prepare(request)
             record('stream.open', identifier, request)
             sockets.add(ws)
             async def video():
+                cursor_confirmed = False
                 while True:
                     payload = await asyncio.wait_for(backend.packet(reader), 10)
+                    if not cursor_confirmed:
+                        if not payload or payload[0] != 1:
+                            raise ValueError('Native capture sent media before confirming its cursor mode')
+                        status = json.loads(payload[1:])
+                        if not isinstance(status, dict):
+                            raise ValueError('Invalid native cursor handshake')
+                        if status.get('type') == 'cursor':
+                            if (status.get('initial') is not True or status.get('id') != 0
+                                    or status.get('ok') is not True or status.get('hidden') is not cursor_hidden):
+                                raise ValueError('Native capture did not confirm the requested cursor mode')
+                            cursor_confirmed = True
+                        elif status.get('type') not in {'status', 'error', 'heartbeat'}:
+                            raise ValueError('Native capture started before confirming its cursor mode')
                     await asyncio.wait_for(ws.send_bytes(payload), 3)
                     counts['packets'] += 1
                     counts['bytes'] += len(payload)
@@ -274,7 +298,7 @@ def create_app(root, password, *, backend=native, display=None, tunnel='cloudfla
                     if value.get('type') not in {'key', 'pointer', 'scroll', 'space', 'release', 'ping', 'cursor'}:
                         continue
                     if value.get('type') == 'cursor':
-                        if type(value.get('hidden')) is not bool or type(value.get('id')) is not int:
+                        if not legacy_cursor or type(value.get('hidden')) is not bool or type(value.get('id')) is not int:
                             continue
                         value = {'type': 'cursor', 'hidden': value['hidden'], 'id': max(0, min(value['id'], 2**31-1))}
                     if value.get('type') != 'ping':

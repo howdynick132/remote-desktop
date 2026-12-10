@@ -9,16 +9,9 @@ let socket, decoder, retry, ping, generation = 0, frames = 0, lastFrame = 0;
 let audioContext, worklet;
 let diagnosticTimer;
 let requestedSize,resizeTimer;
-let cursorRequest=0,pendingCursor;
 const cursorSettings=setupCursorSettings({screen,button:$('cursor-settings'),refocus:()=>screen.focus(),
-  onChange:mode=>{
-    if(socket?.readyState!==WebSocket.OPEN)return;
-    const id=++cursorRequest;
-    return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{pendingCursor=null;reject(Error('Host cursor update timed out. Reconnect to retry.'));},3000);
-      pendingCursor={id,resolve,reject,timer};
-      send({type:'cursor',hidden:mode==='host',id});
-    });
+  onChange:(mode,previous)=>{
+    if((mode==='host')!==(previous==='host'))void connect(mode==='host');
   }});
 const viewportSize=()=>viewerSize(screen.clientWidth,screen.clientHeight);
 const diagnosticAttempt = () => `${generation}-${Math.round(performance.timeOrigin)}`;
@@ -58,18 +51,17 @@ const edgeDwell=new EdgeDwell({
     showEdge('sent',100);edgeFlash=setTimeout(hideEdge,300);}
 });
 function disconnect() {
-  if(pendingCursor){clearTimeout(pendingCursor.timer);pendingCursor.reject(Error('Disconnected before cursor update completed.'));pendingCursor=null;}
   edgeDwell.cancel();
   generation++; clearTimeout(retry); clearInterval(ping); clearInterval(diagnosticTimer);
   if (socket) { socket.onclose=null; socket.close(); socket=null; }
   if (decoder && decoder.state !== 'closed') decoder.close(); decoder=null;
   worklet?.port.postMessage({reset:true});
 }
-async function connect() {
+async function connect(hideHostCursor=cursorSettings.mode==='host') {
   disconnect(); const own=generation; state('Checking Mac');
   requestedSize=viewportSize();
   const began=performance.now(), initialFrames=frames;
-  let packets=0, videoPackets=0, configReported=false;
+  let packets=0, videoPackets=0, configReported=false, cursorConfirmed=false;
   report('connect-start',{secure:isSecureContext,webcodecs:'VideoDecoder' in window});
   if (!('VideoDecoder' in window)) { state('Unsupported browser','error','This browser needs WebCodecs H.264 decoding. Use current Chrome, Edge, or Safari 26+.'); return; }
   try {
@@ -80,7 +72,8 @@ async function connect() {
     if (!host.ready) { report('status-not-ready',{message:host.message}); state('Mac not ready','error',host.message); retry=setTimeout(connect,5000); return; }
     report('status-ready');
     state('Connecting');
-    socket=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/stream?width=${requestedSize.width}&height=${requestedSize.height}`);
+    const query=new URLSearchParams({...requestedSize,cursor:hideHostCursor?'hidden':'visible'});
+    socket=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}/stream?${query}`);
     socket.binaryType='arraybuffer';
     socket.onmessage=event => {
       if (own!==generation) return;
@@ -90,10 +83,9 @@ async function connect() {
       if (data[0]===2) videoPackets++;
       if (data[0]===1) {
         const message=JSON.parse(new TextDecoder().decode(data.subarray(1)));
-        if(message.type==='cursor'&&pendingCursor?.id===message.id){
-          clearTimeout(pendingCursor.timer);
-          if(message.ok)pendingCursor.resolve();else pendingCursor.reject(Error('Host cursor update failed.'));
-          pendingCursor=null;
+        if(message.type==='cursor'&&message.initial===true&&message.id===0){
+          cursorConfirmed=message.ok===true&&message.hidden===hideHostCursor;
+          if(!cursorConfirmed)state('Cursor setting unavailable','error','The Mac did not confirm the requested cursor setting.');
         }
         if (message.type==='error' || (message.type==='status' && !message.ready)) { state('Mac not ready','error',message.message); return; }
         if (message.type==='config') {
@@ -102,6 +94,7 @@ async function connect() {
           }
           if (!decoder || decoder.state==='closed') decoder=new RemoteVideoDecoder({output(frame) {
             try {
+              if(own!==generation||!cursorConfirmed)return;
               // Setting even an unchanged size clears/reallocates the canvas
               // and resets its drawing context. Do this only on transitions.
               if(canvas.width!==frame.displayWidth)canvas.width=frame.displayWidth;
@@ -118,7 +111,7 @@ async function connect() {
           decoder.configure(message);
         }
       } else if (data[0]===2) {
-        decoder?.push(data);
+        if(cursorConfirmed)decoder?.push(data);
       } else if (data[0]===3 && worklet && audioContext?.state==='running') {
         const pcm=data.slice(1).buffer; worklet.port.postMessage({pcm},[pcm]);
       }
@@ -127,7 +120,7 @@ async function connect() {
         state('Video connection error','error',`${error.name}: ${error.message}. Connection diagnostics recorded.`);
       }
     };
-    socket.onopen=()=>{ report('ws-open'); send({type:'cursor',hidden:cursorSettings.mode==='host',id:0}); ping=setInterval(()=>send({type:'ping'}),5000); screen.focus(); };
+    socket.onopen=()=>{ report('ws-open'); ping=setInterval(()=>send({type:'ping'}),5000); screen.focus(); };
     socket.onclose=event=>{ if(own===generation) { report('ws-close',{code:event.code,packets,videoPackets,frames:frames-initialFrames}); state('Reconnecting'); retry=setTimeout(connect,1000); } };
     socket.onerror=()=>{report('ws-error');};
     diagnosticTimer=setInterval(()=>{
@@ -179,7 +172,7 @@ screen.addEventListener('wheel',e=>{e.preventDefault(); send({type:'scroll',dx:e
 $('previous').onclick=()=>{send({type:'space',direction:'left'});screen.focus();};
 $('next').onclick=()=>{send({type:'space',direction:'right'});screen.focus();};
 $('mission').onclick=()=>{send({type:'space',direction:'mission'});screen.focus();};
-$('reconnect').onclick=connect;
+$('reconnect').onclick=()=>void connect();
 $('audio').onclick=async()=>{
   try {
     if(!audioContext) {

@@ -3,9 +3,10 @@ import json
 from pathlib import Path
 import struct
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from aiohttp.test_utils import TestClient, TestServer
 from mac_remote.gateway import BrowserFiles, Gate, create_app
+from mac_remote import native
 from mac_remote.native import packet
 from mac_remote.background import control, next_cutoff, InstanceLock, BridgeRuntime
 from datetime import datetime
@@ -40,6 +41,24 @@ class GateTests(unittest.TestCase):
             a, b = InstanceLock(Path(temporary)), InstanceLock(Path(temporary))
             self.assertTrue(a.acquire()); self.assertFalse(b.acquire()); a.close()
             self.assertTrue(b.acquire()); b.close()
+
+class NativeCursorUpgradeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stale_owned_host_is_restarted_before_streaming(self):
+        old_status = b'\1{"ready":true}'
+        new_status = b'\1{"ready":true,"cursorProtocol":1}'
+        writer = SimpleNamespace(close=lambda: None, wait_closed=AsyncMock())
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app = root / 'dist/Mac Remote Desktop Next.app'
+        app.mkdir(parents=True)
+        with patch.object(native, 'connect', new_callable=AsyncMock, return_value=(None, writer)), \
+             patch.object(native, 'packet', new_callable=AsyncMock, side_effect=[old_status, old_status, new_status]), \
+             patch.object(native, 'stop_stale_host') as stop, \
+             patch.object(native.subprocess, 'run') as launch:
+            self.assertEqual(await native.status(root), {'ready': True})
+            stop.assert_not_called()
+            self.assertEqual(await native.ensure_host(root), {'ready': True})
+        stop.assert_called_once_with(app)
+        launch.assert_called_once_with(['/usr/bin/open', '-gj', str(app)], check=True, timeout=5)
 
 class HTTPTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -153,6 +172,68 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.login()
         response = await self.client.get('/stream', headers={'Origin': 'https://attacker.invalid'})
         self.assertEqual(response.status, 403)
+
+    async def test_stream_requires_matching_cursor_confirmation_before_video(self):
+        class Backend:
+            def __init__(self, packets):
+                self.packets = packets
+                self.requested = None
+                self.inputs = []
+                self.input_ready = asyncio.Event()
+
+            async def connect(self, root, operation, *, cursor_hidden):
+                self.requested = (operation, cursor_hidden)
+                reader = asyncio.StreamReader()
+                for payload in self.packets:
+                    reader.feed_data(struct.pack('!I', len(payload)) + payload)
+                return reader, self
+
+            packet = staticmethod(packet)
+
+            def write(self, payload): self.inputs.append(json.loads(payload))
+            async def drain(self):
+                if self.inputs[-1]['type'] == 'ping':
+                    self.input_ready.set()
+            def close(self): pass
+            async def wait_closed(self): pass
+
+        def cursor_ack(hidden, *, initial=True):
+            return b'\1' + json.dumps({
+                'type': 'cursor', 'id': 0, 'ok': True, 'hidden': hidden, 'initial': initial,
+            }).encode()
+
+        video = b'\2video'
+        cases = (
+            ('?cursor=hidden', True, [cursor_ack(True), video], True),
+            ('?cursor=visible', False, [cursor_ack(False), video], True),
+            ('', True, [cursor_ack(True), video], True),
+            ('?cursor=hidden', True, [cursor_ack(False), video], False),
+            ('?cursor=hidden', True, [video, cursor_ack(True)], False),
+            ('?cursor=hidden', True, [cursor_ack(True, initial=False), video], False),
+        )
+        for query, hidden, packets, accepted in cases:
+            with self.subTest(query=query, packets=packets):
+                backend = Backend(packets)
+                async with TestClient(TestServer(create_app(ROOT, 'abcdefgh', backend=backend))) as client:
+                    headers = {'Origin': str(client.make_url('')).rstrip('/')}
+                    login = await client.post('/login', data={'password': 'abcdefgh'},
+                        headers=headers, allow_redirects=False)
+                    self.assertEqual(login.status, 302)
+                    if accepted:
+                        async with client.ws_connect('/stream' + query, headers=headers) as ws:
+                            self.assertEqual(await ws.receive_bytes(timeout=1), packets[0])
+                            self.assertEqual(await ws.receive_bytes(timeout=1), video)
+                            cursor_input = {'type': 'cursor', 'hidden': not hidden, 'id': 1}
+                            await ws.send_json(cursor_input)
+                            await ws.send_json({'type': 'ping'})
+                            await asyncio.wait_for(backend.input_ready.wait(), 1)
+                            self.assertEqual(backend.inputs,
+                                ([cursor_input] if not query else []) + [{'type': 'ping'}])
+                    else:
+                        async with client.ws_connect('/stream' + query, headers=headers) as ws:
+                            self.assertEqual((await ws.receive(timeout=1)).type.name, 'CLOSE')
+                    self.assertEqual(backend.requested, ('stream', hidden))
+
     async def test_static_auth(self):
         self.assertEqual((await self.client.get('/assets/desktop.js', allow_redirects=False)).status, 302)
         self.assertEqual((await self.client.get('/public/login.css')).status, 200)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 PORT = 6191
 MAX_PACKET = 32 * 1024 * 1024
+CURSOR_PROTOCOL = 1
 
 def host_token(root: Path):
     directory = root / 'config'
@@ -29,23 +30,30 @@ async def packet(reader):
         raise ValueError('Invalid native packet length')
     return await reader.readexactly(length)
 
-async def connect(root, operation='status'):
+async def connect(root, operation='status', *, cursor_hidden=True):
     token = ((root / 'config/host-token').read_text().strip()
              if operation == 'status' else host_token(root))
     reader, writer = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', PORT, limit=32768), 2)
     try:
-        writer.write(json.dumps({'token': token, 'operation': operation}).encode() + b'\n')
+        hello = {'token': token, 'operation': operation}
+        if operation == 'stream':
+            hello['cursorHidden'] = cursor_hidden
+        writer.write(json.dumps(hello).encode() + b'\n')
         await writer.drain()
     except BaseException:
         writer.close()
         raise
     return reader, writer
 
-async def status(root):
+async def status(root, *, require_cursor_protocol=False):
     reader, writer = await connect(root)
     try:
         data = await asyncio.wait_for(packet(reader), 3)
-        return json.loads(data[1:])
+        status = json.loads(data[1:])
+        protocol = status.pop('cursorProtocol', None)
+        if require_cursor_protocol and protocol != CURSOR_PROTOCOL:
+            raise OSError('The running Mac host needs the cursor protocol update.')
+        return status
     finally:
         writer.close()
         with contextlib.suppress(OSError):
@@ -76,7 +84,7 @@ def stop_stale_host(app):
 async def ensure_host(root):
     host_token(root)
     try:
-        return await status(root)
+        return await status(root, require_cursor_protocol=True)
     except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
         pass
     app = root / 'dist' / 'Mac Remote Desktop Next.app'
@@ -88,7 +96,7 @@ async def ensure_host(root):
     for _ in range(50):
         await asyncio.sleep(.1)
         try:
-            return await status(root)
+            return await status(root, require_cursor_protocol=True)
         except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
             pass
     raise RuntimeError('Native host did not start. Check logs and the signed app bundle.')

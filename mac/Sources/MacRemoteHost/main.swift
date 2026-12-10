@@ -47,7 +47,7 @@ func permissionStatus() -> [String: Any] {
         !screen ? "Screen Recording permission is required for Mac Remote Desktop. No permission dialog was opened." :
         !input ? "Accessibility permission is required for Mac Remote Desktop. No permission dialog was opened." : "Ready"
     return ["type": "status", "screenRecording": screen, "accessibility": input, "desktop": desktop,
-            "ready": screen && input && desktop, "message": reason]
+            "ready": screen && input && desktop, "message": reason, "cursorProtocol": 1]
 }
 
 final class Peer {
@@ -200,46 +200,93 @@ final class Input {
 }
 
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
-    var stream: SCStream?, encoder: Encoder?
-    var configuration: SCStreamConfiguration?
+    // The sample queue owns all capture state, including the active stream
+    // identity. A retired stream may still deliver queued callbacks.
+    private var stream: SCStream?, encoder: Encoder?
+    private var acceptingSamples = false
+    private var cursorHidden: Bool?
+    private var geometry: DisplayGeometry?
     let peer: Peer
     let input = Input()
     let queue = DispatchQueue(label: "screen.capture", qos: .userInteractive)
     let inputQueue = DispatchQueue(label: "input.control", qos: .userInteractive)
-    var stopped = false
+
+    private struct DisplayGeometry: Equatable {
+        let id: CGDirectDisplayID
+        let bounds: CGRect
+        let width: Int
+        let height: Int
+        let modeWidth: Int?
+        let modeHeight: Int?
+
+        init() {
+            id = CGMainDisplayID()
+            bounds = CGDisplayBounds(id)
+            width = CGDisplayPixelsWide(id)
+            height = CGDisplayPixelsHigh(id)
+            let mode = CGDisplayCopyDisplayMode(id)
+            modeWidth = mode?.pixelWidth
+            modeHeight = mode?.pixelHeight
+        }
+    }
+
     init(peer: Peer) { self.peer = peer }
-    func start() async throws {
+
+    func start(hidden: Bool, cursorRequestID: Int = 0, initial: Bool = true) async throws {
         guard permissionStatus()["ready"] as? Bool == true else { throw HostError.failed("Permissions or desktop unavailable") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { throw HostError.failed("No main display") }
-        input.bounds = CGDisplayBounds(display.displayID)
+        let geometry = DisplayGeometry()
+        guard let display = content.displays.first(where: { $0.displayID == geometry.id }) else { throw HostError.failed("No main display") }
+        inputQueue.sync { input.bounds = geometry.bounds }
         let config = SCStreamConfiguration()
-        config.width = CGDisplayPixelsWide(display.displayID); config.height = CGDisplayPixelsHigh(display.displayID)
-        // Encoding dimensions follow the existing display, not a changed display mode.
-        config.width -= config.width % 2; config.height -= config.height % 2
+        config.width = geometry.width - geometry.width % 2
+        config.height = geometry.height - geometry.height % 2
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-        config.queueDepth = 3; config.showsCursor = true
+        config.queueDepth = 3
+        // Apply the session's policy before ScreenCaptureKit creates any
+        // samples. The OS cursor remains available at the physical display.
+        config.showsCursor = !hidden
+        if #available(macOS 15.0, *) { config.showMouseClicks = false }
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.capturesAudio = true; config.excludesCurrentProcessAudio = true
         config.sampleRate = 48000; config.channelCount = 2
-        encoder = try Encoder(width: config.width, height: config.height, output: { [weak self] in self?.peer.sendMedia($0) })
+        let encoder = try Encoder(width: config.width, height: config.height, output: { [weak self] in self?.peer.sendMedia($0) })
         let capture = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: self)
         try capture.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try capture.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
-        configuration = config
-        stream = capture; try await capture.startCapture()
+        queue.sync {
+            self.encoder = encoder
+            self.stream = capture
+        }
+        try await capture.startCapture()
+        queue.sync {
+            guard stream === capture else { return }
+            self.geometry = geometry
+            self.cursorHidden = hidden
+            peer.sendMedia(jsonPacket(["type": "cursor", "hidden": hidden, "id": cursorRequestID,
+                                       "ok": true, "initial": initial]))
+            acceptingSamples = true
+        }
     }
-    // Only changes the captured image. Never hide the physical macOS cursor.
-    func setCursorHidden(_ hidden: Bool) async -> Bool {
-        guard let stream, let config = configuration, !stopped else { return false }
-        let previous = config.showsCursor
-        if previous == !hidden { return true }
-        config.showsCursor = !hidden
-        do { try await stream.updateConfiguration(config); return true }
-        catch { config.showsCursor = previous; return false }
+
+    func setCursorHidden(_ hidden: Bool, requestID: Int) async throws {
+        if queue.sync(execute: { cursorHidden == hidden }) {
+            peer.sendMedia(jsonPacket(["type": "cursor", "hidden": hidden, "id": requestID, "ok": true]))
+            return
+        }
+        // Older viewers issue the command after opening the stream. Recreate
+        // capture and encoding so no old-mode sample can follow the new ACK.
+        await stopStream()
+        try await start(hidden: hidden, cursorRequestID: requestID, initial: false)
     }
+
+    func displayChanged() -> Bool {
+        let captured = queue.sync { geometry }
+        return captured.map { $0 != DisplayGeometry() } ?? false
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard !stopped, desktopAvailable() else { return }
+        guard acceptingSamples, self.stream === stream, desktopAvailable() else { return }
         if type == .screen, let pixel = sample.imageBuffer {
             let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
             guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
@@ -271,12 +318,31 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        peer.send(jsonPacket(["type": "error", "message": error.localizedDescription])); peer.close()
+        queue.async {
+            guard self.stream === stream else { return }
+            self.acceptingSamples = false
+            self.peer.send(jsonPacket(["type": "error", "message": error.localizedDescription]))
+            self.peer.close()
+        }
     }
+
+    private func stopStream() async {
+        let (stream, encoder) = queue.sync {
+            let previous = (self.stream, self.encoder)
+            acceptingSamples = false
+            self.stream = nil
+            self.encoder = nil
+            cursorHidden = nil
+            geometry = nil
+            return previous
+        }
+        try? await stream?.stopCapture()
+        encoder?.finish()
+    }
+
     func stop() async {
-        stopped = true
         inputQueue.sync { input.release() }
-        try? await stream?.stopCapture(); stream = nil; encoder?.finish(); encoder = nil
+        await stopStream()
     }
 }
 
@@ -322,12 +388,14 @@ final class Server {
         active = true; activeLock.unlock()
         let capture = Capture(peer: peer)
         let start = DispatchSemaphore(value: 0)
-        Task { do { try await capture.start() } catch { peer.send(jsonPacket(["type": "error", "message": "\(error)"])); peer.close() }; start.signal() }
+        let hidden = hello["cursorHidden"] as? Bool ?? true
+        Task { do { try await capture.start(hidden: hidden) } catch { peer.send(jsonPacket(["type": "error", "message": "\(error)"])); peer.close() }; start.signal() }
         start.wait()
         let timer = DispatchSource.makeTimerSource(queue: .global())
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler {
             if !desktopAvailable() { peer.send(jsonPacket(permissionStatus())); peer.close() }
+            else if capture.displayChanged() { peer.close() }
             else { peer.send(jsonPacket(["type": "heartbeat"])) }
         }
         timer.resume()
@@ -335,8 +403,8 @@ final class Server {
             if message["type"] as? String == "cursor", let hidden = message["hidden"] as? Bool {
                 let updated = DispatchSemaphore(value: 0)
                 Task {
-                    let ok = await capture.setCursorHidden(hidden)
-                    peer.sendMedia(jsonPacket(["type": "cursor", "hidden": hidden, "id": message["id"] as? Int ?? 0, "ok": ok]))
+                    do { try await capture.setCursorHidden(hidden, requestID: message["id"] as? Int ?? 0) }
+                    catch { peer.close() }
                     updated.signal()
                 }
                 updated.wait()

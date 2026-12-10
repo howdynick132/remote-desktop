@@ -25,12 +25,19 @@ class Fake:
         from mac_remote.native import packet
         return await packet(reader)
     @staticmethod
-    async def connect(root, operation):
-        return await asyncio.open_connection('127.0.0.1', 16091)
+    async def connect(root, operation, *, cursor_hidden=True):
+        reader, writer = await asyncio.open_connection('127.0.0.1', 16091)
+        writer.write(b'hidden\n' if cursor_hidden else b'visible\n')
+        await writer.drain()
+        return reader, writer
 async def stream(reader, writer):
     from mac_remote.native import MAX_PACKET
     writers.add(writer)
     try:
+        hidden = await asyncio.wait_for(reader.readline(), 2) == b'hidden\n'
+        cursor = b'\1' + json.dumps({'type': 'cursor', 'hidden': hidden, 'id': 0, 'ok': True, 'initial': True}).encode()
+        writer.write(len(cursor).to_bytes(4, 'big') + cursor)
+        await writer.drain()
         for _ in range(50):
             for packet in packets:
                 writer.write(len(packet).to_bytes(4,'big') + packet); await writer.drain()
