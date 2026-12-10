@@ -198,13 +198,48 @@ async def recover_tunnelrunner_route(project_root):
     await _remove_owned_route(script, name, marker)
 
 
-async def run_tunnelrunner(settings, port, ready, *, listener=8444):
+class _PublicRouteLost(TunnelRunnerUnavailable):
+    pass
+
+
+HEALTH_CHECK_INTERVAL = 15
+FAILED_HEALTH_CHECKS = 3
+
+
+async def _monitor_public_route(url, port, public_port, listener):
+    failures = 0
+    while True:
+        await asyncio.sleep(HEALTH_CHECK_INTERVAL)
+        try:
+            await _verify(url, port, attempts=1, public_port=public_port, listener=listener)
+        except TunnelRunnerUnavailable as error:
+            failures += 1
+            if failures >= FAILED_HEALTH_CHECKS:
+                raise _PublicRouteLost(f"The running TunnelRunner route stopped responding. {error}") from None
+        else:
+            failures = 0
+
+
+async def run_tunnelrunner(settings, port, ready, *, listener=8444, on_lost=None):
     script = find_tunnelrunner(settings.project_root)
     if script is None:
         raise TunnelRunnerUnavailable("TunnelRunner checkout was not found next to Remotedesktop")
 
+    public_port = preferred_port(settings.project_root)
+    for attempt in range(2):
+        try:
+            return await _run_owned_route(
+                settings.project_root, script, port, ready, public_port, listener, on_lost
+            )
+        except _PublicRouteLost as error:
+            if attempt:
+                raise
+            logging.getLogger("tunnel").warning("%s Attempting to register a fresh route.", error)
+
+
+async def _run_owned_route(project_root, script, port, ready, public_port, listener, on_lost):
     name = f"{PC_ROUTE_PREFIX}{secrets.token_hex(8)}"
-    marker = _route_marker(settings.project_root)
+    marker = _route_marker(project_root)
     marker.parent.mkdir(parents=True, exist_ok=True)
     # Keep ownership across a worker crash, including one during the up command.
     atomic_json(marker, name)
@@ -215,10 +250,15 @@ async def run_tunnelrunner(settings, port, ready, *, listener=8444):
         route = await asyncio.shield(startup)
         if route.get("created") is False:
             raise TunnelRunnerUnavailable("TunnelRunner returned a route owned by another session")
-        url = await _verified_public_url(route, name, port, preferred_port(settings.project_root), listener=listener)
+        url = await _verified_public_url(route, name, port, public_port, listener=listener)
         ready(url)
         announced = True
-        await asyncio.Future()
+        try:
+            await _monitor_public_route(url, port, public_port, listener)
+        except _PublicRouteLost as error:
+            if on_lost:
+                on_lost(error)
+            raise
     finally:
         (result,) = await asyncio.gather(startup, return_exceptions=True)
         if isinstance(result, dict) and result.get("created") is False:

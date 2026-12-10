@@ -165,6 +165,68 @@ async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop
     assert probes == [public_port]
 
 
+async def test_running_tunnel_repairs_one_confirmed_public_route_loss(monkeypatch, tmp_path):
+    settings, app = fake_gateway(tmp_path / "Remotedesktop")
+    commands, announced, losses = [], [], []
+    public_results = iter((200, 404, 200, 404, 404, 404, 200, 404, 404, 404))
+    active = set()
+    monkeypatch.setattr(tunnelrunner, "find_tunnelrunner", lambda root: tmp_path / "tunnelrunner.py")
+    monkeypatch.setattr(tunnelrunner, "HEALTH_CHECK_INTERVAL", 0)
+
+    async def command(script, operation, *args):
+        name = args[-1]
+        commands.append((operation, name))
+        if operation == "up":
+            active.add(name)
+            return {"created": True, "name": name, "port": int(args[0]),
+                    "url": f"https://{name}.personal.serverregister.link:8444"}
+        active.remove(name)
+        return {}
+
+    async def public_login(request):
+        assert request.match_info["name"] in active
+        status = next(public_results)
+        return web.Response(status=status, text="Fixture login", content_type="text/html",
+                            headers={"X-Remote-Desktop-Gateway": "fixture"})
+
+    app.router.add_get("/public/{name}/login", public_login)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    port = runner.addresses[0][1]
+
+    class LoopbackClient:
+        def __init__(self, **kwargs):
+            self.client = ClientSession(**kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *error):
+            await self.client.close()
+
+        def get(self, url, **kwargs):
+            parsed = urlsplit(url)
+            if parsed.scheme == "https":
+                name = parsed.hostname.split(".")[0]
+                url = f"http://127.0.0.1:{port}/public/{name}/login"
+            return self.client.get(url, **kwargs)
+
+    monkeypatch.setattr(tunnelrunner, "ClientSession", LoopbackClient)
+    monkeypatch.setattr(tunnelrunner, "_command", command)
+    try:
+        with pytest.raises(tunnelrunner.TunnelRunnerUnavailable, match="running TunnelRunner route stopped responding"):
+            await tunnelrunner.run_tunnelrunner(settings, port, announced.append, on_lost=losses.append)
+    finally:
+        await runner.cleanup()
+
+    first, second = [urlsplit(url).hostname.split(".")[0] for url in announced]
+    assert first != second
+    assert commands == [("up", first), ("down", first), ("up", second), ("down", second)]
+    assert len(losses) == 2 and "HTTP 404" in str(losses[0])
+    assert not tunnelrunner._route_marker(settings.project_root).exists()
+
+
 async def test_tunnelrunner_preserves_recovery_marker_if_cleanup_fails(monkeypatch, tmp_path):
     settings, _ = fake_gateway(tmp_path)
     marker = settings.project_root / "logs" / "runtime" / "tunnelrunner-route.json"

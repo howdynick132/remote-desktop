@@ -624,7 +624,14 @@ async def run(settings: Settings, runtime=None, controller=None, tunnel=DEFAULT_
             firewall_error = ensure_firewall(listener, elevate=False)
             if firewall_error:
                 logging.getLogger("tunnel").warning("%s", firewall_error)
-            await run_tunnelrunner(settings, port, ready, listener=listener)
+
+            def route_lost(error):
+                if runtime:
+                    runtime.publish(phase="starting", url=None)
+                else:
+                    print(str(error), flush=True)
+
+            await run_tunnelrunner(settings, port, ready, listener=listener, on_lost=route_lost)
         else:
             await run_direct(settings, port, ready)
     finally:
