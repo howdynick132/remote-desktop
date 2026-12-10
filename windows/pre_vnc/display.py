@@ -12,34 +12,66 @@ from pathlib import Path
 from typing import Any
 
 
-def console_user_present() -> bool | None:
-    """Return a confirmed console sign-in state without starting an agent."""
+def _active_console_session() -> int | None:
     if os.name != 'nt':
         return None
     import ctypes
     from ctypes import wintypes
 
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    active_console = kernel.WTSGetActiveConsoleSessionId
+    active_console = ctypes.windll.kernel32.WTSGetActiveConsoleSessionId
     active_console.restype = wintypes.DWORD
     session = active_console()
-    if session == 0xFFFFFFFF:
-        return None  # Windows can be switching console sessions.
-    wts = ctypes.WinDLL('wtsapi32', use_last_error=True)
+    return None if session == 0xFFFFFFFF else session
+
+
+def _session_information(session: int, information: int) -> bytes | None:
+    import ctypes
+    from ctypes import wintypes
+
+    wts = ctypes.windll.wtsapi32
     query = wts.WTSQuerySessionInformationW
     query.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
-                      ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(wintypes.DWORD)]
+                      ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
     query.restype = wintypes.BOOL
     free = wts.WTSFreeMemory
     free.argtypes = [ctypes.c_void_p]
     free.restype = None
-    username, size = wintypes.LPWSTR(), wintypes.DWORD()
-    if not query(None, session, 5, ctypes.byref(username), ctypes.byref(size)):  # WTSUserName
+    value, size = ctypes.c_void_p(), wintypes.DWORD()
+    if not query(None, session, information, ctypes.byref(value), ctypes.byref(size)):
         return None
     try:
-        return bool(username.value)
+        return ctypes.string_at(value, size.value)
     finally:
-        free(username)
+        free(value)
+
+
+def console_user_present() -> bool | None:
+    """Return a confirmed console sign-in state without starting an agent."""
+    session = _active_console_session()
+    if session is None:
+        return None
+    user = _session_information(session, 5)  # WTSUserName, UTF-16
+    return None if user is None else bool(user.rstrip(b'\0'))
+
+
+def console_display_state() -> tuple[int, str] | None:
+    """Identify console transitions without relying on a signed-in capture agent."""
+    session = _active_console_session()
+    if session is None:
+        return None
+    user = _session_information(session, 5)
+    if user is None:
+        return None
+    if not user.rstrip(b'\0'):
+        return session, 'signed-out'
+    info = _session_information(session, 25)  # WTSSessionInfoEx
+    # The Windows 10/11 level-one layout matches the native display helper.
+    if info is None or len(info) < 20 or int.from_bytes(info[:4], 'little') != 1:
+        return None
+    flags = int.from_bytes(info[16:20], 'little', signed=True)
+    if flags not in (0, 1):
+        return None
+    return session, 'unlocked' if flags else 'locked'
 
 
 def atomic_json(path: Path, value: Any) -> None:

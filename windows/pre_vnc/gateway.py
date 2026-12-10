@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import html
 import hashlib
 import hmac
@@ -17,6 +16,7 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, web
 
 from .config import Settings, load_settings
+from .display import console_display_state
 from .rfb import RfbAuthError, RfbBackend, RfbError
 from .streaming import StreamingController
 from .microphone_channel import relay_microphone
@@ -477,6 +477,16 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
         raise web.HTTPServiceUnavailable(text="Gaming engine is unavailable") from exc
 
 
+async def _wait_for_console_transition(initial: tuple[int, str] | None) -> None:
+    while True:
+        await asyncio.sleep(1)
+        state = console_display_state()
+        if state is not None:
+            if initial is not None and state != initial:
+                return
+            initial = state
+
+
 async def websocket(request: web.Request) -> web.WebSocketResponse:
     session_id = _session(request)
     if session_id is None or not _safe_origin(request):
@@ -491,6 +501,7 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
     authenticating = True
     try:
         await ws.prepare(request)
+        console_at_connect = console_display_state()
         await asyncio.wait_for(backend.connect_and_authenticate(), timeout=10)
         assert backend.reader is not None and backend.writer is not None
         # Present a normal RFB 3.8 server with "None" security to noVNC. The gateway
@@ -529,17 +540,23 @@ async def websocket(request: web.Request) -> web.WebSocketResponse:
 
         left = asyncio.create_task(browser_to_vnc())
         right = asyncio.create_task(vnc_to_browser())
-        done, pending = await asyncio.wait((left, right), return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        for task in pending:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        transition = asyncio.create_task(_wait_for_console_transition(console_at_connect))
+        tasks = (left, right, transition)
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            pending = [task for task in tasks if not task.done()]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         for task in done:
             exception = task.exception()
             if exception is not None:
                 raise exception
-        if right in done and not ws.closed:
+        if transition in done and not ws.closed:
+            # UltraVNC can leave the old socket open while its desktop changes.
+            await ws.close(code=1012, message=b"Windows console changed")
+        elif right in done and not ws.closed:
             # UltraVNC deliberately replaces its desktop-side process when
             # Windows switches between Winlogon and a user's desktop. Close
             # the browser socket immediately so desktop.js starts its one-

@@ -18,6 +18,7 @@ const policy=new SessionPolicy();
 const videoOnly=new URLSearchParams(location.search).has('video-only');
 let hintTimer, fullscreenBusy=false, rfb, retries=0, reconnectTimer;
 let loadingVnc=false, vncLoadFailed=false, vncStartedAt=0, vncConnectedAt=0, vncVisible=false;
+let emptyVncSince=0, retriedVncImage=false;
 let vncProblem='', fastProblem='', stateProblem='';
 let fastImageSeen=false, fastBlackSince=0;
 let lastInputAt=0, lastFrameHash='', lastFrameChangeAt=0, staleReported=false;
@@ -99,7 +100,7 @@ async function connect(){
   if(gaming || preparing || loadingVnc || vncLoadFailed || videoOnly || document.hidden)return;
   clearTimeout(reconnectTimer);
   const previous=rfb;rfb=null;previous?.disconnect();
-  vncConnectedAt=0;vncVisible=false;lastFrameHash='';lastInputAt=0;
+  vncConnectedAt=0;vncVisible=false;emptyVncSince=0;lastFrameHash='';lastInputAt=0;
   loadingVnc=true;
   try{
     const {default:RFB}=await import('/novnc/core/rfb.js');
@@ -311,7 +312,7 @@ retryButton.addEventListener('click',async()=>{
   if(gaming || preparing)await stopGaming('Reconnecting',false,false);
   else{
     clearTimeout(reconnectTimer);
-    const previous=rfb;rfb=null;previous?.disconnect();retries=0;
+    const previous=rfb;rfb=null;previous?.disconnect();retries=0;retriedVncImage=false;
   }
   policy.retry();
   await poll();
@@ -405,14 +406,26 @@ setInterval(() => {
     return;
   }
   const frame=probeFrame(screen.querySelector('canvas'));
-  if(frame?.visible && !vncVisible){
-    vncVisible=true;vncProblem='';showVideoNotice();
-    setStatus('Connected · VNC','connected');
-  }else if(!vncVisible && now-vncConnectedAt>8000 && vncProblem!=='VNC has no visible desktop image.'){
-    vncProblem='VNC has no visible desktop image.';
-    reportVideoIssue('vnc_no_frame');
-    setStatus('No VNC image · check the Windows display','error');
-    showVideoNotice();
+  if(frame?.visible){
+    emptyVncSince=0;retriedVncImage=false;
+    if(!vncVisible){
+      vncVisible=true;vncProblem='';showVideoNotice();
+      setStatus('Connected · VNC','connected');
+    }
+  }else{
+    emptyVncSince ||= now;
+    if(now-emptyVncSince>8000 && vncProblem!=='VNC has no visible desktop image.'){
+      vncVisible=false;
+      reportVideoIssue('vnc_no_frame');
+      if(!retriedVncImage){
+        retriedVncImage=true;
+        rfb.disconnect();
+        return;
+      }
+      vncProblem='VNC has no visible desktop image.';
+      setStatus('No VNC image · check the Windows display','error');
+      showVideoNotice();
+    }
   }
   const current = frame?.hash;
   if (current && current !== lastFrameHash) {

@@ -356,8 +356,11 @@ async def test_websocket_reaches_server_init_through_ultravnc_rfb33_fallback(
         await backend_server.wait_closed()
 
 
+@pytest.mark.parametrize("switch_console", [False, True])
 async def test_websocket_can_reconnect_after_ultravnc_backend_restart(
     tmp_path: Path,
+    monkeypatch,
+    switch_console,
 ) -> None:
     web = tmp_path / "web"
     (web / "assets").mkdir(parents=True)
@@ -366,6 +369,8 @@ async def test_websocket_can_reconnect_after_ultravnc_backend_restart(
     (web / "desktop.html").write_text("desktop", encoding="utf-8")
     (web / "public" / "login.css").write_text("", encoding="utf-8")
     password = "abcdefgh"
+    console = (1, "locked")
+    monkeypatch.setattr("pre_vnc.gateway.console_display_state", lambda: console)
     challenge = bytes(range(16))
     connections = 0
     keep_second_open = asyncio.Event()
@@ -404,6 +409,9 @@ async def test_websocket_can_reconnect_after_ultravnc_backend_restart(
         writer.write(server_init)
         await writer.drain()
         if this_connection == 1:
+            if switch_console:
+                # UltraVNC kept its old desktop socket open during this handoff.
+                await reader.read()
             writer.close()
             await writer.wait_closed()
             return
@@ -446,8 +454,12 @@ async def test_websocket_can_reconnect_after_ultravnc_backend_restart(
         origin = str(client.make_url("")).rstrip("/")
 
         first = await connect_browser(client, cookie, origin)
-        closed = await first.receive(timeout=1)
+        if switch_console:
+            console = (1, "unlocked")
+        closed = await first.receive(timeout=3)
         assert closed.type in {WSMsgType.CLOSE, WSMsgType.CLOSED}
+        if switch_console:
+            assert closed.extra == "Windows console changed"
 
         second = await connect_browser(client, cookie, origin)
         assert connections == 2
