@@ -5,7 +5,7 @@ const base = process.env.RD_PROBE_URL;
 const marker = [43, 104, 185];
 const sample = async (page, point, duration, color = marker) => page.evaluate(async ({point,duration,marker}) => {
   const started = performance.now();
-  let frames = 0, dirty = 0, flat = 0, center, canvasSize;
+  let frames = 0, dirty = 0, flat = 0, center, canvasSize, minOutliers = Infinity;
   window.rdProbeSampling = true;
   do {
     const canvas = [...document.querySelectorAll('#screen canvas')]
@@ -17,6 +17,7 @@ const sample = async (page, point, duration, color = marker) => page.evaluate(as
       canvasSize = [canvas.width, canvas.height];
       const outliers = pixels.reduce((count, value, index) =>
         index % 4 !== 3 && Math.abs(value - marker[index % 4]) > 40 ? count + 1 : count, 0);
+      minOutliers = Math.min(minOutliers, outliers);
       if (outliers < 1000) {
         frames++;
         if (outliers > 8) dirty++;
@@ -26,7 +27,7 @@ const sample = async (page, point, duration, color = marker) => page.evaluate(as
     await new Promise(resolve => requestAnimationFrame(resolve));
   } while (performance.now() - started < duration);
   window.rdProbeSampling = false;
-  return {frames, dirty, flat, center, canvasSize};
+  return {frames, dirty, flat, center, canvasSize, minOutliers};
 }, {point,duration,marker:color});
 
 (async () => {
@@ -80,7 +81,7 @@ const sample = async (page, point, duration, color = marker) => page.evaluate(as
     await page.locator('button[type=submit]').click();
     await page.waitForURL('**/desktop');
     const status = page.locator('#status[data-state=connected]');
-    const initial = await sample(page, firstPoint, 4000);
+    const initial = await sample(page, firstPoint, 8000);
     await status.waitFor();
     console.log('Fixture and cold-hidden capture', JSON.stringify({firstPoint, initial}));
     assert(initial.frames > 0, 'no actual Windows fixture pixels');
