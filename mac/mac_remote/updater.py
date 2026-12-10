@@ -16,9 +16,13 @@ from .background import InstanceLock
 from .display import atomic_json
 
 PACKAGE = 'mac'
-WATCHED = ('mac/', 'access/')
+WATCHED = ('mac/', 'access/', 'windows/pre_vnc/acme_dns.py', 'windows/pre_vnc/name_service.py')
 NEEDS_REBUILD = ('mac/Sources/', 'mac/native/', 'mac/Package.swift', 'mac/script/build')
 UPDATE_RECEIPT = 'logs/runtime/git-update.json'
+
+
+class RestartRequired(RuntimeError):
+    pass
 
 
 def git(top, *args, timeout=90):
@@ -121,7 +125,7 @@ def update(root: Path, *, running=False, progress=None, output=None) -> str:
         if any(name.startswith(NEEDS_REBUILD) for name in changes):
             actions.append('Mac host')
         if actions and running:
-            raise RuntimeError('This update changes Mac dependencies. Stop the bridge, then choose Update.')
+            raise RestartRequired('A Mac dependency update needs a bridge restart.')
         if actions:
             atomic_json(receipt, {'target': target, 'actions': list(dict.fromkeys(actions))})
         if head != target:

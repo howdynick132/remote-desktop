@@ -74,6 +74,20 @@ class LaunchMenuTests(unittest.TestCase):
         self.assertEqual(output.getvalue().strip(), 'Mac Remote Desktop 1.2.3')
         control.assert_not_called()
 
+    def test_dependency_update_stops_and_resumes_same_mode(self):
+        current = {'phase': 'running', 'tunnel': 'serveo'}
+        with patch.object(launch, 'control', return_value=current), \
+                patch.object(launch.updater, 'update', side_effect=[
+                    launch.updater.RestartRequired('test'), 'Installed Mac 0.1.5.']) as update, \
+                patch.object(launch, 'stop_background') as stop, \
+                patch.object(launch, 'start_background') as start:
+            self.assertIn('Installed Mac 0.1.5.', launch.repository_update())
+            self.assertTrue(update.call_args_list[0].kwargs['running'])
+            self.assertFalse(update.call_args_list[1].kwargs['running'])
+            stop.assert_called_once()
+            start.assert_called_once_with('serveo', output=None)
+            self.assertFalse((launch.ROOT / launch.RESTART_MARKER).exists())
+
     def test_explicit_start(self):
         with patch('sys.argv', ['launch.py', '--start']), patch.object(launch, 'start_background') as start:
             self.assertEqual(launch.main(), 0)

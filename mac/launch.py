@@ -8,6 +8,16 @@ import sys
 ROOT = Path(__file__).resolve().parent
 
 
+def read_project():
+    import json
+    return json.loads((ROOT / 'project.json').read_text(encoding='utf-8'))
+
+
+def show_version():
+    project = read_project()
+    print(f"{project['name']} {project['version']}")
+
+
 def reexec_python():
     """Select the checkout's Python before importing bridge dependencies."""
     fallback_attempted = os.environ.pop('_REMOTEDESKTOP_PYTHON3_FALLBACK', None)
@@ -26,7 +36,23 @@ def reexec_python():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--version']:
+        show_version()
+        raise SystemExit(0)
     reexec_python()
+    try:
+        import aiohttp
+        import cryptography
+    except ImportError:
+        from mac_remote.provision import ensure_python
+        if os.environ.pop('_REMOTE_DESKTOP_REPAIRED_PYTHON', None):
+            raise SystemExit('Mac Remote Desktop: The private Python dependencies could not be loaded after repair.')
+        try:
+            python = ensure_python(ROOT)
+        except RuntimeError as error:
+            raise SystemExit(f'Mac Remote Desktop: {error}') from None
+        env = {**os.environ, '_REMOTE_DESKTOP_REPAIRED_PYTHON': '1'}
+        os.execve(str(python), [str(python), str(ROOT / 'launch.py'), *sys.argv[1:]], env)
 
 import argparse
 import asyncio
@@ -43,7 +69,8 @@ import warnings
 from aiohttp import web, TCPConnector
 from mac_remote import access, updater
 from mac_remote.background import BridgeRuntime, InstanceLock, control, read_state, spawn_detached, wait_ready, worker_released
-from mac_remote.direct import TUNNELRUNNER_TIMEOUT, run_direct
+from mac_remote.direct import TUNNELRUNNER_TIMEOUT, run_direct, tunnelrunner_executable
+from mac_remote.provision import build_host, ensure_caddy
 from mac_remote.display import atomic_json
 from mac_remote.gateway import BrowserFiles, create_app
 from mac_remote.native import ensure_host, status as native_status
@@ -55,10 +82,7 @@ DEFAULT_TUNNEL = 'direct'
 SERVEO_WARNING_HEADER = {'serveo-skip-browser-warning': 'true'}
 SERVEO_URL = re.compile(rb'Forwarding HTTP traffic from (https://[a-z0-9-]+\.(?:serveousercontent\.com|serveo\.net))')
 SETTINGS_FILE = 'config/terminal-settings.json'
-
-
-def read_project():
-    return json.loads((ROOT / 'project.json').read_text(encoding='utf-8'))
+RESTART_MARKER = 'logs/runtime/restart-after-update.json'
 
 
 def preferred_port():
@@ -297,10 +321,24 @@ def require_key():
     """Refuse to start without Nick's access key (see docs/ACCESS-KEYS.md)."""
     return access.require_access(ROOT)
 
+def prepare_native():
+    app = ROOT / 'dist/Mac Remote Desktop Next.app/Contents/MacOS/MacRemoteHost'
+    if app.is_file():
+        return
+    lock = InstanceLock(ROOT, name='git-update.lock')
+    if not lock.acquire():
+        raise RuntimeError('The Mac host is being installed. Try Start again shortly.')
+    try:
+        if not app.is_file():
+            build_host(ROOT)
+    finally:
+        lock.close()
+
+
 def start_background(tunnel=DEFAULT_TUNNEL, *, output=None):
     current = control(ROOT)
     if current:
-        if current['phase'] == 'stopping':
+        if current['phase'] == 'stopping' or (current['phase'] == 'running' and not current.get('url')):
             stop_background(output=output)
             current = None
     if current:
@@ -315,6 +353,9 @@ def start_background(tunnel=DEFAULT_TUNNEL, *, output=None):
         return current
     require_key()
     password()
+    prepare_native()
+    if tunnel == 'direct' and tunnelrunner_executable() is None:
+        ensure_caddy()
     if output is None:
         print('Mac Remote Desktop\nGetting URL...', flush=True)
     else:
@@ -367,7 +408,7 @@ def diagnostics():
         pass
     return {
         'bridge': phase if phase in {'starting', 'running', 'stopping', 'stopped', 'failed'} else 'unknown',
-        'tunnel': tunnel if tunnel in {'direct', 'serveo', 'cloudflare', 'local'} else None,
+        'tunnel': tunnel if tunnel in {'direct', 'serveo', 'local'} else None,
         'nativeHostResponded': bool(native),
         'native': {key: native[key] for key in ('ready', 'screenRecording', 'accessibility', 'desktop')
                    if type(native.get(key)) is bool},
@@ -392,7 +433,27 @@ def update_background():
 
 
 def repository_update(progress=None, *, output=None):
-    return updater.update(ROOT, running=bool(control(ROOT)), progress=progress, output=output)
+    current = control(ROOT) or {}
+    marker = ROOT / RESTART_MARKER
+    try:
+        message = updater.update(ROOT, running=bool(current), progress=progress, output=output)
+    except updater.RestartRequired:
+        atomic_json(marker, {'tunnel': current.get('tunnel', DEFAULT_TUNNEL)})
+        stop_background(output=output)
+        message = updater.update(ROOT, running=False, progress=progress, output=output)
+    try:
+        previous = json.loads(marker.read_text())
+    except FileNotFoundError:
+        return message
+    tunnel = previous.get('tunnel')
+    if tunnel not in {DEFAULT_TUNNEL, 'serveo', 'local'}:
+        tunnel = DEFAULT_TUNNEL
+    try:
+        start_background(tunnel, output=output)
+    except (RuntimeError, OSError) as error:
+        raise RuntimeError(f'{message} The bridge could not restart: {error}') from None
+    marker.unlink(missing_ok=True)
+    return message + ' The bridge is running.'
 
 def main():
     parser = argparse.ArgumentParser(
@@ -425,11 +486,11 @@ def main():
     parser.set_defaults(tunnel=DEFAULT_TUNNEL)
     args = parser.parse_args()
     if args.version:
-        project = read_project()
-        print(f"{project['name']} {project['version']}")
+        show_version()
         return 0
     os.umask(0o077)
     if args.check:
+        prepare_native()
         state = asyncio.run(ensure_host(ROOT)); print(json.dumps(state, indent=2))
         return 0 if state.get('ready') else 2
     if args.set_key is not None:
@@ -454,10 +515,15 @@ def main():
             format='%(asctime)s %(levelname)s %(message)s')
         require_key()
         if args.foreground:
+            prepare_native()
+            if args.tunnel == 'direct' and tunnelrunner_executable() is None:
+                ensure_caddy()
             print('Mac Remote Desktop — starting. Ctrl+C to stop.', flush=True)
         asyncio.run(worker(args.tunnel, args.foreground)); return 0
     if args.stop:
-        stop_background(); return 0
+        stop_background()
+        (ROOT / RESTART_MARKER).unlink(missing_ok=True)
+        return 0
     if args.status:
         current = control(ROOT)
         show(current) if current else print('Not running.')

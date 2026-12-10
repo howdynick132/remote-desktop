@@ -3,7 +3,9 @@ import contextlib
 import json
 import os
 import secrets
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 PORT = 6191
@@ -49,6 +51,28 @@ async def status(root):
         with contextlib.suppress(OSError):
             await writer.wait_closed()
 
+def stop_stale_host(app):
+    binary = app / 'Contents/MacOS/MacRemoteHost'
+    listen = ['/usr/sbin/lsof', '-nP', f'-iTCP:{PORT}', '-sTCP:LISTEN']
+    result = subprocess.run([*listen, '-Fp'], timeout=3, capture_output=True, text=True)
+    pids = [int(line[1:]) for line in result.stdout.splitlines()
+            if line.startswith('p') and line[1:].isdigit()]
+    for pid in pids:
+        files = subprocess.run(['/usr/sbin/lsof', '-a', '-p', str(pid), '-d', 'txt', '-Fn'],
+                               timeout=3, capture_output=True, text=True).stdout.splitlines()
+        if 'n' + str(binary) not in files:
+            raise RuntimeError(f'Another process is using local Mac host port {PORT}.')
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 4
+    for pid in pids:
+        while subprocess.run([*listen, '-a', '-p', str(pid)], timeout=2,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'The previous Mac host did not release port {PORT}.')
+            time.sleep(.1)
+
+
 async def ensure_host(root):
     host_token(root)
     try:
@@ -59,7 +83,8 @@ async def ensure_host(root):
     if not app.exists():
         raise RuntimeError('Build the native app first: ./script/build_and_run.sh --build-only')
     # LaunchServices gives TCC a stable app identity; this does not request permissions.
-    subprocess.run(['/usr/bin/open', '-gj', str(app)], check=True)
+    await asyncio.to_thread(stop_stale_host, app)
+    subprocess.run(['/usr/bin/open', '-gj', str(app)], check=True, timeout=5)
     for _ in range(50):
         await asyncio.sleep(.1)
         try:

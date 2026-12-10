@@ -246,7 +246,7 @@ def spawn_detached(command: list[str], root: Path) -> subprocess.Popen:
             ) from exc
 
 
-def wait_ready(root: Path, process, previous_instance=None, timeout=270) -> dict:
+def wait_ready(root: Path, process, previous_instance=None, timeout=330) -> dict:
     started = time.monotonic()
     while time.monotonic() < started + timeout:
         status = control(root)

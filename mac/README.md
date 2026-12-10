@@ -1,8 +1,7 @@
 # Remote Desktop — macOS
 
-Separate signed-in macOS host. This project lives at `~/Projects/Remotedesktop`.
-The previous tree is kept as `~/Projects/Remotedesktop-old-20261204`. The Windows
-project is not modified. No boot/login automation is installed.
+Remote Desktop for a signed-in macOS host. Access starts from the CLI and
+stops at the daily cutoff.
 
 ## Current status
 
@@ -16,16 +15,29 @@ Synthetic codec/browser tests are explicitly not evidence of live desktop contro
 - The checkout-root launcher, `mac/launch.py`, and the `remote` helper prefer `mac/.venv/bin/python`. They fall back to `python3` when the private Python is unavailable. The fallback still needs the packages in `mac/requirements.txt`.
 - The [Pi CLI](#pi-cli) opens the Mac menu over SSH using the same interpreter paths.
 
-## Side-by-side setup and cutover
+## Fresh setup
 
-1. Keep the original bridge open as your fallback. In System Settings → Privacy & Security → Screen & System Audio Recording (or Screen Recording), add/enable `Mac Remote Desktop Next.app` from this project's `dist` folder.
-2. Under Accessibility, add/enable the same **Next** app. Enter any system password yourself in the macOS dialog; do not send it to Codex. If macOS hides or blocks the dialog in the old viewer, leave the original in place and finish approval locally.
-3. When prompted to quit the app for settings to take effect, quit only **Next**, never every process named `MacRemoteHost`. Next binds only its own loopback helper port (6191); its gateway uses 6180.
-4. From the repository root, run `python3 launch.py --check`. This starts the candidate helper when needed. Wait for `desktop`, `screenRecording`, `accessibility`, and `ready` all to be true.
-5. Preserve the existing bridge password locally: use `install -m 600 ~/Projects/Remotedesktop-old-20261204/config/private.txt config/private.txt` from this directory, without displaying its contents. Do not copy the old helper token.
-6. After approval, start Next and check actual video/audio, input, cursor options, and both Space directions in its viewer before retiring the original. Close the old viewer during the test (only one viewer should own the display at a time), but leave its gateway running for rollback. Next opens a temporary public URL. Both launchers retain the 2:45 PM cutoff.
+Install the Xcode command-line tools and Python 3.12 or newer. Clone the full
+repository with Git, then set up the Mac from its `mac` folder.
 
-Rebuilding the ad-hoc-signed app can invalidate a privacy grant. Approve the final bundle at its fixed path, not the CLI codec probe or an arbitrary Python executable.
+```sh
+git clone https://github.com/howdynick132/remote-desktop.git
+cd remote-desktop/mac
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python script/setup.py
+./script/build_and_run.sh
+```
+
+In **System Settings → Privacy & Security**, give the built
+`dist/Mac Remote Desktop Next.app` Screen & System Audio Recording and
+Accessibility access. Use **Quit & Reopen** if macOS asks. Approval is per Mac
+and may be required after a reinstall or a rebuilt bundle. Use
+`python3 launch.py --check` to verify that both grants are active.
+
+Install the command below, run `remote --set-key`, and paste your access key.
+Use **Settings → Change password** or `remote --set-password` to set the
+password you will enter in the browser. Start with `remote --start`.
 
 ## Install the `remote` command
 
@@ -84,10 +96,17 @@ gate allows up to three failed attempts per visitor IP in 30 seconds.
 
 ## Direct mode setup
 
-Follow the one-time setup in `~/Projects/TunnelRunner/README.md`. The bridge
-registers its loopback gateway in TunnelRunner, verifies the public HTTPS login,
-and prints the link. Stop removes the route. Start can recover its route after
-an interrupted session.
+A Mac with a configured TunnelRunner continues to use it. A fresh Mac can
+use its access key with the same DNS-only service and certificate setup as
+the Windows ZIP. This path uses a local Caddy TLS listener on TCP 8443.
+Homebrew can install Caddy if it is missing. The owner supplies the app key.
+DNS and certificate requests use the name service. Browser connections go
+directly to the Mac.
+
+For a fresh network, forward the selected WAN TCP port to this Mac’s local
+TCP 8443 before starting. Start checks the public HTTPS login from the host,
+so the router needs NAT loopback. On networks where you cannot arrange direct
+reachability, use the explicit Serveo option.
 
 Nick’s router sends WAN TCP 443 to the Mac listener on TCP 8443.
 Settings shows the installed version and any active public port and link.
@@ -171,9 +190,9 @@ The menu’s Update action and `remote --upgrade` install code from GitHub. Run
 `remote --check-updates` to check first. An upgrade fast-forwards `main` when
 `mac/` or the shared `access/` list changed. It reports the installed version
 and preserves local files. Source-only updates leave the running session
-available and take effect when the bridge next starts. Python or native changes
-require stopping the bridge first. The updater runs only the affected setup
-steps and retries incomplete steps on the next update.
+available and take effect when the bridge next starts. Updates that change
+Python or native dependencies stop and resume an active bridge. The updater
+runs the affected setup steps and retries incomplete steps on the next update.
 
 ```sh
 git clone https://github.com/howdynick132/remote-desktop.git

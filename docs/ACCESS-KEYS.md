@@ -62,40 +62,15 @@ number. Once it's on `main`, every copy refuses that key on its next start: the
 apps fetch the newest list from GitHub (4-second timeout), cache it, and never
 accept an older or unsigned list. Offline, the cached or bundled list applies.
 
-## What this does and doesn't stop
+## Direct access with an access key
 
-The code is public, so anyone can delete the check from their own copy. The
-check stops honest misuse and makes a key the normal way in. What a stripped
-copy **can't** use is anything Nick controls:
+Mac and Windows can use the existing key-gated name service for per-user
+DNS and certificates. The service verifies the signature, expiry, and
+revocation list, then manages DNS-only records for that holder. The private
+TLS key stays on the host. The browser connects directly to the host.
 
-- **TunnelRunner on serverregister.link.** It needs Nick's Cloudflare DNS token
-  and his router, so a downloaded copy can't get a `serverregister.link` URL
-  today. Friends without the broker below fall back to Serveo, which is a
-  public service and doesn't depend on Nick.
-- **Windows ZIP updates.** The encrypted update feed still needs the
-  update-access key from Nick's original installer.
-
-## Planned: tunnel broker (needs Nick; not built or deployed)
-
-To give friends direct TunnelRunner URLs that only work with a valid key:
-
-1. A small broker service, run by Nick at home (Mac or Pi), reachable at a fixed
-   name such as `keys.personal.serverregister.link` through TunnelRunner.
-2. A friend's app sends its key and a fresh signed challenge. The broker checks
-   the signature, expiry and the same revocation list.
-3. For a valid key the broker creates a DNS-only A record
-   `*.<kid>.friends.serverregister.link` pointing at the friend's public IP and
-   obtains a wildcard certificate for that name with DNS-01 (one CT log entry
-   per friend, showing only the key id; random tunnel names stay private). It
-   returns the certificate and private key over TLS.
-4. The friend's TunnelRunner serves `https://<random>.<kid>.friends.serverregister.link`
-   directly from their own router, never through Cloudflare's proxy.
-5. Revoking deletes the DNS record, revokes the certificate with Let's Encrypt
-   and refuses renewals, so a revoked or stripped copy loses the URL even
-   though it can skip the local check.
-
-What Nick would need to do: create a **second** Cloudflare API token limited to
-`Zone / DNS / Edit` on serverregister.link for the broker (kept on the broker
-host only, never in Git), decide where the broker runs, and approve the DNS
-names. Nothing on serverregister.link, Cloudflare or the router has been
-changed for this.
+A valid key is sufficient for the name service. The host also needs a public
+port forwarded to its local HTTPS listener. The defaults are WAN TCP 443 to
+Mac TCP 8443, and WAN TCP 80 to Windows TCP 8444. Direct Start verifies the
+HTTPS connection from the host, which requires router NAT loopback. Serveo
+is available as the explicit alternative. See the [name service](../workers/rd-names/README.md).

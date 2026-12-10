@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import re
 import secrets
 import shutil
@@ -22,6 +23,8 @@ class TunnelRunnerError(RuntimeError):
 
 
 def tunnelrunner_executable():
+    if home := os.environ.get('TUNNELRUNNER_HOME'):
+        return shutil.which(os.path.join(home, 'tunnelrunner.py'))
     return shutil.which('tunnelrunner') or shutil.which('/opt/homebrew/bin/tunnelrunner')
 
 
@@ -98,14 +101,16 @@ async def choose_public_url(name, preferred_port, gateway_id):
 async def run_direct(root, runtime, password, preferred_port=443):
     runtime.publish(tunnel='direct', preferred_port=preferred_port)
     executable = tunnelrunner_executable()
-    if executable is None:
-        raise TunnelRunnerError('TunnelRunner is not installed. See ~/Projects/TunnelRunner/README.md.')
-    marker, name = saved_route(root, runtime.previous_state)
-    # Reclaim our name before the new gateway opens, in case the old worker
-    # crashed before removing it. Never scan or remove another app's routes.
-    if marker.is_file():
-        await tunnelrunner(executable, 'down', name)
-    atomic_json(marker, name)
+    if executable:
+        portable_receipt = root / 'logs/runtime/portable-caddy.pid.json'
+        if portable_receipt.is_file():
+            from .public_https import recover_listener
+            await recover_listener(portable_receipt.with_name('portable-caddy.json'), portable_receipt)
+        marker, name = saved_route(root, runtime.previous_state)
+        # Reclaim this installation's interrupted route before opening the gateway.
+        if marker.is_file():
+            await tunnelrunner(executable, 'down', name)
+        atomic_json(marker, name)
     try:
         host = await asyncio.wait_for(ensure_host(root), 15)
     except asyncio.TimeoutError:
@@ -128,6 +133,10 @@ async def run_direct(root, runtime, password, preferred_port=443):
                                  expected_gateway=gateway_id, timeout=5)
         except TimeoutError:
             raise RuntimeError('The local gateway did not serve its login page.') from None
+        if executable is None:
+            from .public_https import serve
+            await serve(root, port, preferred_port, gateway_id, runtime.ready, choose_public_url)
+            return
         registration = asyncio.create_task(tunnelrunner(executable, 'up', str(port), '--name', name))
         route = await asyncio.shield(registration)
         if route.get('created') is False:
