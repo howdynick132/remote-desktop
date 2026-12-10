@@ -1,8 +1,5 @@
-Remote Desktop for Windows 0.5.22
+Remote Desktop for Windows 0.5.23
 
-- The redesigned terminal menu shows actions in one row and announces available updates.
-- Updates show progress on the same screen, and detached background workers keep their consoles hidden.
-- Startup recovers stale TunnelRunner routes owned by the installation.
-- Streaming and gateway update handling include the December 9 improvements.
-- Diagnostics report the Windows console capture task's state under the default PowerShell execution policy.
-- TunnelRunner uses standard HTTPS when its public login check succeeds and keeps the :8444 backup on Nick's current network. To share standard HTTPS with the Mac, configure the shared TunnelRunner front door.
+- Settings opens from the terminal menu between Update and Exit.
+- Port saves a preference for TunnelRunner HTTPS on public TCP 443 or 80. Port 80 is advertised only after a successful HTTPS login check. The launcher verifies the existing TCP 8444 backup if port 80 is unavailable.
+- Change password uses the existing hidden UltraVNC password prompt. Stop the bridge first and open the menu as an administrator to change it.

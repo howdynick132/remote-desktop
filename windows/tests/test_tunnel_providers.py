@@ -94,7 +94,7 @@ async def test_default_uses_direct_when_tunnelrunner_is_not_installed(monkeypatc
     assert "Falling back to Serveo" not in output
 
 
-@pytest.mark.parametrize("frontdoor", ["unavailable", "ready", "login-failed"])
+@pytest.mark.parametrize("frontdoor", ["unavailable", "ready", "login-failed", "port-80", "port-80-unavailable"])
 async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop(
         monkeypatch, tmp_path, frontdoor):
     settings, app = fake_gateway(tmp_path / "Remotedesktop")
@@ -102,7 +102,11 @@ async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop
     monkeypatch.setattr(launch, "find_cloudflared", lambda _: pytest.fail("Cloudflare was selected"))
     script = tmp_path / "TunnelRunner" / "tunnelrunner.py"
     script.parent.mkdir()
-    preferred = frontdoor != "unavailable"
+    preferred = frontdoor in {"ready", "login-failed", "port-80-unavailable"}
+    if frontdoor.startswith("port-80"):
+        assert tunnelrunner.preferred_port(settings.project_root) == 443
+        tunnelrunner.save_public_port(settings.project_root, 80)
+        assert tunnelrunner.preferred_port(settings.project_root) == 80
     script.write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
@@ -139,7 +143,8 @@ async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop
         assert port > 0
         assert json.loads(marker.read_text(encoding="utf-8")) == urlsplit(url).hostname.split(".")[0]
         probes.append((urlsplit(url).port, attempts))
-        if urlsplit(url).port is None and frontdoor == "login-failed":
+        if (urlsplit(url).port is None and frontdoor == "login-failed"
+                or urlsplit(url).port == 80 and frontdoor == "port-80-unavailable"):
             raise tunnelrunner.TunnelRunnerUnavailable("synthetic wrong login page")
 
     monkeypatch.setattr(launch, "create_app", create_app)
@@ -148,7 +153,7 @@ async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop
     task = asyncio.create_task(launch.run(settings, runtime=runtime, controller=object()))
     try:
         url = await asyncio.wait_for(published, 8)
-        assert urlsplit(url).port == (None if frontdoor == "ready" else 8444)
+        assert urlsplit(url).port == {"ready": None, "port-80": 80}.get(frontdoor, 8444)
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -162,6 +167,8 @@ async def test_tunnelrunner_selects_verified_url_and_removes_owned_route_on_stop
         "unavailable": [(8444, 4)],
         "ready": [(None, 1)],
         "login-failed": [(None, 1), (8444, 4)],
+        "port-80": [(80, 2)],
+        "port-80-unavailable": [(80, 2), (8444, 4)],
     }[frontdoor]
 
 

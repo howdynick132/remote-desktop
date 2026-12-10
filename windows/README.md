@@ -4,6 +4,11 @@ Windows 11 x64 remote desktop software: password-protected browser
 access, hardware-encoded 1080p60 video, audio, optional microphone forwarding,
 game mouse capture, Task View, and a protected-desktop login/recovery path.
 
+### 0.5.23
+
+- Settings lets you choose TunnelRunner's preferred public HTTPS port, 443 or 80, for the next session. The launcher keeps the verified HTTPS backup when the preferred path is unavailable.
+- The Settings password action uses the same hidden prompt and UltraVNC storage as `remote --set-password`. Stop the bridge and open an administrator terminal to change the password.
+
 ### 0.5.22
 
 - The terminal menu shows actions in one row, announces available updates, and keeps update progress on the same screen.
@@ -233,10 +238,10 @@ launcher stops with the reason. Use `remote --start --serveo` to select Serveo e
 
 For TunnelRunner, put the configured Windows `TunnelRunner` checkout next to
 the Remote Desktop folder. In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md),
-the launcher uses the `:8444` backup when the public 443 check fails. To use
-HTTPS on port 443 for both PCs and Macs on the same WAN IP, route TLS by
-hostname before it reaches either Caddy listener. Use the printed URL as
-shown and allow Caddy through the Windows firewall.
+the launcher keeps `:8444` as a backup. To use port 80 on the PC, forward WAN
+TCP 80 to the same PC listener and select 80 in Settings. Use `https://` with
+`:80` for this route. Use the printed URL as shown and allow Caddy through
+the Windows firewall.
 The launcher checks the public URL from the PC, which requires NAT loopback.
 Serveo needs Windows OpenSSH Client (`ssh` and `ssh-keyscan`). A first visit may
 show Serveo's Continue page before the bridge password prompt.

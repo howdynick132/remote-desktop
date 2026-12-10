@@ -18,10 +18,30 @@ from pre_vnc.config import ConfigurationError
 from pre_vnc.display import atomic_json
 
 PC_ROUTE_PREFIX = "r1-"
+PORT_SETTINGS = "config/terminal-settings.json"
 
 
 class TunnelRunnerUnavailable(ConfigurationError):
     """The TunnelRunner route could not become ready."""
+
+
+def preferred_port(root):
+    try:
+        value = json.loads((root / PORT_SETTINGS).read_text(encoding="utf-8"))
+        port = value.get("public_port") if isinstance(value, dict) else None
+        if type(port) is int and port in (443, 80):
+            return port
+    except (OSError, ValueError):
+        pass
+    return 443
+
+
+def save_public_port(root, port):
+    if type(port) is not int or port not in (443, 80):
+        raise ValueError("Select public port 443 or 80.")
+    path = root / PORT_SETTINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(path, {"public_port": port})
 
 
 async def _command(script, *args):
@@ -100,8 +120,22 @@ async def _verify(url, port, *, attempts=4):
     raise TunnelRunnerUnavailable("could not verify the public login page")
 
 
-async def _verified_public_url(route, name, port):
+async def _verified_public_url(route, name, port, preferred=443):
     url = _public_url(route, name, port)
+    if preferred == 80:
+        host = urlsplit(url).hostname
+        selected = f"https://{host}:80"
+        try:
+            await _verify(selected, port, attempts=2)
+        except TunnelRunnerUnavailable:
+            if "fallback_url" in route:
+                url = _public_url(route, name, port, field="fallback_url")
+            if urlsplit(url).port in (None, 80):
+                url = f"https://{host}:8444"
+        else:
+            return selected
+        await _verify(url, port)
+        return url
     if name.startswith(PC_ROUTE_PREFIX) and urlsplit(url).port is None and "fallback_url" in route:
         fallback = _public_url(route, name, port, field="fallback_url")
         if urlsplit(fallback).port is None:
@@ -180,7 +214,7 @@ async def run_tunnelrunner(settings, port, ready):
         route = await asyncio.shield(startup)
         if route.get("created") is False:
             raise TunnelRunnerUnavailable("TunnelRunner returned a route owned by another session")
-        url = await _verified_public_url(route, name, port)
+        url = await _verified_public_url(route, name, port, preferred_port(settings.project_root))
         ready(url)
         announced = True
         await asyncio.Future()

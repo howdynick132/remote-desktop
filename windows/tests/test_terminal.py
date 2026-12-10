@@ -5,7 +5,8 @@ import unittest
 import time
 from unittest.mock import patch
 
-from pre_vnc.terminal import ANSI, Progress, Terminal, cell_width, dependency_update_screen, menu_actions, render, run_menu
+from pre_vnc.terminal import (ANSI, Progress, Terminal, cell_width, dependency_update_screen,
+                              menu_actions, render, run_menu, run_settings)
 
 
 class MenuTests(unittest.TestCase):
@@ -129,14 +130,37 @@ class MenuTests(unittest.TestCase):
 
     def test_actions_are_horizontal_and_compact_focus_is_visible_without_color(self):
         state = {'phase': 'running'}
-        wide = render('PC Remote Desktop', state, 2, with_update=True, size=(80, 24),
+        wide = render('PC Remote Desktop', state, 2, with_update=True, with_settings=True, size=(80, 24),
                       color=False, glyphs=False)
-        self.assertRegex(wide, r'Stop +Restart +\[Update\] +Close')
+        self.assertRegex(wide, r'Stop +Restart +\[Update\] +Settings +Exit')
         self.assertNotIn('-' * 10, wide)
         narrow = render('PC Remote Desktop', state, 2, with_update=True, size=(20, 8),
                         color=False, glyphs=False)
         self.assertIn('< [Update] >', narrow)
         self.assertNotIn('Restart', narrow)
+
+    def test_settings_changes_port_and_invokes_existing_password_prompt(self):
+        events = iter(['left', 'left', 'enter', 'enter', 'right', 'enter', 'down', 'enter', 'close', 'close'])
+        calls, frames = [], []
+
+        class FakeTerminal:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def size(self): return (80, 24)
+            def draw(self, frame): frames.append(frame)
+            def read_key(self, timeout): return next(events)
+            def password_prompt(self, change_password): return change_password()
+
+        def password():
+            calls.append('password')
+            return 'Password saved.'
+
+        run_menu('PC Remote Desktop', lambda: {'phase': 'running'}, self.fail, self.fail, update=self.fail,
+                 settings=lambda terminal: run_settings(terminal, lambda: 443, calls.append, password),
+                 terminal_factory=FakeTerminal, interactive=True)
+        self.assertEqual(calls, [80, 'password'])
+        self.assertTrue(any('Public HTTPS port' in frame and '443 (saved)' in frame for frame in frames))
+        self.assertTrue(any('Port  80' in frame and 'Password saved.' in frame for frame in frames))
 
     def test_update_notice_appears_under_update_without_moving_the_buttons(self):
         regular = render('Remote', {}, 0, with_update=True).splitlines()

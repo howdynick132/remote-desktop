@@ -13,6 +13,7 @@ config/update-state.json
 config/update-access.json
 config/publisher.private.json
 config/vnc-compat.private.json
+config/terminal-settings.json
 .agents/
 .codex/
 package-manifest.json

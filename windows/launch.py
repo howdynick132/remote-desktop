@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import warnings
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -191,10 +192,10 @@ from pre_vnc.background import (  # noqa: E402
     BridgeRuntime, control, read_state, spawn_detached, wait_ready,
 )
 from pre_vnc import access  # noqa: E402
-from pre_vnc.terminal import run_menu, update_bar  # noqa: E402
+from pre_vnc.terminal import run_menu, run_settings, update_bar  # noqa: E402
 from pre_vnc.direct import DirectUnavailable, ensure_firewall, listen_port, run_direct  # noqa: E402
 from pre_vnc.tunnelrunner import (  # noqa: E402
-    TunnelRunnerUnavailable, recover_tunnelrunner_route, run_tunnelrunner,
+    TunnelRunnerUnavailable, preferred_port, recover_tunnelrunner_route, run_tunnelrunner, save_public_port,
 )
 from pre_vnc.updater import (  # noqa: E402
     DEPENDENCY_HANDOFF_EXIT, DependencyUpdateStarted, menu_update_available,
@@ -887,11 +888,20 @@ def set_password(root: Path, reader=None) -> str:
     wiped and re-cloned folder keeps it. Needs an administrator CMD window."""
     from pre_vnc.config import write_service_password
     current = control(root) or legacy_status(root)
-    if current and current.get("phase") in {"running", "starting", "legacy"}:
+    if current and current.get("phase") in {"running", "starting", "stopping", "legacy"}:
         raise ConfigurationError("Stop the bridge first (remote --stop). The new password applies at the next start.")
-    ask = reader or (lambda: (getpass.getpass("New remote desktop password (exactly 8 characters, hidden): "),
-                              getpass.getpass("Confirm the password: ")))
-    first, second = ask()
+    if reader is None:
+        if not sys.stdin.isatty():
+            raise ConfigurationError("Use an interactive terminal to enter your password privately.")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                first = getpass.getpass("New VNC password (exactly 8 characters, hidden): ")
+                second = getpass.getpass("Confirm the password: ")
+            except getpass.GetPassWarning:
+                raise ConfigurationError("This terminal could not hide password input.") from None
+    else:
+        first, second = reader()
     if first != second:
         raise ConfigurationError("The passwords did not match. Nothing changed.")
     if len(first) != 8 or not first.isascii() or not first.isprintable():
@@ -1104,6 +1114,9 @@ def main() -> None:
                          root, args.skip_ultravnc_preflight, args.tunnel, output=output),
                      lambda *, output: stop_background(root, output=output), message=message,
                      initial_error=os.environ.pop(UPDATE_WARNING, None),
+                     settings=lambda terminal: run_settings(
+                         terminal, lambda: preferred_port(root), lambda port: save_public_port(root, port),
+                         lambda: set_password(root)),
                      update_check=lambda: menu_update_available(root),
                      update=lambda progress, *, output: repository_update(
                          root, progress=progress, output=output, skip_ultravnc=args.skip_ultravnc_preflight,
