@@ -88,6 +88,27 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         self.runtime.ready.assert_not_called()
         self.command.assert_awaited_once()
 
+    async def test_running_route_is_retried_once_without_changing_the_mac_link(self):
+        responses = iter((200, 404, 200, 404, 404, 404, 200, 404, 404, 404))
+
+        async def verify(url, *, connector, expected_gateway, timeout):
+            await connector.close()
+            if url == URL and next(responses) == 404:
+                raise TimeoutError('HTTP 404 from the public login')
+
+        with patch('mac_remote.direct.wait_for_login', side_effect=verify), \
+                patch('mac_remote.direct.HEALTH_CHECK_INTERVAL', 0):
+            with self.assertRaisesRegex(TunnelRunnerError, 'running TunnelRunner route stopped responding.*404'):
+                await asyncio.wait_for(run_direct(self.root, self.runtime, 'abcdefgh'), 5)
+
+        first, down, retry, final_down = self.command.await_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(down, call('tunnelrunner', 'down', NAME))
+        self.assertEqual(final_down, down)
+        self.assertEqual(self.runtime.ready.call_args_list, [call(URL), call(URL)])
+        losses = [item for item in self.runtime.publish.call_args_list if item.kwargs.get('phase') == 'starting']
+        self.assertEqual(losses, [call(phase='starting', url=None), call(phase='starting', url=None)])
+
     async def test_only_the_selected_public_port_can_be_advertised(self):
         async def verify(url, *, connector, expected_gateway, timeout):
             await connector.close()
