@@ -25,6 +25,11 @@
     "archive_entry": "RemoteDesktop/vendor/installers/UltraVNC_1824_x64_Setup.exe",
     "sha256": "9EF5C8275AA0431F058369305C444D7303ADC807A9E4B80BC9FFAD7C3BF210B2"
   },
+  "ultravnc_cursor_excluded": {
+    "file": "winvnc-cursor-excluded-0.5.34.exe",
+    "url": "https://github.com/howdynick132/remote-desktop/releases/download/windows-cursor-runtime-v0.5.34/winvnc-cursor-excluded.exe",
+    "sha256": "ED74B33FA5B62C2B6132A7F7BCD8AC4DAE6007A61B32B9999D7A32C92043CB8A"
+  },
   "vigembus": {
     "file": "ViGEmBus_1.22.0_x64_x86_arm64.exe",
     "url": "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe",

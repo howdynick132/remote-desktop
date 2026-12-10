@@ -161,10 +161,12 @@ CURSOR SETTINGS
 
 Cursor settings opens below its toolbar button. Select Hide local cursor or
 Hide host cursor, or click the selected option again for neither. The host
-cursor choice survives reload and reconnect in that viewer tab. When selected,
-the viewer uses the VNC desktop, which negotiates the pointer separately.
-Clear the choice to return to the accelerated Fast desktop. Standard Windows
-cursor shapes mirror to the client in Fast desktop.
+cursor choice survives reload and reconnect in that viewer tab. Fast desktop
+uses Windows Graphics Capture to exclude the system cursor when the required
+capture runtime is available. The recovery desktop uses a separate pointer
+channel, including on the Windows lock screen. Pointers painted by an app as
+part of its window remain in the picture. Standard Windows cursor shapes
+mirror to the browser when the host cursor is visible.
 
 Fast desktop automatically requests relative mouse capture when Windows
 reports a hidden cursor in a confined or fullscreen application, and releases

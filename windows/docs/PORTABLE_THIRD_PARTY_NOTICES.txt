@@ -12,3 +12,8 @@ Setup obtains Python 3.12.10 (PSF license), cloudflared (Apache-2.0), Sunshine
 from their official release sources. Their licenses/notices remain in upstream
 installations/archives. Pinned sources and hashes are in config/setup.lock.json
 and vendor/streaming.lock.json. Python package licenses are installed in .venv.
+
+The cursor-excluding Windows runtimes use modified Sunshine and UltraVNC source.
+Their upstream source revisions, patches, hashes, and build instructions are
+listed with the pinned runtime release.
+https://github.com/howdynick132/remote-desktop/releases/tag/windows-cursor-runtime-v0.5.34

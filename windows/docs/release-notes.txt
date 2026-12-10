@@ -1,10 +1,6 @@
-Remote Desktop for Windows 0.5.28
+Remote Desktop for Windows 0.5.34
 
-- Settings uses the existing terminal menu styles for buttons, status, labels, and controls.
-- Setup and Update refresh recognized old Windows remote wrappers, including those on PATH before the current command and those in old install folders.
-- Git and ZIP installs both support direct HTTPS with a supplied access key when TunnelRunner is unavailable.
-- Start repairs missing viewer and capture components. Missing Python packages no longer abort a dependency repair under Windows PowerShell.
-- Windows sign-in stays available while the hardware capture agent waits for an interactive user.
-- Closing a browser during its RFB greeting no longer produces a video failure warning.
-- Fresh setup can use the pinned UltraVNC installer from the project’s signed release archive.
-- Fresh setup retains the confirmed Windows viewer password when configuring UltraVNC.
+- Hide host cursor survives browser reloads and reconnects in the same tab.
+- Fast desktop confirms that Windows capture excludes the system pointer before showing hidden-mode video. Changing the setting keeps the existing display lease.
+- The VNC recovery desktop negotiates its cursor separately from video, including on the Windows lock screen.
+- A cursor painted into a game or app remains part of that app's image.

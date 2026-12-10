@@ -46,37 +46,52 @@ foreach($entry in @(
     }
     Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $projectRoot $entry.Destination) -Force
 }
-if ($manifest.sunshine.cursor_excluded_url -or $manifest.sunshine.cursor_excluded_sha256) {
+if ($manifest.sunshine.cursor_excluded_url -or $manifest.sunshine.cursor_excluded_sha256 -or
+    $manifest.sunshine.cursor_excluded_archive_sha256) {
     $expected = $manifest.sunshine.cursor_excluded_sha256
-    if (!$manifest.sunshine.cursor_excluded_url -or $expected -notmatch '^[0-9A-Fa-f]{64}$') {
+    $archiveHash = $manifest.sunshine.cursor_excluded_archive_sha256
+    if (!$manifest.sunshine.cursor_excluded_url -or $expected -notmatch '^[0-9A-Fa-f]{64}$' -or
+        $archiveHash -notmatch '^[0-9A-Fa-f]{64}$') {
         throw 'The cursor-excluded capture pin is incomplete.'
     }
-    $cached = Join-Path $downloads "sunshine-cursor-excluded-$expected.exe"
-    if (!(Test-Path -LiteralPath $cached -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -ne $expected) {
-        if ($Offline) { throw 'The pinned offline cursor-excluded executable is missing or damaged.' }
-        $partial = "$cached.$([guid]::NewGuid().ToString('N')).partial"
-        try {
-            Invoke-WebRequest -UseBasicParsing -Uri $manifest.sunshine.cursor_excluded_url -OutFile $partial -TimeoutSec 90
-            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $expected) {
-                throw 'Cursor-excluded capture binary checksum failed.'
-            }
-            if ([IO.File]::Exists($cached)) { [IO.File]::Replace($partial, $cached, [NullString]::Value) }
-            else { [IO.File]::Move($partial, $cached) }
-        }
-        finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
-    }
     $target = Join-Path $projectRoot 'vendor\sunshine\Sunshine\sunshine-cursor-excluded.exe'
-    $partial = "$target.$([guid]::NewGuid().ToString('N')).partial"
-    try {
-        Copy-Item -LiteralPath $cached -Destination $partial
-        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $expected) {
-            throw 'Cursor-excluded capture binary checksum failed after copying.'
+    if (!(Test-Path -LiteralPath $target -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $expected) {
+        $cached = Join-Path $downloads "sunshine-cursor-excluded-$archiveHash.zip"
+        if (!(Test-Path -LiteralPath $cached -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -ne $archiveHash) {
+            if ($Offline) { throw 'The pinned offline cursor-excluded archive is missing or damaged.' }
+            $partial = "$cached.$([guid]::NewGuid().ToString('N')).partial"
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri $manifest.sunshine.cursor_excluded_url -OutFile $partial -TimeoutSec 180
+                if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $archiveHash) {
+                    throw 'Cursor-excluded capture archive checksum failed.'
+                }
+                if ([IO.File]::Exists($cached)) { [IO.File]::Replace($partial, $cached, [NullString]::Value) }
+                else { [IO.File]::Move($partial, $cached) }
+            }
+            finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
         }
-        if ([IO.File]::Exists($target)) { [IO.File]::Replace($partial, $target, [NullString]::Value) }
-        else { [IO.File]::Move($partial, $target) }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($cached)
+        $partial = "$target.$([guid]::NewGuid().ToString('N')).partial"
+        try {
+            $entry = $archive.GetEntry('sunshine-cursor-excluded.exe')
+            if ($archive.Entries.Count -ne 1 -or !$entry -or $entry.Length -gt 512MB) {
+                throw 'The cursor-excluded archive did not contain its expected executable.'
+            }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $partial)
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $expected) {
+                throw 'Cursor-excluded capture binary checksum failed after extraction.'
+            }
+            if ([IO.File]::Exists($target)) { [IO.File]::Replace($partial, $target, [NullString]::Value) }
+            else { [IO.File]::Move($partial, $target) }
+        }
+        finally {
+            $archive.Dispose()
+            if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) }
+        }
     }
-    finally { if ([IO.File]::Exists($partial)) { [IO.File]::Delete($partial) } }
 }
 & "$PSScriptRoot\build_display_helper.ps1"
 & $python "$PSScriptRoot\patch_moonlight.py"
