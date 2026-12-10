@@ -44,6 +44,7 @@ from aiohttp import web, TCPConnector
 from mac_remote import access, updater
 from mac_remote.background import BridgeRuntime, InstanceLock, control, read_state, spawn_detached, wait_ready
 from mac_remote.direct import TUNNELRUNNER_TIMEOUT, TunnelRunnerError, current_url, run_direct
+from mac_remote.display import atomic_json
 from mac_remote.gateway import BrowserFiles, create_app
 from mac_remote.native import ensure_host, status as native_status
 from mac_remote.resolver import TunnelResolver, wait_for_login
@@ -54,6 +55,23 @@ DEFAULT_TUNNEL = 'direct'
 SERVEO_WARNING_HEADER = {'serveo-skip-browser-warning': 'true'}
 SERVEO_URL = re.compile(rb'Forwarding HTTP traffic from (https://[a-z0-9-]+\.(?:serveousercontent\.com|serveo\.net))')
 CLOUDFLARE_URL = re.compile(rb'https://[a-z0-9-]+\.trycloudflare\.com(?![a-z0-9.:-])')
+SETTINGS_FILE = 'config/terminal-settings.json'
+
+
+def preferred_port():
+    try:
+        value = json.loads((ROOT / SETTINGS_FILE).read_text(encoding='utf-8'))['port']
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return value if type(value) is int and value in {443, 80} else None
+
+
+def save_port(port):
+    if type(port) is not int or port not in {443, 80}:
+        raise ValueError('Choose port 443 or 80.')
+    atomic_json(ROOT / SETTINGS_FILE, {'port': port})
+    return f'Port {port} saved for the next session.'
+
 
 def password():
     path = ROOT / 'config/private.txt'
@@ -90,6 +108,8 @@ def set_password(reader=None):
                     second = getpass.getpass('Confirm the password: ')
                 except getpass.GetPassWarning:
                     raise RuntimeError('This terminal could not hide password input.') from None
+                except EOFError:
+                    raise RuntimeError('Password change canceled.') from None
         else:
             first, second = reader()
         if first != second:
@@ -202,7 +222,7 @@ async def run_tunnel(tunnel, port, ready):
 async def operation(runtime, tunnel, verbose=False):
     if tunnel == 'direct':
         try:
-            await run_direct(ROOT, runtime, password())
+            await run_direct(ROOT, runtime, password(), preferred_port=preferred_port())
             return
         except TunnelRunnerError as exc:
             if runtime.stop_event.is_set():
@@ -260,7 +280,7 @@ async def worker(tunnel, verbose=False):
         raise RuntimeError(error)
 
 def refresh_direct_url(status):
-    if status.get('tunnel') == 'direct' and status.get('url'):
+    if status.get('tunnel') == 'direct' and status.get('url') and 'preferred_port' not in status:
         return {**status, 'url': asyncio.run(current_url(status['url']))}
     return status
 
@@ -473,7 +493,8 @@ def main():
         stop_background(); start_background(args.tunnel); return 0
     run_menu('Mac Remote Desktop', menu_status,
              lambda *, output: start_background(args.tunnel, output=output), stop_background,
-             update=repository_update, update_check=lambda: updater.check_updates(ROOT)['behind'])
+             update=repository_update, update_check=lambda: updater.check_updates(ROOT)['behind'],
+             settings=(lambda: preferred_port() or 443, save_port, set_password))
     return 0
 
 if __name__ == '__main__':

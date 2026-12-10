@@ -7,14 +7,17 @@ from mac_remote.terminal import Terminal, menu_actions, render, run_menu
 
 
 class MenuTests(unittest.TestCase):
-    def exercise(self, keys, initial=None, fail_stop=False):
+    def exercise(self, keys, initial=None, fail_stop=False, settings=None, update=None):
         state = dict(initial or {'phase': 'stopped'})
         calls, frames = [], []
         class FakeTerminal:
+            color = False
             def __enter__(self): return self
             def __exit__(self, *_): calls.append('terminal-restored')
             def draw(self, frame): frames.append(frame)
             def read_key(self, timeout): return next(events)
+            def size(self): return (84, 24)
+            def prompt(self, action): return action()
         events = iter(keys)
         def start(*, output):
             calls.append('start')
@@ -25,7 +28,7 @@ class MenuTests(unittest.TestCase):
                 raise RuntimeError('cleanup failed')
             state.clear(); state['phase'] = 'stopped'
         run_menu('Remote Desktop', lambda: dict(state), start, stop,
-                 terminal_factory=FakeTerminal, interactive=True)
+                 terminal_factory=FakeTerminal, interactive=True, settings=settings, update=update)
         return state, calls, frames
 
     def test_open_inactive_and_close_does_not_start(self):
@@ -61,6 +64,26 @@ class MenuTests(unittest.TestCase):
     def test_up_wraps_to_close(self):
         _, calls, _ = self.exercise(['up', 'enter'])
         self.assertEqual(calls, ['terminal-restored'])
+
+    def test_settings_saves_port_and_password_without_touching_active_worker(self):
+        saved = [443]
+
+        def save_port(value):
+            saved.append(value)
+            return f'Port {value} saved.'
+
+        state, actions, frames = self.exercise(
+            ['left', 'left', 'enter', 'enter', 'down', 'enter', 'down', 'enter', 'close', 'close'],
+            {'phase': 'running', 'url': 'https://existing.example'},
+            settings=(lambda: saved[-1], save_port, lambda: 'Password saved.'),
+            update=lambda *_: self.fail('Updated'),
+        )
+        self.assertEqual(actions, ['terminal-restored'])
+        self.assertEqual(state['url'], 'https://existing.example')
+        self.assertEqual(saved, [443, 80])
+        self.assertRegex(frames[0], r'Update\s+Settings\s+Exit')
+        self.assertTrue(any('Settings / Port' in frame and '443 (selected)' in frame for frame in frames))
+        self.assertTrue(any('Password saved.' in frame for frame in frames))
 
     def test_keyboard_interrupt_restores_terminal_without_stopping(self):
         with patch('mac_remote.terminal.Terminal.read_key', side_effect=KeyboardInterrupt):

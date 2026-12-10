@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import secrets
 import shutil
 from urllib.parse import urlsplit
 
@@ -82,7 +83,22 @@ async def wait_for_tls(executable, route):
         raise TunnelRunnerError('TunnelRunner TLS is still pending. Check its setup and retry.') from None
 
 
-async def run_direct(root, runtime, password):
+async def choose_public_url(configured_url, preferred_port, gateway_id):
+    route = urlsplit(configured_url)
+    if route.scheme != 'https' or not route.hostname or route.username or route.password:
+        raise TunnelRunnerError('TunnelRunner did not provide a valid HTTPS route.')
+    suffix = ':80' if preferred_port == 80 else ''
+    preferred_url = f'https://{route.hostname}{suffix}'
+    for url in dict.fromkeys((preferred_url, configured_url)):
+        try:
+            await wait_for_login(url, connector=TCPConnector(), expected_gateway=gateway_id, timeout=8)
+        except asyncio.TimeoutError:
+            continue
+        return url
+    raise TunnelRunnerError('Neither the preferred port nor the configured route reached this Mac gateway.')
+
+
+async def run_direct(root, runtime, password, preferred_port=None):
     runtime.publish(tunnel='direct')
     executable = tunnelrunner_executable()
     if executable is None:
@@ -96,7 +112,9 @@ async def run_direct(root, runtime, password):
     browser_files = BrowserFiles(root)
     runtime.reload_web = browser_files.reload
     runtime.publish(live_updates=True)
-    runner = web.AppRunner(create_app(root, password, tunnel='direct', browser_files=browser_files),
+    gateway_id = secrets.token_hex(24) if preferred_port is not None else None
+    runner = web.AppRunner(create_app(root, password, tunnel='direct', browser_files=browser_files,
+                                     gateway_id=gateway_id),
                            access_log=None, shutdown_timeout=3)
     await runner.setup()
     route = {}
@@ -104,7 +122,8 @@ async def run_direct(root, runtime, password):
         await web.TCPSite(runner, '127.0.0.1', 0).start()
         port = runner.addresses[0][1]
         try:
-            await wait_for_login(f'http://127.0.0.1:{port}/', connector=TCPConnector(), timeout=5)
+            await wait_for_login(f'http://127.0.0.1:{port}/', connector=TCPConnector(),
+                                 expected_gateway=gateway_id, timeout=5)
         except asyncio.TimeoutError:
             raise RuntimeError('The local gateway did not serve the login page.') from None
         registration = asyncio.create_task(tunnelrunner(executable, 'up', str(port)))
@@ -116,7 +135,11 @@ async def run_direct(root, runtime, password):
             raise
         if route.get('created') is not True:
             raise TunnelRunnerError(f"TunnelRunner route {route['name']} already belongs to another session.")
-        runtime.ready(await wait_for_tls(executable, route))
+        url = await wait_for_tls(executable, route)
+        if preferred_port is not None:
+            url = await choose_public_url(url, preferred_port, gateway_id)
+            runtime.publish(preferred_port=preferred_port)
+        runtime.ready(url)
         await asyncio.Future()
     finally:
         try:

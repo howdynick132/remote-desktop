@@ -7,13 +7,14 @@ from aiohttp.abc import AbstractResolver
 from aiohttp.resolver import DefaultResolver
 
 
-async def wait_for_login(url, *, connector, headers=None, timeout=45):
+async def wait_for_login(url, *, connector, headers=None, expected_gateway=None, timeout=45):
     async with ClientSession(timeout=ClientTimeout(total=6), trust_env=False,
                              connector=connector) as client, asyncio.timeout(timeout):
         while True:
             try:
                 async with client.get(url, headers=headers, allow_redirects=False) as response:
-                    if response.status == 200:
+                    if response.status == 200 and (expected_gateway is None or
+                            response.headers.get('X-Remote-Desktop-Gateway') == expected_gateway):
                         try:
                             body = await response.content.readexactly(32768)
                         except asyncio.IncompleteReadError as exc:

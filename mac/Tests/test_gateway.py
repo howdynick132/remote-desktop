@@ -54,6 +54,16 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get('/desktop', allow_redirects=False)
         self.assertEqual(response.status, 302)
 
+    async def test_login_accepts_matching_https_origin_on_port_80(self):
+        host = 'mac.personal.serverregister.link:80'
+        for origin, expected in (('http://' + host, 403),
+                                 ('https://' + host.removesuffix(':80'), 403),
+                                 ('https://' + host, 302)):
+            response = await self.client.post('/login', data={'password': 'abcdefgh'},
+                headers={'Host': host, 'Origin': origin}, allow_redirects=False)
+            self.assertEqual(response.status, expected)
+        self.assertTrue(response.cookies['__Host-mac-remote']['secure'])
+
     async def test_live_browser_update_preserves_auth_and_url(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         browser = root / 'web'

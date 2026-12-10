@@ -171,6 +171,26 @@ class LaunchMenuTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Stop the bridge first'):
             launch.set_password(lambda: self.fail('Password input should not be requested'))
 
+    def test_port_preference_is_opt_in_and_saved_privately(self):
+        self.assertIsNone(launch.preferred_port())
+        path = launch.ROOT / launch.SETTINGS_FILE
+        self.assertFalse(path.exists())
+        for port in (80, 443):
+            launch.save_port(port)
+            self.assertEqual(launch.preferred_port(), port)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        with self.assertRaises(ValueError):
+            launch.save_port(8443)
+        self.assertEqual(launch.preferred_port(), 443)
+        path.write_text('{"port": 80.0}')
+        self.assertIsNone(launch.preferred_port())
+
+    def test_managed_url_is_preserved_in_status(self):
+        status = {'tunnel': 'direct', 'url': 'https://mac.example:80', 'preferred_port': 80}
+        with patch.object(launch, 'current_url') as lookup:
+            self.assertEqual(launch.refresh_direct_url(status), status)
+            lookup.assert_not_called()
+
     def test_old_session_is_left_running_without_sending_an_update(self):
         with patch.object(launch, 'control', return_value={'phase': 'running'}) as request:
             with self.assertRaisesRegex(RuntimeError, 'predates live updates'):

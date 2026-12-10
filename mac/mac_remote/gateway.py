@@ -99,7 +99,8 @@ class Gate:
             return deque([now] * self.MAX_FAILURES)
         return self.failures.setdefault(source, deque())
 
-def create_app(root, password, *, backend=native, display=None, tunnel='cloudflare', browser_files=None):
+def create_app(root, password, *, backend=native, display=None, tunnel='cloudflare', browser_files=None,
+               gateway_id=None):
     browser_files = BrowserFiles(root) if browser_files is None else browser_files
     display = display if display is not None else (VirtualDisplay(root) if backend is native else None)
     gate = Gate(password)
@@ -153,7 +154,10 @@ def create_app(root, password, *, backend=native, display=None, tunnel='cloudfla
         return request.remote or 'unknown'
     async def login(request):
         if request.method != 'POST':
-            return login_page()
+            response = login_page()
+            if gateway_id:
+                response.headers['X-Remote-Desktop-Gateway'] = gateway_id
+            return response
         if not safe_origin(request):
             raise web.HTTPForbidden(text='Origin mismatch')
         form = await request.post()

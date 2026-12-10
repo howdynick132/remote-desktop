@@ -42,13 +42,15 @@ class StatusMonitor:
         self.done.set()  # Do not join a thread blocked in a status probe on exit.
 
 
-def menu_actions(status, with_update=False):
+def menu_actions(status, with_update=False, with_settings=False):
     phase = (status or {}).get('phase', 'stopped')
+    suffix = (['settings'] if with_settings else []) + ['close']
     if phase == 'stopping':
-        return ['close']
+        return suffix
+    suffix = (['update'] if with_update else []) + suffix
     if phase in {'running', 'starting', 'legacy'}:
-        return ['stop', 'restart'] + (['update'] if with_update else []) + ['close']
-    return ['start', 'restart'] + (['update'] if with_update else []) + ['close']
+        return ['stop', 'restart'] + suffix
+    return ['start', 'restart'] + suffix
 
 
 def clean(value):
@@ -111,7 +113,7 @@ def centered(value, width):
 
 
 def action_strip(actions, selected, width, *, color, glyphs, update_available):
-    names = [action.capitalize() for action in actions]
+    names = ['Exit' if action == 'close' else action.capitalize() for action in actions]
     roomy_width = sum(len(name) + 4 for name in names) + 2 * (len(names) - 1)
     pad, gap = ('  ', '  ') if roomy_width <= width else (' ', ' ')
     buttons = []
@@ -224,7 +226,7 @@ def update_bar(completed, label, *, transfer=None):
 
 def render(title, status, selected, message='', with_update=False, *, size=(84, 26),
            color=False, glyphs=True, busy=None, progress=None, note='', error=None,
-           elapsed=0, frame=0, update_available=False):
+           elapsed=0, frame=0, update_available=False, with_settings=False):
     state = status or {}
     width, height = max(1, size[0] - 1), max(1, size[1])
     panel = min(68, width)
@@ -271,7 +273,7 @@ def render(title, status, selected, message='', with_update=False, *, size=(84, 
         detail = issue or clean(message)
         notes = [align(styled(row, 'error' if issue else 'success'))
                  for row in wrap_cells(('Error  ' if issue else '') + detail, panel)[:3] if row]
-        action_row, update_notice = action_strip(menu_actions(state, with_update), selected, panel,
+        action_row, update_notice = action_strip(menu_actions(state, with_update, with_settings), selected, panel,
                                                  color=color, glyphs=glyphs,
                                                  update_available=update_available)
         actions = [action_row]
@@ -366,6 +368,20 @@ class Terminal:
             import termios
             termios.tcflush(self.fd, termios.TCIFLUSH)
 
+    def prompt(self, action):
+        import termios
+        import tty
+        termios.tcsetattr(self.fd, termios.TCSAFLUSH, self.saved)
+        try:
+            sys.stdout.write('\033[2J\033[H\033[?25hSettings / Change password\n\n')
+            sys.stdout.flush()
+            return action()
+        finally:
+            tty.setcbreak(self.fd)
+            sys.stdout.write('\033[?25l')
+            sys.stdout.flush()
+            self.previous_size = None
+
     def character(self, timeout):
         import select
         if not select.select([self.fd], [], [], timeout)[0]:
@@ -399,6 +415,54 @@ def terminal_frame(terminal, title, status, selected, message='', with_update=Fa
     return render(title, status, selected, message, with_update, size=size,
                   color=getattr(terminal, 'color', False),
                   glyphs=getattr(terminal, 'glyphs', False), **activity)
+
+
+def settings_frame(terminal, chooser, selected, port, message, error):
+    columns, height = terminal.size()
+    width = max(1, min(43, columns - 1))
+    styled = partial(paint, color=terminal.color)
+    options = [f'{number}' + (' (selected)' if number == port else '') for number in (443, 80)] if chooser else [
+        f'Port  {port}', 'Change password']
+    rows = [styled(short('Settings / Port' if chooser else 'Settings', width), 'title'), '']
+    for index, option in enumerate(options):
+        marker = '> ' if index == selected else '  '
+        rows.append(styled(short(marker + option, width), 'focus' if index == selected else 'text'))
+    if chooser:
+        rows.extend(styled(row, 'muted') for row in wrap_cells('The next session uses this port if HTTPS is reachable.', width))
+    rows.append(styled(short('Enter Select   Esc Back', width), 'muted'))
+    rows.extend(styled(row, 'error' if error else 'success') for row in wrap_cells(error or message, width) if row)
+    offset = ' ' * max(0, (columns - 1 - width) // 2)
+    return '\n'.join([''] * max(0, (height - len(rows)) // 2) + [offset + row for row in rows[:height]]) + '\n'
+
+
+def run_settings(terminal, read_port, save_port, change_password):
+    chooser, selected = False, 0
+    message = error = ''
+    while True:
+        port = read_port()
+        terminal.draw(settings_frame(terminal, chooser, selected, port, message, error))
+        key = terminal.read_key(.25)
+        if key == 'close':
+            if not chooser:
+                return
+            chooser, selected = False, 0
+            error = ''
+        elif key in {'left', 'right', 'up', 'down'}:
+            selected = 1 - selected
+        elif key == 'enter':
+            message = error = ''
+            try:
+                if chooser:
+                    message = save_port((443, 80)[selected])
+                    chooser, selected = False, 0
+                elif selected == 0:
+                    chooser, selected = True, int(port == 80)
+                else:
+                    message = terminal.prompt(change_password)
+            except (OSError, RuntimeError, ValueError) as exc:
+                error = clean(exc)
+            except KeyboardInterrupt:
+                message = 'Password change canceled.'
 
 
 class BusyScreen:
@@ -453,7 +517,7 @@ class BusyScreen:
 
 
 def run_menu(title, status, start, stop, *, update=None, message='', initial_error=None, update_check=None,
-             terminal_factory=Terminal, interactive=None):
+             settings=None, terminal_factory=Terminal, interactive=None):
     """Read-only until Enter selects Start/Stop/Restart; exit never stops a worker."""
     if interactive is None:
         interactive = interactive_terminal()
@@ -485,11 +549,11 @@ def run_menu(title, status, start, stop, *, update=None, message='', initial_err
         with terminal_factory() as terminal:
             while True:
                 current = monitor.get()
-                actions = menu_actions(current, update is not None)
+                actions = menu_actions(current, update is not None, settings is not None)
                 selected = actions.index(selected_action) if selected_action in actions else 0
                 selected_action = actions[selected]
                 frame = terminal_frame(terminal, title, current, selected, message, update is not None,
-                                       error=error, frame=int(time.monotonic() * 10),
+                                       error=error, frame=int(time.monotonic() * 10), with_settings=settings is not None,
                                        update_available=update_available.is_set() and not update_finished)
                 if frame != last_frame:
                     terminal.draw(frame)
@@ -504,6 +568,10 @@ def run_menu(title, status, start, stop, *, update=None, message='', initial_err
                     action = selected_action
                     if action == 'close':
                         return
+                    if action == 'settings':
+                        run_settings(terminal, *settings)
+                        last_frame = None
+                        continue
                     label = {'start': 'Preparing the bridge', 'stop': 'Restoring the host desktop',
                              'restart': 'Stopping the previous session', 'update': 'Checking for updates'}[action]
                     last_frame = None

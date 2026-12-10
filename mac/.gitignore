@@ -3,6 +3,7 @@
 dist/
 logs/
 config/private.txt
+config/terminal-settings.json
 config/host-token
 config/direct.json
 config/cloudflare-dns.json

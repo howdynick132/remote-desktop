@@ -58,7 +58,7 @@ remote --restart --serveo # Switch a running bridge to Serveo
 From the repository root, `python3 launch.py` and `python3 launch.py --start` also work.
 
 The menu refreshes the current URL and bridge status. Use the arrow keys and Enter
-to select Start or Stop, Restart, Update, or Close. Esc, Q, and Ctrl+C close the
+to select Start or Stop, Restart, Update, Settings, or Exit. Esc, Q, and Ctrl+C close the
 menu while the detached worker continues running. Stop ends
 remote access; Restart waits for cleanup before getting a new URL. Noninteractive
 invocations print status without starting anything; use `--start` for automation.
@@ -99,6 +99,14 @@ In [Nick's HTTPS setup](../docs/SHARED-HTTPS.md), the router sends WAN TCP
 443 on macOS. Start and status can look up the latest advertised URL for an
 existing direct session.
 
+Settings opens a separate screen in the terminal. Choose **Port** to select 443
+or 80 for the next direct session. The Settings default is 443. An explicit
+selection is saved locally in `config/terminal-settings.json`. Port 80 still
+requires HTTPS, and the public route must forward to the existing Mac listener.
+The bridge publishes the selected port only after HTTPS reaches this session's
+Mac login page. If that check fails, it checks TunnelRunner's configured URL
+before trying Serveo. Use **Restart** to apply the saved preference.
+
 If TunnelRunner is missing, its token or config is missing or invalid, DNS fails its direct-to-home check, or `tunnelrunner up` fails, the launcher prints the reason and automatically tries Serveo. The `--direct` flag is still accepted as an alias for the default.
 
 An existing session keeps its current mode when you run `--start`. Use `--restart` to retry direct mode or `--restart` with an explicit tunnel flag to switch modes. The same password, three failed attempts per visitor IP in 30 seconds, and 2:45 PM local cutoff apply.
@@ -121,7 +129,7 @@ An existing session keeps its current mode when you run `--start`. Use `--restar
 
 ## Pi CLI
 
-Run `remote` and choose Mac, or use `remote mac`, to open the Mac Remote Desktop Next terminal menu over SSH. Use the arrow keys and Enter to start, stop, or restart the bridge. Close returns to the Mac shell and leaves the bridge in its current state.
+Run `remote` and choose Mac, or use `remote mac`, to open the Mac Remote Desktop Next terminal menu over SSH. Use the arrow keys and Enter to start, stop, or restart the bridge. Exit returns to the Mac shell and leaves the bridge in its current state.
 
 The canonical source is [`mac/script/pi_remote.py`](script/pi_remote.py). On the Pi, clone `https://github.com/howdynick132/remote-desktop.git` or fast-forward an existing checkout of `main` to 0.5.21 or later. From its repository root, run:
 
@@ -163,8 +171,9 @@ Starting needs a personal access key from Nick; without one it prints
 `Missing key. Ask Nick for an access key.` Paste the key with
 `remote --set-key`. See [../docs/ACCESS-KEYS.md](../docs/ACCESS-KEYS.md).
 
-Run `remote --set-password` in an interactive terminal with the bridge stopped.
-The password applies on the next start.
+With the bridge stopped, use **Settings → Change password** for hidden entry
+and confirmation. The new password applies when the next session starts. The
+standalone `remote --set-password` command has the same behavior.
 
 `remote --update` reloads the checkout's browser files in an active bridge,
 keeping the same URL. Reload the viewer to use the new files. This command requires

@@ -4,7 +4,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
-from mac_remote.direct import TunnelRunnerError, current_url, run_direct
+from aiohttp import TCPConnector
+
+from mac_remote.direct import TunnelRunnerError, choose_public_url, current_url, run_direct
+from mac_remote.resolver import wait_for_login
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE = {
@@ -108,3 +111,40 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await current_url(ROUTE['url']), ROUTE['url'])
         self.command.side_effect = TunnelRunnerError('busy')
         self.assertEqual(await current_url(ROUTE['url']), ROUTE['url'])
+
+    async def test_explicit_ports_verify_preferred_https_before_advertising(self):
+        async def verify(url, *, connector, expected_gateway, timeout):
+            await connector.close()
+            self.assertEqual(expected_gateway, 'bridge-identity')
+
+        with patch('mac_remote.direct.wait_for_login', side_effect=verify) as probe:
+            portless = ROUTE['url'].removesuffix(':8443')
+            for preference, expected in ((443, portless), (80, portless + ':80')):
+                self.assertEqual(await choose_public_url(ROUTE['url'], preference, 'bridge-identity'), expected)
+            self.assertEqual([item.args[0] for item in probe.await_args_list], [portless, portless + ':80'])
+
+    async def test_failed_preferred_port_preserves_configured_url_only_if_verified(self):
+        async def verify(url, *, connector, **kwargs):
+            await connector.close()
+            if url != ROUTE['url']:
+                raise asyncio.TimeoutError
+
+        with patch('mac_remote.direct.wait_for_login', side_effect=verify):
+            self.assertEqual(await choose_public_url(ROUTE['url'], 80, 'bridge-identity'), ROUTE['url'])
+            with self.assertRaises(TunnelRunnerError):
+                await choose_public_url(ROUTE['url'].removesuffix(':8443'), 80, 'bridge-identity')
+
+    async def test_managed_gateway_returns_a_unique_identity_required_by_the_probe(self):
+        self.command.side_effect = [ROUTE, {'removed': [ROUTE['name']]}]
+        with patch('mac_remote.direct.choose_public_url', return_value=ROUTE['url']) as choose:
+            worker = asyncio.create_task(run_direct(self.root, self.runtime, 'abcdefgh', preferred_port=80))
+            self.addAsyncCleanup(self.stop, worker)
+            await asyncio.wait_for(self.ready.wait(), 5)
+            self.runtime.publish.assert_any_call(preferred_port=80)
+            local_port = self.command.await_args.args[-1]
+            local_url = f'http://127.0.0.1:{local_port}/'
+            await wait_for_login(local_url, connector=TCPConnector(), timeout=1,
+                                 expected_gateway=choose.await_args.args[-1])
+            with self.assertRaises(asyncio.TimeoutError):
+                await wait_for_login(local_url, connector=TCPConnector(), timeout=.1,
+                                     expected_gateway='different-session')
