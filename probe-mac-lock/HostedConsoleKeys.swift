@@ -96,7 +96,7 @@ func clickVisibleLabel(_ labels: [String]) -> Bool {
 
 func directUserSwitchingRow() -> [(String, CGRect)] {
     let words = screenshotWords()
-    guard words.contains(where: { $0.0 == "Menu Bar" && $0.1.midY > 0.82 }),
+    guard words.contains(where: { $0.0 == "Menu Bar" && $0.1.minX > 0.4 && $0.1.midY > 0.70 }),
           words.contains(where: { $0.0 == "Text Input" }) else { return [] }
     return words
 }
@@ -233,24 +233,35 @@ case "open-menu-bar":
     guard pressVisible(systemSettings, ["Menu Bar"], attempts: 9) else { exit(3) }
 case "select-visible-menu-bar":
     let words = screenshotWords()
-    if words.contains(where: { $0.0 == "Menu Bar" && $0.1.minX > 0.4 && $0.1.midY > 0.8 }) { break }
+    if words.contains(where: { $0.0 == "Menu Bar" && $0.1.minX > 0.4 && $0.1.midY > 0.70 }) { break }
     guard let sidebar = words.first(where: { $0.0 == "Menu Bar" && $0.1.minX < 0.4 })?.1 else { exit(1) }
     mouseClick(screenPoint(sidebar))
+case "menu-bar-content-ready":
+    guard visibleLabel(["Menu Bar Controls", "Add Controls...", "Add Controls…", "Add Controls"]) != nil else {
+        exit(1)
+    }
 case "open-control-center":
     if pressVisible(controlCenter, ["Control Center", "Control Centre"], attempts: 2) { break }
     key(8, flags: [.maskSecondaryFn])
 case "click-control-center-icon":
     // The stock 1024×768 xcode-27 runner screenshot showed the icon at (854, 15).
     let display = CGDisplayBounds(CGMainDisplayID())
-    guard display.width == 1024, display.height == 768,
-          visibleLabel(["Menu Bar", "System Settings"]) != nil else { exit(1) }
-    mouseClick(CGPoint(x: display.minX + 854, y: display.minY + 15))
+    guard visibleLabel(["Menu Bar", "System Settings"]) != nil else { exit(1) }
+    if display.width == 1024 && display.height == 768 {
+        mouseClick(CGPoint(x: display.minX + 854, y: display.minY + 15))
+    } else if display.width == 1920 && display.height == 1080 {
+        mouseClick(CGPoint(x: display.minX + 1752, y: display.minY + 15))
+    } else { exit(1) }
 case "scroll-menu-bar":
     let args = CommandLine.arguments.dropFirst(2)
     guard let direction = args.first, ["top", "bottom"].contains(direction),
-          visibleLabel(["Menu Bar"]) != nil else { exit(1) }
+          let header = screenshotWords().first(where: {
+              $0.0 == "Menu Bar" && $0.1.minX > 0.4 && $0.1.midY > 0.70
+          })?.1 else { exit(1) }
     let display = CGDisplayBounds(CGMainDisplayID())
-    let point = CGPoint(x: display.minX + display.width * 0.73, y: display.minY + display.height * 0.75)
+    let headerPoint = screenPoint(header)
+    let point = CGPoint(x: headerPoint.x + 210, y: headerPoint.y + 370)
+    guard display.contains(point) else { exit(1) }
     CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
             mouseButton: .left)?.post(tap: .cghidEventTap)
     for _ in 0..<4 {
@@ -262,9 +273,9 @@ case "scroll-menu-bar":
     }
 case "toggle-user-switch-checkbox":
     let words = screenshotWords()
+    let display = CGDisplayBounds(CGMainDisplayID())
     guard let row = words.first(where: { $0.0.contains("Fast User Switching") })?.1,
-          row.minX > 0.42, row.minX < 0.49 else {
-        let display = CGDisplayBounds(CGMainDisplayID())
+          row.minX > 0.42, row.minX < 0.62 else {
         guard display.width == 1024, display.height == 768,
               words.contains(where: { $0.0 == "Menu Bar" || $0.0.contains("Text Input") }) else { exit(1) }
         // Both pre-credential runner screenshots put this unchanged Settings checkbox here.
@@ -272,20 +283,20 @@ case "toggle-user-switch-checkbox":
         break
     }
     // The 26.7.2 Settings screenshot places the separate checkbox 43 px left of the row text.
-    mouseClick(screenPoint(CGRect(x: row.minX - 43.0 / 1024, y: row.midY, width: 0, height: 0)))
+    mouseClick(screenPoint(CGRect(x: row.minX - 43.0 / display.width, y: row.midY, width: 0, height: 0)))
 case "open-user-switch-display-popup":
     let words = directUserSwitchingRow()
+    let display = CGDisplayBounds(CGMainDisplayID())
     guard let row = words.first(where: { $0.0 == "Fast User Switching" })?.1,
           let icon = words.first(where: { $0.0 == "Icon" && abs($0.1.midY - row.midY) < 0.018 })?.1,
-          icon.maxX > 0.75, icon.maxX < 0.82 else {
-        let display = CGDisplayBounds(CGMainDisplayID())
+          icon.maxX > 0.60, icon.maxX < 0.86 else {
         guard display.width == 1024, display.height == 768,
               visibleLabel(["Menu Bar", "Text Input"]) != nil else { exit(1) }
         mouseClick(CGPoint(x: display.minX + 830, y: display.minY + 415))
         break
     }
     // The screenshot shows the popup's button 22 px to the right of the Icon label.
-    mouseClick(screenPoint(CGRect(x: icon.maxX + 22.0 / 1024, y: icon.midY, width: 0, height: 0)))
+    mouseClick(screenPoint(CGRect(x: icon.maxX + 22.0 / display.width, y: icon.midY, width: 0, height: 0)))
 case "choose-gallery-label":
     let labels = Array(CommandLine.arguments.dropFirst(2))
     guard !labels.isEmpty else { exit(1) }

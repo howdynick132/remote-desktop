@@ -90,6 +90,12 @@ def select_account(keyboard, env):
             if not action('select-visible-menu-bar') and not action('open-menu-bar', timeout=55):
                 capture('00c-system-settings-after-ax-fallback')
                 raise RuntimeError('The stock Menu Bar sidebar control did not open')
+        deadline = time.monotonic() + 55
+        while not action('menu-bar-content-ready', timeout=8):
+            if time.monotonic() >= deadline:
+                capture('00d-menu-bar-content-still-loading')
+                raise RuntimeError('The selected Menu Bar pane did not render its stock controls')
+            time.sleep(2)
         capture('01-menu-bar')
         if action('scroll-menu-bar', 'bottom'):
             capture('02-direct-menu-bar-rows')
