@@ -25,5 +25,5 @@ jobs:
       - name: Verify actual macOS runner context and native ScreenCaptureKit readiness
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
-          RD_QA_RUN_HOSTED_LOCK: '1'
+          RD_QA_FRESH_ACCOUNT_DRIVER: '1'
         run: python probe-mac-lock/hosted-mac-preflight.py

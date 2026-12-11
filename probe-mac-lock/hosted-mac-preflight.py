@@ -5,15 +5,19 @@ import getpass
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 PROBE = Path(__file__).resolve().parent
 SOURCE = PROBE.parent / 'mac'
+TEST_ACCOUNT = 'rdcursorqa'
 
 
 def checked(command, *, cwd=PROBE, timeout, env=None, stage=None):
@@ -43,39 +47,129 @@ async def read_native(runtime, process):
     raise TimeoutError('No status from the exact native helper')
 
 
-def disposable_console_credential(private, account):
+def hosted_keyboard(private):
     keyboard = private / 'hosted-console-keys'
     checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleKeys.swift'),'-o',str(keyboard)],
             timeout=40,stage='Compile the disposable keyboard fixture')
     checked([str(keyboard),'preflight'],timeout=6,stage='Check inherited keyboard event permission')
-    if not re.fullmatch(r'runner[a-z0-9_-]*',account):
-        raise RuntimeError('Refusing to configure a temporary login credential for a non-runner account')
-    credential = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(20))
-    secret_path = private / 'hosted-console-login'
-    with os.fdopen(os.open(secret_path,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600),'w') as secret_file:
-        secret_file.write(credential)
-    def private_directory_command(action, command):
-        try:
-            completed = subprocess.run(command,timeout=14,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f'{action} timed out') from None
-        except OSError:
-            raise RuntimeError(f'{action} could not start') from None
-        if completed.returncode:
-            raise RuntimeError(f'{action} returned status {completed.returncode}')
+    return keyboard
 
+
+def private_directory_command(action, command):
     try:
-        command = ['/usr/bin/dscl','.']
-        private_directory_command('Local disposable account password change',
-                                  ['/usr/bin/sudo','-n',*command,'-passwd','/Users/'+account,credential])
-        private_directory_command('Local disposable account credential verification',
-                                  [*command,'-authonly',account,credential])
-    except RuntimeError as error:
-        print(f'{error}. Browser will check the real locked state only.',flush=True)
-        secret_path.unlink()
-        return keyboard, None
-    print('Set and independently verified a private runner-only credential with dscl.',flush=True)
-    return keyboard, secret_path
+        completed = subprocess.run(command,timeout=14,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f'{action} timed out') from None
+    except OSError:
+        raise RuntimeError(f'{action} could not start') from None
+    if completed.returncode:
+        raise RuntimeError(f'{action} returned status {completed.returncode}')
+
+
+def write_secret(path, credential):
+    with os.fdopen(os.open(path,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600),'w') as secret_file:
+        secret_file.write(credential)
+
+
+def console_owner():
+    return checked(['/usr/bin/stat','-f','%Su','/dev/console'],timeout=6).strip()
+
+
+def fresh_account_driver(initial_console):
+    if not re.fullmatch(r'runner[a-z0-9_-]*',initial_console):
+        raise RuntimeError('Fresh account provisioning requires the original hosted console account')
+    sudo = ['/usr/bin/sudo','-n']
+    absent = subprocess.run(['/usr/bin/id','-u',TEST_ACCOUNT],capture_output=True,timeout=6).returncode
+    if absent != 1:
+        raise RuntimeError('The disposable test account was not available as a fresh account name')
+    credential = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(20))
+    private_directory_command('Create independent standard test account',
+                              [*sudo,'/usr/sbin/sysadminctl','-addUser',TEST_ACCOUNT,
+                               '-fullName','Remote Desktop Cursor QA','-password',credential])
+    uid = int(checked(['/usr/bin/id','-u',TEST_ACCOUNT],timeout=6,stage='Find new test account UID').strip())
+    if uid < 501:
+        raise RuntimeError('The named test account resolved to a non-user UID')
+    private_directory_command('Verify the fresh account credential with dscl',
+                              ['/usr/bin/dscl','.','-authonly',TEST_ACCOUNT,credential])
+    print('Created a new standard test user and verified its fresh credential with dscl.',flush=True)
+
+    account_tools = {}
+    for tool, options in {
+        'python': [sys.executable,'/opt/homebrew/bin/python3.12','/opt/homebrew/bin/python3.13'],
+        'node': [shutil.which('node'),'/opt/homebrew/bin/node'],
+        'npm': [shutil.which('npm'),'/opt/homebrew/bin/npm'],
+    }.items():
+        for path in options:
+            if path and Path(path).is_file():
+                try:
+                    checked([*sudo,'-H','-u',TEST_ACCOUNT,path,'--version'],timeout=8,stage=f'Check test-user {tool}')
+                except RuntimeError:
+                    continue
+                account_tools[tool] = str(Path(path).resolve())
+                break
+        if tool not in account_tools:
+            raise RuntimeError(f'No accessible {tool} for the standard test user')
+
+    with tempfile.TemporaryDirectory(prefix='rd-login-control-',dir=os.environ['RUNNER_TEMP']) as scratch:
+        scratch = Path(scratch)
+        keyboard = hosted_keyboard(scratch)
+        initial_secret = scratch/'initial-login'
+        write_secret(initial_secret,credential)
+        workspace = Path(tempfile.mkdtemp(prefix='rdcursorqa-',dir='/Users/Shared'))
+        shutil.copytree(PROBE,workspace/'probe-mac-lock',
+                        ignore=shutil.ignore_patterns('mac-cursor-fixture','mac-*-results.json','__pycache__','mac-fixture-*'))
+        shutil.copytree(SOURCE,workspace/'mac',
+                        ignore=shutil.ignore_patterns('dist','.build','__pycache__','.venv','*.zip'))
+        runtime = workspace/'tmp'
+        runtime.mkdir()
+        secret_path = runtime/'hosted-console-login'
+        write_secret(secret_path,credential)
+        report, exit_file = workspace/'test-log', workspace/'test-exit'
+        label = 'org.remote-desktop.disposable-cursor-check'
+        service = workspace/f'{label}.plist'
+        env = dict(GITHUB_ACTIONS='true',RUNNER_OS='macOS',RD_QA_DISPOSABLE='github-hosted',
+                   RD_QA_FRESH_GUI_ACCOUNT='1',RD_QA_HOSTED_LOGIN_FILE=str(secret_path),
+                   RUNNER_TEMP=str(runtime),USER=TEST_ACCOUNT,LOGNAME=TEST_ACCOUNT,
+                   HOME=f'/Users/{TEST_ACCOUNT}',PATH=':'.join([
+                       str(Path(account_tools['npm']).parent), str(Path(account_tools['node']).parent),
+                       '/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin']))
+        # Preserve Bash as the job's responsible process and use the provider's existing authorizations.
+        script = '"$1" -u "$2" >"$3" 2>&1; result=$?; /usr/bin/printf "%s\\n" "$result" >"$4"; exit "$result"'
+        service.write_bytes(plistlib.dumps(dict(Label=label, RunAtLoad=True,
+            ProgramArguments=['/bin/bash','-c',script,'rd-guest-probe',account_tools['python'],
+                              str(workspace/'probe-mac-lock'/'hosted-mac-preflight.py'),str(report),str(exit_file)],
+            WorkingDirectory=str(workspace), EnvironmentVariables=env)))
+        checked([*sudo,'/usr/sbin/chown','-R',TEST_ACCOUNT+':staff',str(workspace)],timeout=20,
+                stage='Assign private probe payload to the fresh test user')
+        key_env = dict(os.environ,RD_QA_INITIAL_CONSOLE=initial_console,RD_QA_HOSTED_LOGIN_FILE=str(initial_secret))
+        checked([str(keyboard),'lock'],timeout=12,env=key_env,stage='Open the normal hosted Lock Screen')
+        time.sleep(1.8)
+        checked([str(keyboard),'wake'],timeout=12,env=key_env,stage='Wake the hosted Lock Screen')
+        checked([str(keyboard),'select-test-account'],timeout=12,env=key_env,
+                stage='Select the visibly named test account at the normal Lock Screen')
+        time.sleep(0.8)
+        checked([str(keyboard),'unlock'],timeout=12,env=key_env,
+                stage='Enter the verified test-account credential in the normal password field')
+        expiration = time.monotonic()+30
+        while console_owner()!=TEST_ACCOUNT:
+            if time.monotonic()>=expiration:
+                raise RuntimeError('The secure sign-in did not create a console session for the test account')
+            time.sleep(1)
+        print('Normal loginwindow sign-in made the test account the active console owner.',flush=True)
+
+        domain = f'gui/{uid}'
+        checked([*sudo,'/bin/launchctl','bootstrap',domain,str(service)],timeout=18,
+                stage='Start the native readiness and Chrome probe in the new Aqua session')
+        expiration = time.monotonic()+360
+        while time.monotonic()<expiration:
+            state = subprocess.run([*sudo,'/bin/cat',str(exit_file)],capture_output=True,text=True,timeout=5)
+            if state.returncode==0:
+                print(checked([*sudo,'/bin/cat',str(report)],timeout=12,stage='Read the filtered probe report'))
+                if state.stdout.strip()!='0':
+                    raise RuntimeError('The new Aqua session probe was incomplete')
+                return
+            time.sleep(3)
+        raise RuntimeError('The new Aqua session probe exceeded its time budget')
 
 
 def main():
@@ -85,7 +179,7 @@ def main():
         raise RuntimeError('This preflight may only run on a disposable GitHub-hosted macOS runner')
 
     sip = checked(['/usr/bin/csrutil','status'],timeout=8).strip()
-    console = checked(['/usr/bin/stat','-f','%Su','/dev/console'],timeout=8).strip()
+    console = console_owner()
     system = checked(['/usr/bin/sw_vers','-productVersion'],timeout=5).strip()
     sip_status = next((line.partition(':')[2].strip() for line in sip.splitlines()
                        if line.startswith('System Integrity Protection status:')), 'unreported')
@@ -93,6 +187,9 @@ def main():
                       'consoleMatchesRunner':console==getpass.getuser()}),flush=True)
     if console != getpass.getuser():
         raise RuntimeError('No active Aqua console for the disposable runner account')
+    if os.environ.get('RD_QA_FRESH_ACCOUNT_DRIVER')=='1':
+        fresh_account_driver(console)
+        return
 
     with tempfile.TemporaryDirectory(prefix='rd-guest-preflight-',dir=os.environ['RUNNER_TEMP']) as scratch:
         private = Path(scratch)
@@ -128,11 +225,9 @@ def main():
             env = dict(os.environ,RD_QA_SOURCE=str(SOURCE),RD_QA_RUNTIME=str(private),
                        PLAYWRIGHT_MODULE=str(playwright/'node_modules'/'playwright'),
                        RD_QA_NATIVE_DISPLAY_ONLY='1',RD_QA_LOCK_ONLY='1')
-            if os.environ.get('RD_QA_RUN_HOSTED_LOCK')=='1':
-                keyboard, credential = disposable_console_credential(private,console)
+            if os.environ.get('RD_QA_FRESH_GUI_ACCOUNT')=='1' and console==TEST_ACCOUNT:
+                keyboard = hosted_keyboard(private)
                 env.update(RD_QA_HOSTED_CONSOLE=str(keyboard),RD_QA_LOCK_WAIT_SECONDS='22')
-                if credential:
-                    env['RD_QA_HOSTED_LOGIN_FILE'] = str(credential)
             else:
                 env['RD_QA_HOSTED_PREFLIGHT_ONLY']='1'
             status = subprocess.run(['node','mac-live-cursor.cjs'],cwd=PROBE,env=env,timeout=145).returncode
