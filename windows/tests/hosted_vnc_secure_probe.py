@@ -171,6 +171,7 @@ async def main(candidate: Path):
                         pass
                 consent["launcherExit"] = uac_launcher.poll()
             return web.json_response({"console": state[1] if state else None, "markers": marker_states,
+                                      "vncConnections": app[gateway.SESSIONS_KEY].active_vnc_connections,
                                       "consent": consent})
 
         async def request_uac(_request):

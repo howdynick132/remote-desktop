@@ -110,11 +110,13 @@ async function verifyLockedFreshViews(page, state) {
     assert.equal((await state()).console,'locked');
     const ack = await moveCursor(page,point,'Lock screen');
     const previous = await state();
-    const viewer = await page.context().newPage();
-    try {
-      await viewer.addInitScript(() => {
-        if (location.pathname === '/desktop') sessionStorage.setItem('windows-remote-hide-host-cursor','true');
-      });
+    const viewer = page;
+    await viewer.goto(base+'/__probe/os');
+    await viewer.waitForFunction(async () => {
+      const response = await fetch('/__probe/os');
+      return response.ok && (await response.json()).vncConnections===0;
+    },undefined,{timeout:7000});
+    {
       // Load the observer before letting the unchanged release entry point execute.
       await viewer.route('**/assets/desktop.js', async route => {
         try {
@@ -124,7 +126,7 @@ async function verifyLockedFreshViews(page, state) {
           await route.abort();
           console.log('Fresh viewer instrumentation failed', String(error));
         }
-      });
+      },{times:1});
       await viewer.goto(base+'/desktop');
       await viewer.locator('#status[data-state=connected]').waitFor({timeout:15000});
       const complete = await viewer.waitForFunction(regions => {
@@ -170,8 +172,6 @@ async function verifyLockedFreshViews(page, state) {
       captures.push({ack,...decoded});
       console.log('Lock screen fresh viewer captured complete regions',
         JSON.stringify({ack,initialPointer:decoded.pointer,full:decoded.full,rectangles:decoded.rectangles}));
-    } finally {
-      await viewer.close();
     }
   }
   await page.bringToFront();
@@ -278,6 +278,7 @@ async function verifyLockedFreshViews(page, state) {
       } catch (error) {
         pixelFailure = error;
         console.log('Lock screen pixel check unresolved',error.message);
+        if (new URL(page.url()).pathname !== '/desktop') await page.goto(base+'/desktop');
       }
       let unlocked = null;
       for (let attempt = 0; attempt < 2 && !unlocked; attempt++) {
