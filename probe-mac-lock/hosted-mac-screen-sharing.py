@@ -470,6 +470,13 @@ def prepare_stock_account_menu(keyboard, original, scratch, visual, artifact):
 
 def choose_stock_account(keyboard, original, scratch, visual, artifact):
     env = dict(os.environ, RD_QA_INITIAL_CONSOLE=original)
+    entries = visual.preflight.checked(['/usr/bin/dscl', '.', '-list', '/Users', 'RealName'], timeout=8,
+                                      stage='Check the visible account prefix uniquely identifies the test user')
+    prefix = 'Remote Desktop C'
+    matches = [entry.split(maxsplit=1) for entry in entries.splitlines()
+               if len(entry.split(maxsplit=1)) == 2 and entry.split(maxsplit=1)[1].startswith(prefix)]
+    if matches == [[visual.TEST_ACCOUNT, 'Remote Desktop Cursor QA']]:
+        env['RD_QA_CONFIRMED_UNIQUE_ACCOUNT_PREFIX'] = prefix
     menu_entry = scratch/'sequoia-account-menu-not-open.png'
     screenshot(menu_entry)
     if not with_verified_frame(keyboard, 'sequoia-open-user-switcher', menu_entry, env):
@@ -492,8 +499,7 @@ def choose_stock_account(keyboard, original, scratch, visual, artifact):
     raise ObservationError('The named stock account selection did not lead to the physical loginwindow')
 
 
-async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact):
-    retained = []
+async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact, sign_in=None):
     for sample, delay in enumerate((0, 2, 4, 6), start=1):
         await asyncio.sleep(delay)
         path = scratch / ('ard-desktop.png' if sample == 1 else 'ard-locked.png')
@@ -506,12 +512,13 @@ async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifac
         encrypt_file(visual, frame, artifact)
         print(json.dumps({'twoAccountRetainedFrame': sample, 'ordinaryWakeKeySent': wake,
                           'consoleOwnerClass': 'root-loginwindow'}), flush=True)
-        retained.append(frame)
-    for frame in reversed(retained):
-        if visual.run_step(keyboard, 'stock-retained-frame-test-account-prompt',
-                           env=dict(os.environ, RD_QA_STOCK_SHARING_FRAME=str(frame)), timeout=12):
-            print('The stock authenticated connection photographed the exact disposable account beside Enter Password.',
-                  flush=True)
+        verification = subprocess.run([str(keyboard), 'stock-retained-frame-test-account-prompt'], timeout=10,
+                                      capture_output=True, text=True,
+                                      env=dict(os.environ, RD_QA_STOCK_SHARING_FRAME=str(frame)))
+        if verification.returncode == 0 and re.fullmatch(r'\d{1,4},\d{1,4}', verification.stdout.strip()):
+            print('A fresh authenticated frame showed the exact disposable account beside Enter Password.', flush=True)
+            if sign_in is not None:
+                sign_in(*map(int, verification.stdout.strip().split(',')))
             return
     raise ObservationError('The protected viewer did not recognize the exact named disposable login prompt')
 
@@ -556,6 +563,10 @@ def protected_vnc_worker():
             print('Stock viewer completed ServerInit.', flush=True)
             return super().vncConnectionMade()
 
+        def freshScreen(self, filename):
+            self.screen = None
+            return self.captureScreen(filename, incremental=False)
+
     class StockPasswordFactory(client.VNCDoToolFactory):
         protocol = StockPasswordClient
 
@@ -563,15 +574,35 @@ def protected_vnc_worker():
     if re.fullmatch(r'[a-z2-9]{8}', password) is None:
         return 2
     try:
-        with api.connect('127.0.0.1::5900', password=password, timeout=7,
+        with api.connect('127.0.0.1::5900', password=password, timeout=9,
                          factory_class=StockPasswordFactory) as viewer:
-            viewer.captureScreen(sys.argv[2])
+            viewer.freshScreen(sys.argv[2])
+            captured = time.monotonic()
             print('authenticated-frame', flush=True)
-            while (command := sys.stdin.readline(20)) in ('capture\n', 'wake-capture\n'):
+            while (command := sys.stdin.readline(20)) in ('capture\n', 'wake-capture\n', 'sign-in\n'):
+                if command == 'sign-in\n':
+                    location = sys.stdin.readline(12).strip()
+                    credential = sys.stdin.readline(23).strip()
+                    if (time.monotonic()-captured > 15 or Path('/dev/console').owner() != 'root'
+                            or re.fullmatch(r'\d{1,4},\d{1,4}', location) is None
+                            or re.fullmatch(r'[a-z2-9]{20}', credential) is None):
+                        raise ObservationError('The verified disposable stock prompt was no longer current')
+                    x, y = map(int, location.split(','))
+                    if not 0 < x < 1920 or not 0 < y < 1080:
+                        raise ObservationError('The verified disposable stock field did not fit the observed display')
+                    viewer.mouseMove(x, y)
+                    viewer.mousePress(1)
+                    for character in credential:
+                        viewer.keyPress(character)
+                    del credential
+                    viewer.keyPress('return')
+                    print('normal-job-sign-in-submitted', flush=True)
+                    break
                 if command == 'wake-capture\n':
                     viewer.keyPress('shift')
                     time.sleep(1)
-                viewer.captureScreen(sys.argv[3])
+                viewer.freshScreen(sys.argv[3])
+                captured = time.monotonic()
                 print('second-frame', flush=True)
         return 0
     except Exception as error:
@@ -581,7 +612,7 @@ def protected_vnc_worker():
         api.shutdown()
 
 
-def verify_password_console(client_modules, keyboard, scratch, visual, artifact, disposable_account=False):
+def verify_password_console(client_modules, keyboard, scratch, visual, artifact, disposable_account=None):
     dependency_path, image_module = client_modules
     original = Path('/dev/console').owner()
     if original != getpass.getuser() or not original.startswith('runner'):
@@ -633,10 +664,7 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact,
         viewer.stdin.write((password+'\n').encode())
         password = ''
 
-        async def capture(path, wake=False):
-            expected = b'authenticated-frame' if path == first else b'second-frame'
-            if path == second:
-                viewer.stdin.write(b'wake-capture\n' if wake else b'capture\n')
+        def await_viewer(expected):
             deadline = time.monotonic() + 22
             stages = (
                 b'Stock type 2 appeared in the viewer offer.',
@@ -658,8 +686,32 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact,
                     break
             raise RuntimeError('The protected stock viewer did not return the requested framebuffer')
 
+        async def capture(path, wake=False):
+            if path == second:
+                viewer.stdin.write(b'wake-capture\n' if wake else b'capture\n')
+            await_viewer(b'authenticated-frame' if path == first else b'second-frame')
+
+        def sign_in(x, y):
+            uid, credential = disposable_account
+            if Path('/dev/console').owner() != 'root':
+                raise ObservationError('The physical console left the verified loginwindow before normal sign-in')
+            viewer.stdin.write(b'sign-in\n' + f'{x},{y}\n'.encode() + credential.encode() + b'\n')
+            await_viewer(b'normal-job-sign-in-submitted')
+            for _ in range(28):
+                console = Path('/dev/console').stat()
+                if console.st_uid == uid and Path('/dev/console').owner() == visual.TEST_ACCOUNT:
+                    print('Normal macOS sign-in made the exact disposable test account the physical console owner.',
+                          flush=True)
+                    return
+                if Path('/dev/console').owner() != 'root':
+                    break
+                time.sleep(1)
+            raise ObservationError('Normal sign-in did not make the exact disposable account the active console owner')
+
         if disposable_account:
-            observation = observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact)
+            allow_sign_in = os.environ.get('RD_QA_CONNECT_BEFORE_ACCOUNT_SWITCH') != '1'
+            observation = observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact,
+                                                    sign_in=sign_in if allow_sign_in else None)
         else:
             observation = compare_viewer_frames(capture, image_module, original, desktop, keyboard, scratch,
                                                 visual, artifact, authentication=2)
@@ -716,13 +768,13 @@ def main():
         keyboard = visual.preflight.hosted_keyboard(scratch)
         info_only = os.environ.get('RD_QA_STOCK_INFO_ONLY') == '1'
         protected_mode = os.environ.get('RD_QA_PROTECTED_CONSOLE_MODE') == '1'
-        disposable_account = os.environ.get('RD_QA_PROBE_STOCK_ACCOUNT_PROMPT') == '1'
+        disposable_account = None
         ard = None if info_only else prepare_console_observer(scratch, protected_mode)
         inspect(['/usr/bin/open', '-a', 'System Settings'])
         time.sleep(5)
-        if disposable_account:
+        if os.environ.get('RD_QA_PROBE_STOCK_ACCOUNT_PROMPT') == '1':
             original = Path('/dev/console').owner()
-            visual.preflight.create_fresh_account(original)
+            disposable_account = visual.preflight.create_fresh_account(original)
             if os.environ.get('RD_QA_CONNECT_BEFORE_ACCOUNT_SWITCH') != '1':
                 prepare_stock_account_menu(keyboard, original, scratch, visual, artifact)
         settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])

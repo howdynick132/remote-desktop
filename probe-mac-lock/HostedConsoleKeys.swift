@@ -731,10 +731,26 @@ case "sequoia-choose-disposable-account":
     guard let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
     let words = sequoiaReadStatusMenu(in: URL(fileURLWithPath: path), height: 270)
     let accounts = words.filter { accountLabels.contains($0.0) && $0.1.y > 25 }
-    guard accounts.count == 1, let account = accounts.first?.1,
-          words.contains(where: { $0.0.hasPrefix("Login Window") && $0.1.y > account.y
-                                  && abs($0.1.x - account.x) < 100 }) else { exit(1) }
-    mouseClick(account)
+    if accounts.count == 1, let account = accounts.first?.1,
+       words.contains(where: { $0.0.hasPrefix("Login Window") && $0.1.y > account.y
+                               && abs($0.1.x - account.x) < 100 }) {
+        mouseClick(account)
+        break
+    }
+    guard environment["RD_QA_CONFIRMED_UNIQUE_ACCOUNT_PREFIX"] == "Remote Desktop C",
+          accounts.isEmpty,
+          let first = words.first(where: { $0.0 == "Remote" && (86...113).contains($0.1.y) }),
+          let second = words.first(where: {
+              ["Desktop C...", "Desktop C…"].contains($0.0) && abs(first.1.x - $0.1.x) < 12
+                  && (10...22).contains($0.1.y - first.1.y)
+          }),
+          let loginWindow = words.first(where: {
+              $0.0.hasPrefix("Login Window") && abs($0.1.x - second.1.x) < 65
+                  && (26...47).contains($0.1.y - second.1.y)
+          }),
+          words.contains(where: { $0.0.hasPrefix("Users & Groups Settings")
+                                  && (22...42).contains($0.1.y - loginWindow.1.y) }) else { exit(1) }
+    mouseClick(CGPoint(x: first.1.x, y: first.1.y - 35))
 case "stock-retained-frame-test-account-prompt":
     guard let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
     let words = recognizedWords(in: URL(fileURLWithPath: path))
@@ -742,6 +758,8 @@ case "stock-retained-frame-test-account-prompt":
           let password = words.first(where: { $0.0 == "Enter Password" })?.1,
           account.midY > password.midY, account.midY - password.midY < 0.18,
           abs(account.midX - password.midX) < 0.13 else { exit(1) }
+    let point = screenPoint(password)
+    print("\(Int(point.x)),\(Int(point.y))")
 case "click-control-center-icon":
     // The stock 1024×768 xcode-27 runner screenshot showed the icon at (854, 15).
     let display = CGDisplayBounds(CGMainDisplayID())
