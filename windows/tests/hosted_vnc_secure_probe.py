@@ -44,8 +44,8 @@ async def main(candidate: Path):
     session = console_display_state()
     if session != (policy["interactive"], "unlocked"):
         raise RuntimeError("The hosted runner process is outside the unlocked interactive console.")
-    if test == "uac" and (policy["enableLua"] != 1 or policy["secureDesktop"] != 1 or policy["consent"] == 0):
-        print("BLOCKED UAC: hosted console policy cannot show an admin prompt on the secure desktop; policy preserved.", flush=True)
+    if test == "uac" and (policy["enableLua"] != 1 or policy["secureDesktop"] != 1):
+        print("BLOCKED UAC: hosted console does not have active secure desktop protection; policy preserved.", flush=True)
         return 3
     alphabet = string.ascii_letters + string.digits
     unlock_password = "Ab7!" + "".join(secrets.choice(alphabet) for _ in range(20))
@@ -72,6 +72,11 @@ async def main(candidate: Path):
         "(Get-Service uvnc_service).Start(); "
         "(Get-Service uvnc_service).WaitForStatus('Running',[TimeSpan]::FromSeconds(12))"),
         check=True, timeout=18)
+    if test == "uac" and policy["consent"] == 0:
+        platform("strengthen-uac")
+        enabled = platform("policy", response=True)
+        assert enabled["enableLua"] == 1 and enabled["secureDesktop"] == 1 and enabled["consent"] == 2
+        print("Strengthened disposable runner policy from silent elevation to consent on secure desktop.", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="rd-secure-probe-") as temp:
         control = Path(temp) / "control"

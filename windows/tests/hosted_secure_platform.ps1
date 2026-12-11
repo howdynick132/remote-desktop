@@ -1,4 +1,4 @@
-param([ValidateSet('policy','set-password','start-uac','launch-uac','uac-state','cleanup-uac')][string]$Action,
+param([ValidateSet('policy','strengthen-uac','set-password','start-uac','launch-uac','uac-state','cleanup-uac')][string]$Action,
       [string]$RunTask, [string]$Helper, [string]$StatePath)
 $ErrorActionPreference = 'Stop'
 if ($Action -ne 'launch-uac' -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) {
@@ -9,6 +9,13 @@ if ($Action -eq 'policy') {
     @{ enableLua = $policy.EnableLUA; secureDesktop = $policy.PromptOnSecureDesktop;
        consent = $policy.ConsentPromptBehaviorAdmin; softwareSas = $policy.SoftwareSASGeneration;
        interactive = (Get-Process -Id $PID).SessionId } | ConvertTo-Json -Compress
+} elseif ($Action -eq 'strengthen-uac') {
+    $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    $policy = Get-ItemProperty -LiteralPath $path
+    if ($policy.EnableLUA -ne 1 -or $policy.PromptOnSecureDesktop -ne 1 -or $policy.ConsentPromptBehaviorAdmin -ne 0) {
+        throw 'This fixture changes only the hosted default from silent elevation to secure consent.'
+    }
+    Set-ItemProperty -LiteralPath $path -Name 'ConsentPromptBehaviorAdmin' -Value 2
 } elseif ($Action -eq 'set-password') {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $user = Get-LocalUser -SID $identity.User
