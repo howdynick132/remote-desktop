@@ -71,7 +71,16 @@ def select_account(keyboard, env):
             return action('visual-click', *labels)
 
         def choose_test_account():
-            return click('Remote Desktop Cursor QA', TEST_ACCOUNT)
+            if click('Remote Desktop Cursor QA', TEST_ACCOUNT):
+                return True
+            entries = preflight.checked(['/usr/bin/dscl', '.', '-list', '/Users', 'RealName'],
+                                        timeout=8, stage='Verify unique truncated test account label')
+            matches = [entry.split(maxsplit=1) for entry in entries.splitlines()
+                       if len(entry.split(maxsplit=1)) == 2
+                       and entry.split(maxsplit=1)[1].startswith('Remote Desktop C')]
+            if matches != [[TEST_ACCOUNT, 'Remote Desktop Cursor QA']]:
+                return False
+            return action('select-truncated-test-account')
 
         def open_control_center_gallery():
             capture('01-before-stock-control-center')

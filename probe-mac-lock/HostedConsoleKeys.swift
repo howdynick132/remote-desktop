@@ -371,6 +371,17 @@ case "menu-bar-switch":
     if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
     guard let box = visibleLabel(["Anka"]), box.midY > 0.94 else { exit(1) }
     mouseClick(screenPoint(box))
+case "select-truncated-test-account":
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let words = screenshotWords()
+    let menuVisible = words.contains(where: { $0.0.hasPrefix("Login Window") && $0.1.midX > 0.70 })
+    let testTileVisible = words.contains(where: {
+        ($0.0 == "Remote" || $0.0.hasPrefix("Remote Desktop C") || $0.0.hasPrefix("Desktop C"))
+            && $0.1.midX > 0.72 && $0.1.midX < 0.81 && $0.1.midY > 0.85
+    })
+    guard display.width == 1920, display.height == 1080, menuVisible, testTileVisible else { exit(1) }
+    // The current drawer shows the uniquely verified test account's truncated name under this tile.
+    mouseClick(CGPoint(x: display.minX + 1480, y: display.minY + 70))
 case "visual-click":
     let labels = Array(CommandLine.arguments.dropFirst(2))
     guard !labels.isEmpty, clickVisibleLabel(labels) else { exit(1) }
