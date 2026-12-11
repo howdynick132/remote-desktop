@@ -19,9 +19,12 @@ export async function createGaming(parent, ready, callbacks) {
   let transportStorage;try{transportStorage=sessionStorage;}catch{}
   const transportMemory=new TransportMemory(transportStorage);
   const profile = ready.profile;
-  const settings = { ...defaults, fps:profile.fps, bitrate:profile.bitrate,
-    videoSize:'1080p', videoCodec:'h264', hdr:false,
-    videoFrameQueueSize:1, audioSampleQueueSize:4, canvasVsync:false,
+  const lowResolution=callbacks.resolution==='720';
+  const smooth=callbacks.latency==='smooth';
+  const targetJitterMs=smooth?35:0;
+  const settings = { ...defaults, fps:profile.fps, bitrate:lowResolution?Math.min(8000,profile.bitrate):profile.bitrate,
+    videoSize:lowResolution?'720p':'1080p', videoCodec:'h264', hdr:false,
+    videoFrameQueueSize:smooth?2:1, audioSampleQueueSize:smooth?8:4, canvasVsync:false,
     webrtcConnectTimeoutMs:transport==='webrtc'?15000:4000,
     dataTransport: transportMemory.choose(transport), mouseMode:'follow' };
   const permissions = {allow_add_hosts:false, maximum_bitrate_kbps:30000,
@@ -86,8 +89,8 @@ export async function createGaming(parent, ready, callbacks) {
     inputPressure.observe(input);
     const peer = stream.transport?.peer;
     if (peer) for (const receiver of peer.getReceivers()) {
-      if ('jitterBufferTarget' in receiver && receiver.jitterBufferTarget !== 0) {
-        try {receiver.jitterBufferTarget=0;} catch { /* Browser/network may impose its own floor. */ }
+      if ('jitterBufferTarget' in receiver && receiver.jitterBufferTarget !== targetJitterMs) {
+        try {receiver.jitterBufferTarget=targetJitterMs;} catch { /* Browser/network may impose its own limits. */ }
       }
     }
     const renderer=stream.getVideoRenderer();

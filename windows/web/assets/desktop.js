@@ -10,10 +10,21 @@ const modeLabel=document.getElementById('connection-mode');
 const retryButton=document.getElementById('reconnect'), cadButton=document.getElementById('cad');
 const fullscreenButton=document.getElementById('fullscreen'), fullscreenHint=document.getElementById('fullscreen-hint');
 const statsPanel=document.getElementById('stream-stats');
+const settingsDrawer=document.getElementById('settings');
+const fullscreenSettings=document.getElementById('fullscreen-settings');
+const resolutionControl=document.getElementById('resolution');
+const latencyControl=document.getElementById('latency');
+const connectionSummary=document.getElementById('connection-summary');
+let savedStreamSettings;
+try{savedStreamSettings=JSON.parse(sessionStorage.getItem('remote-stream-settings'));}catch{}
+const streamSettings={
+  resolution:savedStreamSettings?.resolution==='720'?'720':'1080',
+  latency:savedStreamSettings?.latency==='smooth'?'smooth':'low',
+};
 const controllerLabel=document.createElement('span');
 controllerLabel.id='controller-status';controllerLabel.hidden=true;
 controllerLabel.title='Connect a controller to this device and press a button. Keep this tab focused. Standard Xbox/PlayStation layouts are forwarded as an Xbox controller; rumble is not forwarded.';
-document.querySelector('header .controls').prepend(controllerLabel);
+connectionSummary.after(controllerLabel);
 const policy=new SessionPolicy();
 const videoOnly=new URLSearchParams(location.search).has('video-only');
 let hintTimer, fullscreenBusy=false, rfb, retries=0, reconnectTimer;
@@ -200,7 +211,7 @@ async function startGaming(){
   const epoch=++gamingEpoch;
   fastImageSeen=false;fastBlackSince=0;
   preparing=true;modeLabel.textContent='Fast desktop';
-  setStatus(latestState.host_ready?'Connecting to ready desktop':'Preparing 1080p 60','connecting');
+  setStatus(latestState.host_ready?'Connecting to ready desktop':'Preparing Fast Desktop','connecting');
   // Fetch/parse media modules while the native display/encoder prepares.
   // Catch here as well so a failed preload cannot create an unhandled rejection.
   preloadGaming().catch(()=>{});
@@ -216,6 +227,7 @@ async function startGaming(){
     const layer=document.createElement('div');layer.className='gaming-layer';
     gamingLayer=layer;layer.style.visibility='hidden';screen.appendChild(layer);
     const candidate=await createGaming(layer,ready,{
+      ...streamSettings,
       controller(state){
         if(epoch!==gamingEpoch)return;
         controllerLabel.textContent=state.blocked?'Controller: browser blocked':state.paused?'Controller: paused':
@@ -227,9 +239,9 @@ async function startGaming(){
         layer.style.visibility='visible';clearTimeout(reconnectTimer);
         const previous=rfb;rfb=null;previous?.disconnect();
         vncVisible=false;fastProblem='';showVideoNotice();
-        if(cursorButton.getAttribute('aria-expanded')!=='true')layer.focus({preventScroll:true});
+        if(!settingsDrawer.open&&cursorButton.getAttribute('aria-expanded')!=='true')layer.focus({preventScroll:true});
         preparing=false;policy.succeeded();
-        modeLabel.textContent='Fast desktop';setStatus('Connected · 1080p','connected');
+        modeLabel.textContent='Fast Desktop';setStatus('Connected · '+streamSettings.resolution+'p','connected');
         status.title='';controls(true);
       },
       status(text){if(epoch===gamingEpoch && !gaming?.frames)setStatus(text.replace('Using transport:','Connecting'),'connecting');},
@@ -281,8 +293,8 @@ async function poll(){
       if(gaming?.frames){
         const data=(!statsPanel.hidden || !gaming.fps)?gaming.stats():null;
         const fps=gaming.fps || data?.transport?.webrtcFps;
-        if(fps)setStatus('Connected · 1080p · '+Math.round(fps)+' FPS','connected');
-        if(!statsPanel.hidden)statsPanel.textContent=`1080p · ${fps?.toFixed(1) || '60 target'} FPS · ${data.videoCodec || 'H264'}\n${data.videoPipeline || ''}\nRecent interval (signals are clues, not a root-cause verdict):\n${JSON.stringify(data.health || {},null,2)}\n${JSON.stringify(data.transport || {},null,2)}`;
+        if(fps)setStatus('Connected · '+streamSettings.resolution+'p · '+Math.round(fps)+' FPS','connected');
+        if(!statsPanel.hidden)statsPanel.textContent=`${streamSettings.resolution}p · ${fps?.toFixed(1) || '60 target'} FPS · ${data.videoCodec || 'H264'}\n${data.videoPipeline || ''}\n${JSON.stringify(data.health || {},null,2)}\n${JSON.stringify(data.transport || {},null,2)}`;
       }
       if(state.phase==='recovery' && gaming && Date.now()-preparedAt>1500)
         await stopGaming(state.reason,true,false);
@@ -331,7 +343,7 @@ cadButton.addEventListener('click',async()=>{
   }else if(rfb && vncConnectedAt){rfb.sendCtrlAltDel();rfb.focus();}
   else{pendingCad=true;if(!rfb)connect();}
 });
-retryButton.addEventListener('click',async()=>{
+async function reconnect(){
   if(vncLoadFailed){location.reload();return;}
   if(gaming || preparing)await stopGaming('Reconnecting',false,false);
   else{
@@ -340,6 +352,80 @@ retryButton.addEventListener('click',async()=>{
   }
   policy.retry();
   await poll();
+}
+retryButton.addEventListener('click',()=>void reconnect());
+document.getElementById('stream-settings').addEventListener('submit',event=>{
+  event.preventDefault();
+  const resolution=resolutionControl.value, latency=latencyControl.value;
+  if(resolution===streamSettings.resolution&&latency===streamSettings.latency)return;
+  Object.assign(streamSettings,{resolution,latency});
+  try{sessionStorage.setItem('remote-stream-settings',JSON.stringify(streamSettings));}catch{}
+  if(gaming||preparing){
+    settingsDrawer.close();
+    showFullscreenHint('Applying stream settings and reconnecting.');
+    void reconnect();
+  }else{
+    document.getElementById('stream-setting-status').textContent='Saved for the next Fast Desktop connection.';
+  }
+});
+function updateConnectionSummary(){
+  if(!settingsDrawer.open)return;
+  const ping=gaming?.health().rttMs;
+  const parts=[modeLabel.textContent,status.textContent];
+  if(Number.isFinite(ping))parts.push(Math.round(ping)+' ms network latency');
+  if(videoNotice.textContent&&!gaming?.frames)parts.push(videoNotice.textContent);
+  const summary=parts.join(' · ');
+  if(connectionSummary.textContent!==summary)connectionSummary.textContent=summary;
+}
+function toggleSettings(){
+  if(settingsDrawer.open){settingsDrawer.close();return;}
+  gaming?.prepareTaskView();
+  rfb?.blur();
+  resolutionControl.value=streamSettings.resolution;
+  latencyControl.value=streamSettings.latency;
+  settingsDrawer.showModal();
+  updateConnectionSummary();
+}
+document.getElementById('settings-button').addEventListener('click',toggleSettings);
+fullscreenSettings.addEventListener('click',toggleSettings);
+document.getElementById('close-settings').addEventListener('click',()=>settingsDrawer.close());
+settingsDrawer.addEventListener('close',()=>{
+  if(gaming?.frames)gamingLayer?.focus({preventScroll:true});
+  else rfb?.focus();
+});
+function settingsShortcut(event){
+  const fallback=event.code==='Space'&&event.shiftKey;
+  if(!event.ctrlKey||event.altKey||event.metaKey||!(event.code==='Tab'&&!event.shiftKey||fallback))return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if(event.type==='keydown'&&!event.repeat)toggleSettings();
+}
+document.addEventListener('keydown',settingsShortcut,true);
+document.addEventListener('keyup',settingsShortcut,true);
+const blankTabButton=document.getElementById('blank-tab');
+blankTabButton.hidden=window.top!==window;
+blankTabButton.addEventListener('click',()=>{
+  const tab=window.open('about:blank','_blank');
+  if(!tab){showFullscreenHint('Allow pop-ups to open the viewer in about:blank.');return;}
+  try{
+    const page=tab.document;
+    page.title='Remote Desktop';
+    page.documentElement.lang='en';
+    page.body.style.background='#090d15';
+    const frame=page.createElement('iframe');
+    frame.title='Remote Desktop';
+    frame.allow='autoplay; fullscreen; microphone; gamepad; speaker-selection';
+    frame.allowFullscreen=true;
+    frame.referrerPolicy='no-referrer';
+    frame.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0';
+    frame.src=location.href;
+    page.body.append(frame);
+    tab.opener=null;
+    location.replace('about:blank');
+  }catch{
+    tab.close();
+    showFullscreenHint('This browser could not open the viewer in about:blank.');
+  }
 });
 document.getElementById('mouse').addEventListener('click',()=>gaming?.mouse().catch(error=>showFullscreenHint(error.message)));
 document.getElementById('audio').addEventListener('click',()=>gaming?.audio());
@@ -347,7 +433,7 @@ document.getElementById('stats-toggle').addEventListener('click',()=>{statsPanel
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){policy.retry();void poll();}});
 // Reload/navigation closes the signaling socket, but must not race a new
 // page's start with an old keepalive stop. Abandoned pages expire server-side.
-setInterval(poll,500);
+setInterval(()=>{void poll();updateConnectionSummary();},500);
 void poll();
 
 function showFullscreenHint(text) {
@@ -373,13 +459,14 @@ fullscreenButton.addEventListener("click", async () => {
     // safety exit. JS cannot suppress fullscreen Escape on other browsers.
     if (navigator.keyboard?.lock) {
       try {
-        await navigator.keyboard.lock(["Escape"]);
+        await navigator.keyboard.lock(["Escape","Tab"]);
         locked = !!document.fullscreenElement;
         if (!locked) navigator.keyboard.unlock();
       } catch { /* Permission denied: ordinary fullscreen still works. */ }
     }
     if (document.fullscreenElement) {
-      showFullscreenHint(locked ? "Hold Escape for 2 seconds to exit fullscreen." : "Press Escape to exit. Hold-Escape needs Keyboard Lock support and permission (Chrome/Edge).");
+      showFullscreenHint(locked ? "Ctrl+Tab opens settings when supported. Hold Escape to exit fullscreen." :
+        "Ctrl+Shift+Space opens settings. Press Escape to exit fullscreen.");
       if(gaming)gamingLayer?.focus({preventScroll:true});
       else rfb?.focus();
     }
@@ -390,12 +477,18 @@ fullscreenButton.addEventListener("click", async () => {
   }
 });
 document.addEventListener("fullscreenchange", () => {
+  fullscreenSettings.hidden=!document.fullscreenElement;
+  document.getElementById('exit-fullscreen').hidden=!document.fullscreenElement;
   fullscreenButton.textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
   if (!document.fullscreenElement) {
     navigator.keyboard?.unlock?.();
     clearTimeout(hintTimer);
     fullscreenHint.hidden = true;
   }
+});
+document.getElementById('exit-fullscreen').addEventListener('click',async()=>{
+  settingsDrawer.close();
+  if(document.fullscreenElement)await document.exitFullscreen();
 });
 ["keydown", "mousedown", "touchstart"].forEach(type => screen.addEventListener(type, () => { if(!gaming && !preparing) {lastInputAt = Date.now(); staleReported = false;} }));
 
