@@ -42,7 +42,7 @@ async def read_native(runtime, process):
     raise TimeoutError('No status from the exact native helper')
 
 
-def disposable_console_credential(private, account, python):
+def disposable_console_credential(private, account):
     keyboard = private / 'hosted-console-keys'
     checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleKeys.swift'),'-o',str(keyboard)],
             timeout=40,stage='Compile the disposable keyboard fixture')
@@ -53,32 +53,18 @@ def disposable_console_credential(private, account, python):
     secret_path = private / 'hosted-console-login'
     with os.fdopen(os.open(secret_path,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600),'w') as secret_file:
         secret_file.write(credential)
-    setter = '''
-import pathlib,sys,pexpect
-guest=pathlib.Path(sys.argv[2]).read_text()
-stage=2
-try:
-    with pexpect.spawn('/usr/bin/sudo',['-n','/usr/bin/passwd',sys.argv[1]],timeout=10,encoding='utf-8',echo=False) as prompt:
-        prompt.expect('(?i)new password:')
-        prompt.sendline(guest)
-        stage=3
-        prompt.expect('(?i)(retype|repeat|again)[^:]*:')
-        prompt.sendline(guest)
-        stage=4
-        prompt.expect(pexpect.EOF)
-        prompt.close()
-        if prompt.exitstatus!=0 or prompt.signalstatus is not None:
-            raise RuntimeError('credential change did not succeed')
-except Exception:
-    sys.exit(stage)
-'''
-    result = subprocess.run([str(python),'-c',setter,account,str(secret_path)],timeout=26,
-                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    password_stage = {2:'the new password prompt',3:'the confirmation prompt',4:'passwd completion'}
-    if result.returncode:
-        raise RuntimeError('Normal temporary password configuration stopped before '
-                           + password_stage.get(result.returncode,'the password dialogue'))
-    print('Prepared a private, runner-only credential via the normal passwd prompt.',flush=True)
+    setter = private / 'hosted-console-account'
+    try:
+        checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleAccount.swift'),'-o',str(setter)],
+                timeout=40,stage='Compile the disposable local account tool')
+        checked(['/usr/bin/sudo','-n','/usr/bin/env','GITHUB_ACTIONS=true','RD_QA_DISPOSABLE=github-hosted',
+                 'RUNNER_OS=macOS','RUNNER_TEMP='+os.environ['RUNNER_TEMP'],str(setter),account,str(secret_path)],
+                timeout=14,stage='Set and verify the disposable account credential with OpenDirectory')
+    except RuntimeError as error:
+        print(f'{error}. Browser will check the real locked state only.',flush=True)
+        secret_path.unlink()
+        return keyboard, None
+    print('Set and verified a private runner-only credential through OpenDirectory.',flush=True)
     return keyboard, secret_path
 
 
@@ -133,10 +119,10 @@ def main():
                        PLAYWRIGHT_MODULE=str(playwright/'node_modules'/'playwright'),
                        RD_QA_NATIVE_DISPLAY_ONLY='1',RD_QA_LOCK_ONLY='1')
             if os.environ.get('RD_QA_RUN_HOSTED_LOCK')=='1':
-                checked([str(gateway_python),'-m','pip','--disable-pip-version-check','install','pexpect==4.9.0'],
-                        timeout=30,stage='Install private terminal dialogue driver')
-                keyboard, credential = disposable_console_credential(private,console,gateway_python)
-                env.update(RD_QA_HOSTED_CONSOLE=str(keyboard),RD_QA_HOSTED_LOGIN_FILE=str(credential),RD_QA_LOCK_WAIT_SECONDS='22')
+                keyboard, credential = disposable_console_credential(private,console)
+                env.update(RD_QA_HOSTED_CONSOLE=str(keyboard),RD_QA_LOCK_WAIT_SECONDS='22')
+                if credential:
+                    env['RD_QA_HOSTED_LOGIN_FILE'] = str(credential)
             else:
                 env['RD_QA_HOSTED_PREFLIGHT_ONLY']='1'
             status = subprocess.run(['node','mac-live-cursor.cjs'],cwd=PROBE,env=env,timeout=145).returncode
