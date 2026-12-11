@@ -386,6 +386,81 @@ func describeStockSharingAccess() {
     print("Stock Sharing access menu \(selected), password-protected VNC option \(protectedConsoleOption)")
 }
 
+func protectedVNCControls(expectedValue: NSNumber) -> (AXUIElement, AXUIElement, AXUIElement)? {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+          app.bundleIdentifier == systemSettings else { return nil }
+    let process = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(process, 0.2)
+    guard let windows = attribute(process, kAXWindowsAttribute) as? [AXUIElement],
+          windows.count == 1, let window = windows.first else { return nil }
+    let sheets = (attribute(window, "AXSheets") as? [AXUIElement]
+        ?? attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter {
+            attribute($0, kAXRoleAttribute) as? String == kAXSheetRole
+        }
+    guard sheets.count == 1, let sheet = sheets.first,
+          let frame = accessibleFrame(sheet) else {
+        print("The one verified stock Screen Sharing Options sheet was not available.")
+        return nil
+    }
+    var elements = [sheet]
+    var seen = Set<AXUIElement>()
+    var toggles = [AXUIElement](), fields = [AXUIElement](), done = [AXUIElement]()
+    var onHeading = false, passwordLabel = false
+    for _ in 0..<250 {
+        guard let item = elements.popLast() else { break }
+        guard seen.insert(item).inserted else { continue }
+        let role = attribute(item, kAXRoleAttribute) as? String ?? ""
+        let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
+            .compactMap { attribute(item, $0) as? String }
+        if role == kAXStaticTextRole {
+            let value = attribute(item, kAXValueAttribute) as? String
+            onHeading = onHeading || labels.contains("Screen Sharing: On") || value == "Screen Sharing: On"
+            passwordLabel = passwordLabel || labels.contains("Password") || value == "Password"
+        }
+        if role == kAXCheckBoxRole || role == "AXSwitch" {
+            if labels.contains("VNC viewers may control screen with password") {
+                toggles.append(item)
+            }
+        }
+        if role == kAXTextFieldRole,
+           attribute(item, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole {
+            fields.append(item)
+        }
+        if role == kAXButtonRole, labels.contains("Done") { done.append(item) }
+        elements.append(contentsOf: attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+    }
+    guard elements.isEmpty, onHeading, passwordLabel,
+          toggles.count == 1, fields.count == 1, done.count == 1,
+          let toggle = toggles.first, let field = fields.first, let finish = done.first,
+          [toggle, field, finish].allSatisfy({ element in
+              accessibleFrame(element).map { frame.contains($0) } ?? false
+          }),
+          attribute(toggle, kAXValueAttribute) as? NSNumber == expectedValue,
+          attribute(toggle, kAXEnabledAttribute) as? Bool == true else {
+        print("The verified Options sheet did not expose the unique protected VNC switch, secure Password field and Done control.")
+        return nil
+    }
+    return (toggle, field, finish)
+}
+
+func setPrivateStockVNCPassword() -> Bool {
+    guard let file = environment["RD_QA_STOCK_VNC_PASSWORD_FILE"],
+          let password = try? String(contentsOfFile: file, encoding: .utf8), password.count == 8,
+          password.allSatisfy({ $0 != " " && keys[$0] != nil }),
+          let (toggle, _, _) = protectedVNCControls(expectedValue: 0), press(toggle) else { return false }
+    Thread.sleep(forTimeInterval: 0.5)
+    guard let (_, field, _) = protectedVNCControls(expectedValue: 1),
+          attribute(field, kAXEnabledAttribute) as? Bool == true, clickLabeledElement(field),
+          let focused = attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
+          CFGetTypeID(focused) == AXUIElementGetTypeID(),
+          CFEqual(focused, field) else { return false }
+    key(0, flags: .maskCommand)
+    key(51)
+    for character in password { key(keys[character]!) }
+    guard let (_, _, finish) = protectedVNCControls(expectedValue: 1) else { return false }
+    return press(finish)
+}
+
 let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
     "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,
     "4":21,"6":22,"5":23,"9":25,"7":26,"8":28,"0":29,"o":31,"u":32,"i":34,"p":35,
@@ -625,6 +700,8 @@ case "stock-sharing-ax-information":
     guard openVerifiedStockSharingInformation() else { exit(1) }
 case "stock-sharing-access-state":
     describeStockSharingAccess()
+case "stock-sharing-set-private-vnc-password":
+    guard setPrivateStockVNCPassword() else { exit(1) }
 case "stock-sharing-close-information":
     guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == systemSettings,
           let done = findControl(in: systemSettings, named: ["Done"], pressable: true),

@@ -6,11 +6,13 @@ import getpass
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import json
+import logging
 import os
 from pathlib import Path
 import plistlib
 import re
 import secrets
+import select
 import socket
 import subprocess
 import sys
@@ -149,7 +151,7 @@ def verify_firewall_guard(guarded_action):
                 print('Disposable firewall cleanup reported a failure.', flush=True)
 
 
-def check_stock_protocol():
+def check_stock_protocol(required_type=33):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         try:
@@ -163,7 +165,7 @@ def check_stock_protocol():
                     if not type_count or not 1 <= type_count[0] <= 32:
                         raise RuntimeError('The stock endpoint did not offer RFB authentication')
                     types = list(stream.read(type_count[0]))
-                    if len(types) != type_count[0] or 1 in types or 33 not in types:
+                    if len(types) != type_count[0] or 1 in types or required_type not in types:
                         raise RuntimeError('The stock endpoint did not offer the required authenticated Apple mode')
                     print(json.dumps({'stockRfbHandshakeOnLoopback': True,
                                       'authTypeCodes': types}), flush=True)
@@ -201,16 +203,19 @@ def exact_stock_control(keyboard, action):
     return result.returncode == 0
 
 
-def prepare_ard_observer(scratch):
+def prepare_console_observer(scratch, protected_mode):
     dependencies = scratch/'viewer-dependencies'
+    protocol_client = 'vncdotool==1.2.0' if protected_mode else 'asyncvnc==1.3.0'
     result = inspect([sys.executable, '-m', 'pip', '--disable-pip-version-check', 'install',
                       '--no-cache-dir', '--only-binary=:all:', '--target', str(dependencies),
-                      'asyncvnc==1.3.0', 'Pillow'], timeout=85)
+                      protocol_client, 'Pillow'], timeout=85)
     if result.returncode:
         raise RuntimeError('The disposable stock-console observation wheels were unavailable')
     sys.path.insert(0, str(dependencies))
-    import asyncvnc
     from PIL import Image
+    if protected_mode:
+        return dependencies, Image
+    import asyncvnc
     return asyncvnc, Image
 
 
@@ -318,8 +323,11 @@ def verify_ard_console(client_modules, keyboard, scratch, visual, artifact):
         try:
             async with asyncvnc.connect('127.0.0.1', port=5900, username=visual.TEST_ACCOUNT,
                                         password=password, opener=only_loopback) as viewer:
-                await compare_viewer_frames(viewer, image_module, original, desktop, keyboard,
-                                            scratch, visual, artifact)
+                async def frame(path):
+                    image_module.fromarray(await asyncio.wait_for(viewer.screenshot(), timeout=22)).save(path)
+
+                await compare_viewer_frames(frame, image_module, original, desktop, keyboard,
+                                            scratch, visual, artifact, authentication=33)
         finally:
             for writer in opened:
                 writer.close()
@@ -337,14 +345,15 @@ def verify_ard_console(client_modules, keyboard, scratch, visual, artifact):
         raise RuntimeError(f'The stock authenticated Apple observer failed ({type(error).__name__})') from None
 
 
-async def compare_viewer_frames(viewer, image_module, original, desktop, keyboard, scratch, visual, artifact):
+async def compare_viewer_frames(capture, image_module, original, desktop, keyboard, scratch,
+                                visual, artifact, authentication):
     first = scratch/'ard-desktop.png'
-    image_module.fromarray(await asyncio.wait_for(viewer.screenshot(), timeout=22)).save(first)
+    await capture(first)
     local_pixels = sample_region(image_module, desktop)
     remote_pixels = sample_region(image_module, first)
     same_desktop = agreement(local_pixels, remote_pixels)
     owner_unchanged = Path('/dev/console').owner() == original
-    print(json.dumps({'stockArdAuthenticated': True, 'sameDesktopSampleFraction': same_desktop,
+    print(json.dumps({'stockFramebufferAuthenticated': authentication, 'sameDesktopSampleFraction': same_desktop,
                       'physicalConsoleOwnerUnchanged': owner_unchanged}), flush=True)
     encrypt_file(visual, first, artifact)
     if not owner_unchanged or len(set(local_pixels)) < 15 or same_desktop < 0.87:
@@ -362,7 +371,7 @@ async def compare_viewer_frames(viewer, image_module, original, desktop, keyboar
     local_lock = scratch/'local-loginwindow.png'
     screenshot(local_lock)
     second = scratch/'ard-locked.png'
-    image_module.fromarray(await asyncio.wait_for(viewer.screenshot(), timeout=22)).save(second)
+    await capture(second)
     local_locked = sample_region(image_module, local_lock)
     same_lock = agreement(local_locked, sample_region(image_module, second))
     screen_changed = agreement(local_pixels, local_locked) < 0.65
@@ -379,6 +388,87 @@ def encrypt_file(visual, path, artifact):
                               '-outform', 'DER', '-in', str(path), '-out', str(artifact/(path.name+'.p7m')),
                               str(PROBE/'visual-artifact-cert.pem')], timeout=9,
                              stage='Encrypt the disposable private comparison frame')
+
+
+def protected_vnc_worker():
+    if (os.environ.get('RD_QA_DISPOSABLE') != 'github-hosted' or os.environ.get('RUNNER_OS') != 'macOS'
+            or os.environ.get('GITHUB_ACTIONS') != 'true' or len(sys.argv) != 4):
+        return 2
+    from vncdotool import api, client, rfb
+    logging.disable(logging.CRITICAL)
+
+    class StockPasswordClient(client.VNCDoToolClient):
+        SUPPORTED_AUTHS = {rfb.AuthTypes.VNC_AUTHENTICATION}
+
+    class StockPasswordFactory(client.VNCDoToolFactory):
+        protocol = StockPasswordClient
+
+    password = sys.stdin.readline(12).strip()
+    if re.fullmatch(r'[a-z2-9]{8}', password) is None:
+        return 2
+    try:
+        with api.connect('127.0.0.1::5900', password=password, timeout=7,
+                         factory_class=StockPasswordFactory) as viewer:
+            viewer.captureScreen(sys.argv[2])
+            print('authenticated-frame', flush=True)
+            if sys.stdin.readline(12) == 'capture\n':
+                viewer.captureScreen(sys.argv[3])
+                print('second-frame', flush=True)
+        return 0
+    except Exception as error:
+        print(f'Stock password console viewer failed ({type(error).__name__}).', flush=True)
+        return 1
+    finally:
+        api.shutdown()
+
+
+def verify_password_console(client_modules, keyboard, scratch, visual, artifact):
+    dependency_path, image_module = client_modules
+    original = Path('/dev/console').owner()
+    if original != getpass.getuser() or not original.startswith('runner'):
+        raise RuntimeError('The configured guest runner no longer owns the console')
+    password = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(8))
+    secret_path = scratch/'private-stock-vnc-password'
+    secret_path.write_text(password)
+    try:
+        if not visual.run_step(keyboard, 'stock-sharing-set-private-vnc-password',
+                               env=dict(os.environ, RD_QA_STOCK_VNC_PASSWORD_FILE=str(secret_path)), timeout=20):
+            raise RuntimeError('The standard stock Options password field was not verified and committed')
+    finally:
+        secret_path.unlink(missing_ok=True)
+    check_stock_protocol(required_type=2)
+    desktop = scratch/'local-desktop.png'
+    screenshot(desktop)
+    first, second = scratch/'ard-desktop.png', scratch/'ard-locked.png'
+    viewer = subprocess.Popen([sys.executable, __file__, '--protected-vnc-worker', str(first), str(second)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                              env=dict(os.environ, PYTHONPATH=str(dependency_path)))
+    try:
+        viewer.stdin.write((password+'\n').encode())
+        password = ''
+
+        async def capture(path):
+            expected = b'authenticated-frame' if path == first else b'second-frame'
+            if path == second:
+                viewer.stdin.write(b'capture\n')
+            ready, _, _ = select.select([viewer.stdout], [], [], 22)
+            observed = viewer.stdout.readline().strip() if ready else b''
+            if observed != expected:
+                if re.fullmatch(rb'Stock password console viewer failed \([a-zA-Z_]+\)\.', observed):
+                    print(observed.decode(), flush=True)
+                raise RuntimeError('The protected stock viewer did not return the requested framebuffer')
+
+        asyncio.run(asyncio.wait_for(compare_viewer_frames(
+            capture, image_module, original, desktop, keyboard, scratch, visual, artifact,
+            authentication=2), timeout=85))
+    finally:
+        if viewer.poll() is None:
+            viewer.terminate()
+        try:
+            viewer.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            viewer.kill()
+            viewer.wait(timeout=3)
 
 
 def main():
@@ -419,7 +509,8 @@ def main():
         scratch = Path(directory)
         keyboard = visual.preflight.hosted_keyboard(scratch)
         info_only = os.environ.get('RD_QA_STOCK_INFO_ONLY') == '1'
-        ard = None if info_only else prepare_ard_observer(scratch)
+        protected_mode = os.environ.get('RD_QA_PROTECTED_CONSOLE_MODE') == '1'
+        ard = None if info_only else prepare_console_observer(scratch, protected_mode)
         inspect(['/usr/bin/open', '-a', 'System Settings'])
         time.sleep(5)
         settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
@@ -446,18 +537,26 @@ def main():
             except RuntimeError:
                 visual.encrypted_snapshot('stock-sharing-activation-blocker', scratch, artifact)
                 raise
-            if exact_stock_control(keyboard, 'stock-sharing-ax-information'):
+            information_opened = exact_stock_control(keyboard, 'stock-sharing-ax-information')
+            if information_opened:
                 time.sleep(2)
                 exact_stock_control(keyboard, 'stock-sharing-access-state')
                 visual.encrypted_snapshot('stock-sharing-options', scratch, artifact)
-                exact_stock_control(keyboard, 'stock-sharing-close-information')
             else:
                 visual.encrypted_snapshot('stock-sharing-active', scratch, artifact)
-            if ard:
+            if protected_mode:
+                if not information_opened or not ard:
+                    raise RuntimeError('The actual stock Options sheet must be open for the protected VNC probe')
+                verify_password_console(ard, keyboard, scratch, visual, artifact)
+            elif ard:
+                if information_opened:
+                    exact_stock_control(keyboard, 'stock-sharing-close-information')
                 verify_ard_console(ard, keyboard, scratch, visual, artifact)
 
         verify_firewall_guard(verify_service)
 
 
 if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == '--protected-vnc-worker':
+        raise SystemExit(protected_vnc_worker())
     main()
