@@ -436,8 +436,8 @@ async def compare_viewer_frames(capture, image_module, original, desktop, keyboa
 def prepare_stock_account_menu(keyboard, original, scratch, visual, artifact):
     env = dict(os.environ, RD_QA_INITIAL_CONSOLE=original)
 
-    def action(step):
-        return visual.run_step(keyboard, step, env=env, timeout=14)
+    def action(step, timeout=14):
+        return visual.run_step(keyboard, step, env=env, timeout=timeout)
 
     settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.ControlCenter-Settings.extension'])
     if settings.returncode != 0:
@@ -449,12 +449,12 @@ def prepare_stock_account_menu(keyboard, original, scratch, visual, artifact):
     else:
         visual.encrypted_snapshot('sequoia-control-center-window-missing', scratch, artifact)
         raise ObservationError('The observed stock Control Center window could not be verified')
-    if not action('sequoia-control-center-scroll'):
+    if not action('sequoia-control-center-scroll', timeout=25):
         visual.encrypted_snapshot('sequoia-stock-scrollbar-unrecognized', scratch, artifact)
         raise ObservationError('The photographed stock Control Center scrollbar could not be verified')
     time.sleep(1)
     visual.encrypted_snapshot('sequoia-control-center-after-stock-drag', scratch, artifact)
-    if not action('sequoia-user-switch-menu-setting'):
+    if not action('sequoia-user-switch-menu-setting', timeout=25):
         visual.encrypted_snapshot('sequoia-user-switch-setting-missing', scratch, artifact)
         raise ObservationError('The stock Fast User Switching menu setting was not visible')
     time.sleep(1)
