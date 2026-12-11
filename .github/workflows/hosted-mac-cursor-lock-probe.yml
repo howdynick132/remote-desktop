@@ -1,0 +1,28 @@
+name: Disposable Mac cursor-lock preflight
+
+on:
+  push:
+    branches: [codex/rd-mac-lock-hosted]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guest-preflight:
+    runs-on: macos-latest
+    timeout-minutes: 13
+    env:
+      RD_QA_DISPOSABLE: ${{ runner.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify actual macOS runner context and native ScreenCaptureKit readiness
+        run: python probe-mac-lock/hosted-mac-preflight.py
