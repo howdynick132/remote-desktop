@@ -103,7 +103,7 @@ async def main(candidate: Path):
         controller.enabled = False
         app = gateway.create_app(Settings(ROOT, bridge_password, bridge_password, port=0), controller)
         sequence = 0
-        uac_started = False
+        uac_launcher = None
 
         async def surface_change(request):
             nonlocal sequence
@@ -126,25 +126,28 @@ async def main(candidate: Path):
         async def os_state(_request):
             state = console_display_state()
             consent = {}
-            if test == "uac" and uac_started:
+            if test == "uac" and uac_launcher is not None:
                 consent = await asyncio.to_thread(platform, "uac-state", response=True)
-                try:
-                    consent.update(json.loads(consent_file.read_text(encoding="ascii")))
-                except (OSError, ValueError):
-                    pass
+                for file in (consent_file, consent_file.with_suffix(".json.launcher.json")):
+                    try:
+                        consent.update(json.loads(file.read_text(encoding="ascii")))
+                    except (OSError, ValueError):
+                        pass
+                consent["launcherExit"] = uac_launcher.poll()
             return web.json_response({"console": state[1] if state else None, "markers": marker_states,
                                       "consent": consent})
 
         async def request_uac(_request):
-            nonlocal uac_started
-            if test != "uac" or uac_started:
+            nonlocal uac_launcher
+            if test != "uac" or uac_launcher is not None:
                 raise web.HTTPBadRequest()
             helper = Path(os.environ["RUNNER_TEMP"]) / "HostedCursorSecondApp.exe"
-            uac_started = True
             credential = "Az7!" + "".join(secrets.choice(alphabet) for _ in range(20))
-            await asyncio.to_thread(platform, "start-uac", "-RunTask", task, "-Helper", str(helper),
-                                    "-StatePath", str(consent_file),
-                                    environment={**os.environ, "RD_PROBE_UAC_PASSWORD": credential})
+            uac_launcher = subprocess.Popen(
+                powershell("-File", str(TESTS / "hosted_secure_platform.ps1"), "-Action", "start-uac",
+                           "-RunTask", task, "-Helper", str(helper), "-StatePath", str(consent_file)),
+                env={**os.environ, "RD_PROBE_UAC_PASSWORD": credential},
+            )
             return web.json_response({"requested": True})
 
         app.router.add_post("/__probe/surface", surface_change)
@@ -165,7 +168,10 @@ async def main(candidate: Path):
                     await asyncio.wait_for(browser.wait(), 5)
         finally:
             await runner.cleanup()
-            if uac_started:
+            if uac_launcher is not None:
+                if uac_launcher.poll() is None:
+                    uac_launcher.kill()
+                    uac_launcher.wait(timeout=5)
                 await asyncio.to_thread(platform, "cleanup-uac", "-RunTask", task)
             if surface.poll() is None:
                 surface.kill()

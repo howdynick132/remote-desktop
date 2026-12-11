@@ -66,7 +66,7 @@ const marker = [43, 104, 185];
     console.log('Released 0.5.34 cold hidden image and authenticated console marker passed.');
     if (test === 'uac') {
       assert((await page.request.post(base + '/__probe/uac')).ok());
-      const consent = await waitState(value => value.console === 'unlocked' && value.consent.prompt, 16000);
+      const consent = await waitState(value => value.console === 'unlocked' && value.consent.prompt, 35000);
       if (!consent) {
         const observed = await state();
         throw new Error(`Genuine UAC consent did not appear while the console was unlocked: ${JSON.stringify(observed.consent)}`);
