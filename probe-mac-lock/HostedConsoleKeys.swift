@@ -386,41 +386,42 @@ func describeStockSharingAccess() {
     print("Stock Sharing access menu \(selected), password-protected VNC option \(protectedConsoleOption)")
 }
 
-func protectedVNCControls(expectedValue: NSNumber) -> (AXUIElement, AXUIElement, AXUIElement)? {
+func protectedVNCControls(expectedValue: NSNumber) -> (AXUIElement, AXUIElement?, AXUIElement)? {
     guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
           app.bundleIdentifier == systemSettings else { return nil }
     let process = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(process, 0.2)
     guard let windows = attribute(process, kAXWindowsAttribute) as? [AXUIElement],
-          windows.count == 1, let window = windows.first else { return nil }
-    let sheets = (attribute(window, "AXSheets") as? [AXUIElement]
-        ?? attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter {
-            attribute($0, kAXRoleAttribute) as? String == kAXSheetRole
-        }
-    guard sheets.count == 1, let sheet = sheets.first,
-          let frame = accessibleFrame(sheet) else {
-        print("The one verified stock Screen Sharing Options sheet was not available.")
-        return nil
-    }
-    var elements = [sheet]
+          windows.count == 1, let window = windows.first,
+          attribute(window, kAXRoleAttribute) as? String == kAXWindowRole,
+          let frame = accessibleFrame(window) else { return nil }
+    var elements = [window]
     var seen = Set<AXUIElement>()
-    var toggles = [AXUIElement](), fields = [AXUIElement](), done = [AXUIElement]()
-    var onHeading = false, passwordLabel = false
-    for _ in 0..<250 {
+    var switches = [AXUIElement](), namedSwitches = [AXUIElement]()
+    var fields = [AXUIElement](), done = [AXUIElement]()
+    var toggleLabel: CGRect?, passwordLabel: CGRect?
+    var onHeading = false, accessPopup = false
+    let vncLabel = "VNC viewers may control screen with password"
+    for _ in 0..<350 {
         guard let item = elements.popLast() else { break }
         guard seen.insert(item).inserted else { continue }
         let role = attribute(item, kAXRoleAttribute) as? String ?? ""
         let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
             .compactMap { attribute(item, $0) as? String }
-        if role == kAXStaticTextRole {
+        if role == kAXStaticTextRole || role == "AXHeading" {
             let value = attribute(item, kAXValueAttribute) as? String
             onHeading = onHeading || labels.contains("Screen Sharing: On") || value == "Screen Sharing: On"
-            passwordLabel = passwordLabel || labels.contains("Password") || value == "Password"
+                || labels.contains("Screen Sharing") || value == "Screen Sharing"
+            if labels.contains("Password") || value == "Password" { passwordLabel = accessibleFrame(item) }
+            if labels.contains(vncLabel) || value == vncLabel { toggleLabel = accessibleFrame(item) }
+        }
+        if role == kAXPopUpButtonRole, let value = attribute(item, kAXValueAttribute) as? String,
+           value == "Only these users" || value == "All users" {
+            accessPopup = true
         }
         if role == kAXCheckBoxRole || role == "AXSwitch" {
-            if labels.contains("VNC viewers may control screen with password") {
-                toggles.append(item)
-            }
+            switches.append(item)
+            if labels.contains(vncLabel) { namedSwitches.append(item) }
         }
         if role == kAXTextFieldRole,
            attribute(item, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole {
@@ -429,18 +430,26 @@ func protectedVNCControls(expectedValue: NSNumber) -> (AXUIElement, AXUIElement,
         if role == kAXButtonRole, labels.contains("Done") { done.append(item) }
         elements.append(contentsOf: attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
     }
-    guard elements.isEmpty, onHeading, passwordLabel,
-          toggles.count == 1, fields.count == 1, done.count == 1,
-          let toggle = toggles.first, let field = fields.first, let finish = done.first,
-          [toggle, field, finish].allSatisfy({ element in
+    let toggles = namedSwitches.isEmpty ? switches.filter { item in
+        guard let label = toggleLabel, let box = accessibleFrame(item) else { return false }
+        return abs(box.midY - label.midY) <= 8 && box.minX > label.maxX
+    } : namedSwitches
+    let secureFields = fields.filter { item in
+        guard let label = passwordLabel, let box = accessibleFrame(item) else { return false }
+        return abs(box.midY - label.midY) <= 8 && box.minX > label.maxX && frame.contains(box)
+    }
+    guard elements.isEmpty, onHeading, accessPopup,
+          toggles.count == 1, let toggle = toggles.first,
+          done.count == 1, let finish = done.first,
+          [toggle, finish].allSatisfy({ element in
               accessibleFrame(element).map { frame.contains($0) } ?? false
           }),
           attribute(toggle, kAXValueAttribute) as? NSNumber == expectedValue,
           attribute(toggle, kAXEnabledAttribute) as? Bool == true else {
-        print("The verified Options sheet did not expose the unique protected VNC switch, secure Password field and Done control.")
+        print("Stock Options check heading \(onHeading), access popup \(accessPopup), VNC switch candidates \(toggles.count), secure field candidates \(secureFields.count), Done candidates \(done.count)")
         return nil
     }
-    return (toggle, field, finish)
+    return (toggle, secureFields.count == 1 ? secureFields.first : nil, finish)
 }
 
 func setPrivateStockVNCPassword() -> Bool {
@@ -449,11 +458,14 @@ func setPrivateStockVNCPassword() -> Bool {
           password.allSatisfy({ $0 != " " && keys[$0] != nil }),
           let (toggle, _, _) = protectedVNCControls(expectedValue: 0), press(toggle) else { return false }
     Thread.sleep(forTimeInterval: 0.5)
-    guard let (_, field, _) = protectedVNCControls(expectedValue: 1),
+    guard let (_, verifiedField, _) = protectedVNCControls(expectedValue: 1), let field = verifiedField,
           attribute(field, kAXEnabledAttribute) as? Bool == true, clickLabeledElement(field),
           let focused = attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
           CFGetTypeID(focused) == AXUIElementGetTypeID(),
-          CFEqual(focused, field) else { return false }
+          CFEqual(focused, field) else {
+        print("The unique enabled secure stock Password field did not acquire verified focus.")
+        return false
+    }
     key(0, flags: .maskCommand)
     key(51)
     for character in password { key(keys[character]!) }

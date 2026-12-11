@@ -439,8 +439,11 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact)
     secret_path = scratch/'private-stock-vnc-password'
     secret_path.write_text(password)
     try:
-        if not visual.run_step(keyboard, 'stock-sharing-set-private-vnc-password',
-                               env=dict(os.environ, RD_QA_STOCK_VNC_PASSWORD_FILE=str(secret_path)), timeout=20):
+        result = subprocess.run([str(keyboard), 'stock-sharing-set-private-vnc-password'], timeout=20,
+                                env=dict(os.environ, RD_QA_STOCK_VNC_PASSWORD_FILE=str(secret_path)),
+                                capture_output=True, text=True)
+        print(f'stock-sharing-set-private-vnc-password status {result.returncode} {result.stdout.strip()}', flush=True)
+        if result.returncode != 0:
             raise RuntimeError('The standard stock Options password field was not verified and committed')
     finally:
         secret_path.unlink(missing_ok=True)
