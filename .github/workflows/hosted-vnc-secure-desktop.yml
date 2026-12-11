@@ -1,0 +1,53 @@
+name: Released Windows VNC secure desktop
+on:
+  push:
+    branches: ['codex/rd-vnc-secure-desktop-1210']
+permissions:
+  contents: read
+jobs:
+  secure:
+    runs-on: windows-2025
+    timeout-minutes: 11
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ['uac', 'lock']
+    defaults:
+      run:
+        working-directory: windows
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact published package and capture runtime
+        timeout-minutes: 4
+        run: |
+          $archive = "$env:RUNNER_TEMP\rd-release.zip"
+          curl.exe --fail --location --max-time 50 --retry 2 --retry-max-time 100 'https://github.com/howdynick132/remote-desktop-updates/releases/download/v0.5.34/RemoteDesktop-update.zip' --output $archive
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne 'a14a2ec017e15ed71089f992bd92ddfb3b5802d79e0d31c89eba3ab9f9770039') { throw 'Released 0.5.34 archive checksum failed.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP\rd-release"
+          $root = "$env:RUNNER_TEMP\rd-release\RemoteDesktop"
+          if ((Get-Content "$root\project.json" -Raw | ConvertFrom-Json).version -ne '0.5.34') { throw 'Unexpected archive version.' }
+          $pin = (Get-Content "$root\config\setup.lock.json" -Raw | ConvertFrom-Json).ultravnc_cursor_excluded
+          $candidate = "$env:RUNNER_TEMP\released-winvnc.exe"
+          curl.exe --fail --location --max-time 40 --retry 2 --retry-max-time 80 $pin.url --output $candidate
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $candidate).Hash -ne $pin.sha256) { throw 'Released VNC runtime checksum failed.' }
+          python -m pip install -r "$root\requirements.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --prefix "$env:RUNNER_TEMP\rd-probe-js" playwright@1.53.2 --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Add-Type -TypeDefinition (Get-Content tests/HostedCursorSecondApp.cs -Raw) -ReferencedAssemblies System.Windows.Forms.dll,System.Drawing.dll -OutputAssembly "$env:RUNNER_TEMP\HostedCursorSecondApp.exe" -OutputType WindowsApplication
+      - name: Hosted secure desktop and real Chrome
+        timeout-minutes: 6
+        env:
+          RD_PROBE_SECURE_TEST: ${{ matrix.test }}
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP\rd-probe-js\node_modules"
+          python tests/hosted_vnc_secure_probe.py "$env:RUNNER_TEMP\rd-release\RemoteDesktop" "$env:RUNNER_TEMP\released-winvnc.exe"
+          exit $LASTEXITCODE
