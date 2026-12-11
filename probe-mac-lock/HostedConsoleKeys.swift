@@ -361,6 +361,13 @@ case "drag-gallery-user-switch":
     guard display.contains(tile), display.contains(menuBar) else { exit(1) }
     mouseDrag(from: tile, to: menuBar)
 case "menu-bar-switch":
+    let display = CGDisplayBounds(CGMainDisplayID())
+    if display.width == 1920 && display.height == 1080,
+       environment["RD_QA_USE_CONTROL_CENTER_MENU"] == "1" {
+        // The captured Intel menu bar gained this icon-only item after the stock gallery drag.
+        mouseClick(CGPoint(x: display.minX + 1684, y: display.minY + 15))
+        break
+    }
     if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
     guard let box = visibleLabel(["Anka"]), box.midY > 0.94 else { exit(1) }
     mouseClick(screenPoint(box))

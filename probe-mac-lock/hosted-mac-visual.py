@@ -143,6 +143,7 @@ def select_from_gallery(action, click, capture, choose_test_account):
         raise RuntimeError('The Fast User Switching choice had no available Add action')
     capture('08-control-added')
     click('Done')
+    capture('08b-menu-bar-after-drag')
     if not action('menu-bar-switch'):
         if not action('click-control-center-icon'):
             action('open-control-center')
