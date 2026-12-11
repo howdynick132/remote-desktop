@@ -599,7 +599,10 @@ func sequoiaOpenUserSwitchMenuSetting() -> Bool {
         frame.contains($0.1) && $0.1.x > frame.minX + frame.width * 0.28
     }
     guard let title = words.first(where: { $0.0 == "Fast User Switching" }),
-          let setting = words.first(where: { $0.0 == "Show in Menu Bar" && abs($0.1.y - title.1.y) < 120 }) else {
+          let setting = words.first(where: {
+              $0.0 == "Show in Menu Bar" && (24...62).contains($0.1.y - title.1.y)
+                  && abs($0.1.x - title.1.x) < 36
+          }) else {
         return false
     }
     guard let value = words.first(where: {
@@ -607,7 +610,7 @@ func sequoiaOpenUserSwitchMenuSetting() -> Bool {
          "Full Name", "Account Name", "Icon"].contains($0.0)
             && abs($0.1.y - setting.1.y) < 14 && $0.1.x > setting.1.x + 80
     }) else { return false }
-    mouseClick(value.1)
+    mouseClick(CGPoint(x: frame.maxX - 40, y: value.1.y))
     return true
 }
 
