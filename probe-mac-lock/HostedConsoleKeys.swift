@@ -1,6 +1,7 @@
 import CoreGraphics
 import AppKit
 import Foundation
+import ImageIO
 import IOKit
 import Vision
 
@@ -83,6 +84,26 @@ func recognizedWords(in imageFile: URL) -> [(String, CGRect)] {
     return (request.results ?? []).compactMap { item in
         guard let text = item.topCandidates(1).first, text.confidence >= 0.7 else { return nil }
         return (text.string, item.boundingBox)
+    }
+}
+
+func sequoiaReadStatusMenu(in imageFile: URL, height: CGFloat) -> [(String, CGPoint)] {
+    guard let imageSource = CGImageSourceCreateWithURL(imageFile as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else { return [] }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    guard CGFloat(image.width) == display.width, CGFloat(image.height) == display.height else { return [] }
+    let start = floor(display.width * 0.68)
+    let rectangle = CGRect(x: start, y: 0, width: display.width - start, height: height)
+    guard let crop = image.cropping(to: rectangle) else { return [] }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["en-US"]
+    guard (try? VNImageRequestHandler(cgImage: crop).perform([request])) != nil else { return [] }
+    return (request.results ?? []).compactMap { item in
+        guard let word = item.topCandidates(1).first, word.confidence >= 0.7 else { return nil }
+        let point = CGPoint(x: display.minX + rectangle.minX + item.boundingBox.midX * rectangle.width,
+                            y: display.minY + (1 - item.boundingBox.midY) * rectangle.height)
+        return (word.string, point)
     }
 }
 
@@ -700,16 +721,20 @@ case "sequoia-user-switch-menu-setting":
 case "sequoia-user-switch-show-name":
     guard sequoiaChooseAccountNameDisplay() else { exit(1) }
 case "sequoia-open-user-switcher":
-    guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
-    if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
-    guard let box = visibleLabel([current]), box.midY > 0.97, box.midX > 0.57 else { exit(1) }
-    mouseClick(screenPoint(box))
+    guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner"),
+          let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
+    let words = sequoiaReadStatusMenu(in: URL(fileURLWithPath: path), height: 25)
+    let menu = words.filter { $0.0 == current && (3...22).contains($0.1.y) }
+    guard menu.count == 1, let point = menu.first?.1 else { exit(1) }
+    mouseClick(point)
 case "sequoia-choose-disposable-account":
-    if pressVisible(controlCenter, accountLabels, attempts: 2) { break }
-    let words = screenshotWords()
-    guard words.contains(where: { $0.0.hasPrefix("Login Window") && $0.1.midY > 0.75 }),
-          let test = words.first(where: { accountLabels.contains($0.0) && $0.1.midY > 0.75 }) else { exit(1) }
-    mouseClick(screenPoint(test.1))
+    guard let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
+    let words = sequoiaReadStatusMenu(in: URL(fileURLWithPath: path), height: 270)
+    let accounts = words.filter { accountLabels.contains($0.0) && $0.1.y > 25 }
+    guard accounts.count == 1, let account = accounts.first?.1,
+          words.contains(where: { $0.0.hasPrefix("Login Window") && $0.1.y > account.y
+                                  && abs($0.1.x - account.x) < 100 }) else { exit(1) }
+    mouseClick(account)
 case "stock-retained-frame-test-account-prompt":
     guard let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
     let words = recognizedWords(in: URL(fileURLWithPath: path))

@@ -181,10 +181,10 @@ def check_stock_protocol(required_type=33):
     raise TimeoutError('The stock endpoint did not become reachable over loopback')
 
 
-def with_verified_frame(keyboard, action, frame):
+def with_verified_frame(keyboard, action, frame, env=os.environ):
     try:
         result = subprocess.run([str(keyboard), action], timeout=12, capture_output=True, text=True,
-                                env=dict(os.environ, RD_QA_STOCK_SHARING_FRAME=str(frame)))
+                                env=dict(env, RD_QA_STOCK_SHARING_FRAME=str(frame)))
         print(f'{action} status {result.returncode} {result.stdout.strip()}', flush=True)
         return result.returncode == 0
     except subprocess.TimeoutExpired:
@@ -470,12 +470,16 @@ def prepare_stock_account_menu(keyboard, original, scratch, visual, artifact):
 
 def choose_stock_account(keyboard, original, scratch, visual, artifact):
     env = dict(os.environ, RD_QA_INITIAL_CONSOLE=original)
-    if not visual.run_step(keyboard, 'sequoia-open-user-switcher', env=env, timeout=15):
-        visual.encrypted_snapshot('sequoia-account-menu-not-open', scratch, artifact)
+    menu_entry = scratch/'sequoia-account-menu-not-open.png'
+    screenshot(menu_entry)
+    if not with_verified_frame(keyboard, 'sequoia-open-user-switcher', menu_entry, env):
+        encrypt_file(visual, menu_entry, artifact)
         raise ObservationError('The verified stock Fast User Switching menu did not open')
     time.sleep(1)
-    visual.encrypted_snapshot('sequoia-account-menu', scratch, artifact)
-    if not visual.run_step(keyboard, 'sequoia-choose-disposable-account', env=env, timeout=15):
+    menu = scratch/'sequoia-account-menu.png'
+    screenshot(menu)
+    encrypt_file(visual, menu, artifact)
+    if not with_verified_frame(keyboard, 'sequoia-choose-disposable-account', menu, env):
         raise ObservationError('The stock account menu did not visibly expose the exact disposable account')
     for attempt in range(10):
         owner = Path('/dev/console').owner()
