@@ -8,7 +8,12 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
+import select
+import shlex
+import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -197,6 +202,157 @@ def exact_stock_control(keyboard, action):
     return result.returncode == 0
 
 
+def compile_ard_observer(scratch):
+    result = inspect(['/usr/bin/which', 'brew'])
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError('Homebrew is unavailable on this disposable runner')
+    brew = result.stdout.strip()
+    packages = ('libvncclient', 'libpng')
+    config = shutil.which('pkg-config')
+    if not config or inspect([config, '--exists', *packages]).returncode:
+        formulae = ['libvncserver'] if config else ['pkgconf', 'libvncserver']
+        install = subprocess.run([brew, 'install', *formulae], timeout=170,
+                                 env=dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1',
+                                          HOMEBREW_NO_INSTALL_CLEANUP='1'),
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if install.returncode:
+            raise RuntimeError('The disposable LibVNCClient install failed')
+        config = shutil.which('pkg-config')
+    if not config:
+        raise RuntimeError('The disposable pkg-config executable was unavailable')
+    flags = inspect([config, '--cflags', '--libs', *packages], timeout=12)
+    if flags.returncode:
+        raise RuntimeError('The installed framebuffer libraries were unavailable')
+    binary = scratch/'ard-observer'
+    result = inspect(['/usr/bin/xcrun', 'clang', '-Wall', '-Wextra', str(PROBE/'hosted-ard-view.c'),
+                      '-o', str(binary), *shlex.split(flags.stdout)], timeout=30)
+    if result.returncode:
+        print(result.stderr, flush=True)
+        raise RuntimeError('The normal ARD client fixture did not compile')
+    return binary
+
+
+def screenshot(path):
+    capture = inspect(['/usr/sbin/screencapture', '-x', '-m', str(path)], timeout=8)
+    if capture.returncode or not path.is_file():
+        raise RuntimeError('The local stock screenshot was unavailable')
+
+
+def sample_region(path):
+    bitmap = path.with_suffix('.bmp')
+    conversion = inspect(['/usr/bin/sips', '-s', 'format', 'bmp', str(path), '--out', str(bitmap)], timeout=8)
+    if conversion.returncode:
+        raise RuntimeError('A private screenshot could not be sampled')
+    data = bitmap.read_bytes()
+    if data[:2] != b'BM':
+        raise RuntimeError('The screenshot sampler did not receive a bitmap')
+    offset = struct.unpack_from('<I', data, 10)[0]
+    width, height, planes, depth, compression = struct.unpack_from('<iiHHI', data, 18)
+    compatible_masks = compression == 3 and depth == 32 and struct.unpack_from('<III', data, 54) == (
+        0xff0000, 0xff00, 0xff)
+    if (width < 1 or height == 0 or depth not in (24, 32) or planes != 1
+            or (compression != 0 and not compatible_masks)):
+        raise RuntimeError('The screenshot sampler cannot read the private bitmap layout')
+    stride = ((width * depth + 31) // 32) * 4
+    samples = []
+    for y in range(20, 76, 2):
+        for x in range(32, 68, 2):
+            row = abs(height) * y // 100
+            if height > 0:
+                row = height - 1 - row
+            i = offset + row * stride + (width * x // 100) * (depth // 8)
+            samples.append(tuple(data[i:i+3]))
+    return samples
+
+
+def agreement(left, right):
+    hits = sum(max(abs(a-b) for a, b in zip(first, second)) <= 16
+               for first, second in zip(left, right))
+    return round(hits / len(left), 3)
+
+
+def wait_viewer_line(viewer, expected):
+    ready, _, _ = select.select([viewer.stdout], [], [], 22)
+    return bool(ready) and viewer.stdout.readline().strip() == expected
+
+
+def verify_ard_console(binary, keyboard, scratch, visual, artifact):
+    original = Path('/dev/console').owner()
+    if original != getpass.getuser() or not original.startswith('runner'):
+        raise RuntimeError('The configured guest runner no longer owns the console')
+    if subprocess.run(['/usr/bin/id', '-u', visual.TEST_ACCOUNT], timeout=5,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 1:
+        raise RuntimeError('The named ARD credential must come from a fresh disposable account')
+    password = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(20))
+    visual.preflight.private_directory_command(
+        'Create one independent standard ARD test account',
+        ['/usr/bin/sudo', '-n', '/usr/sbin/sysadminctl', '-addUser', visual.TEST_ACCOUNT,
+         '-fullName', 'Remote Desktop Cursor QA', '-password', password])
+    visual.preflight.private_directory_command(
+        'Verify the independent ARD test account through Directory Services',
+        ['/usr/bin/dscl', '.', '-authonly', visual.TEST_ACCOUNT, password])
+
+    desktop = scratch/'local-desktop.png'
+    screenshot(desktop)
+    first = scratch/'ard-desktop.png'
+    second = scratch/'ard-locked.png'
+    viewer = subprocess.Popen([str(binary), str(first), str(second)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    try:
+        viewer.stdin.write((password+'\n').encode())
+        password = ''
+        if not wait_viewer_line(viewer, b'authenticated-frame'):
+            raise RuntimeError('The stock service did not return an authenticated ARD framebuffer')
+        local_pixels = sample_region(desktop)
+        remote_pixels = sample_region(first)
+        same_desktop = agreement(local_pixels, remote_pixels)
+        owner_unchanged = Path('/dev/console').owner() == original
+        print(json.dumps({'stockArdAuthenticated': True, 'sameDesktopSampleFraction': same_desktop,
+                          'physicalConsoleOwnerUnchanged': owner_unchanged}), flush=True)
+        encrypt_file(visual, first, artifact)
+        if not owner_unchanged or len(set(local_pixels)) < 15 or same_desktop < 0.87:
+            raise RuntimeError('The authenticated window could not be verified as the existing stock console')
+
+        if not visual.run_step(keyboard, 'lock', env=os.environ, timeout=8):
+            raise RuntimeError('The standard disposable Lock Screen shortcut was unavailable')
+        for _ in range(6):
+            time.sleep(2)
+            if subprocess.run([str(keyboard), 'verified-console-locked'], timeout=6,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                break
+        else:
+            raise RuntimeError('The disposable console never entered the normal OS lock')
+        local_lock = scratch/'local-loginwindow.png'
+        screenshot(local_lock)
+        viewer.stdin.write(b'capture\n')
+        if not wait_viewer_line(viewer, b'second-frame'):
+            raise RuntimeError('The authenticated ARD connection did not return a frame after lock')
+        local_locked = sample_region(local_lock)
+        same_lock = agreement(local_locked, sample_region(second))
+        screen_changed = agreement(local_pixels, local_locked) < 0.65
+        print(json.dumps({'nativeLocked': True, 'sameLockedConsoleSampleFraction': same_lock,
+                          'desktopVisiblyChangedAtLock': screen_changed}), flush=True)
+        encrypt_file(visual, local_lock, artifact)
+        encrypt_file(visual, second, artifact)
+        if not screen_changed or len(set(local_locked)) < 10 or same_lock < 0.87:
+            raise RuntimeError('The protected ARD connection did not visibly match the locked physical console')
+    finally:
+        if viewer.poll() is None:
+            viewer.terminate()
+        try:
+            viewer.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            viewer.kill()
+            viewer.wait(timeout=3)
+
+
+def encrypt_file(visual, path, artifact):
+    visual.preflight.checked(['/usr/bin/openssl', 'smime', '-encrypt', '-binary', '-aes256',
+                              '-outform', 'DER', '-in', str(path), '-out', str(artifact/(path.name+'.p7m')),
+                              str(PROBE/'visual-artifact-cert.pem')], timeout=9,
+                             stage='Encrypt the disposable private comparison frame')
+
+
 def main():
     os.umask(0o077)
     if (os.environ.get('RD_QA_DISPOSABLE') != 'github-hosted' or os.environ.get('RUNNER_OS') != 'macOS'
@@ -234,6 +390,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rd-sharing-', dir=os.environ['RUNNER_TEMP']) as directory:
         scratch = Path(directory)
         keyboard = visual.preflight.hosted_keyboard(scratch)
+        ard = compile_ard_observer(scratch)
         inspect(['/usr/bin/open', '-a', 'System Settings'])
         time.sleep(5)
         settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
@@ -265,6 +422,7 @@ def main():
                 visual.encrypted_snapshot('stock-sharing-options', scratch, artifact)
             else:
                 visual.encrypted_snapshot('stock-sharing-active', scratch, artifact)
+            verify_ard_console(ard, keyboard, scratch, visual, artifact)
 
         verify_firewall_guard(verify_service)
 

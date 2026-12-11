@@ -1,6 +1,7 @@
 import CoreGraphics
 import AppKit
 import Foundation
+import IOKit
 import Vision
 
 let environment = ProcessInfo.processInfo.environment
@@ -548,6 +549,14 @@ case "stock-sharing-ax-visible":
     guard verifiedStockSharingSwitch() != nil else { exit(1) }
 case "stock-sharing-ax-toggle":
     guard let control = verifiedStockSharingSwitch(), press(control) else { exit(1) }
+case "verified-console-locked":
+    let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IOService:/")
+    defer { IOObjectRelease(entry) }
+    guard entry != 0,
+          let sessions = IORegistryEntryCreateCFProperty(entry, "IOConsoleUsers" as CFString,
+                     kCFAllocatorDefault, 0)?.takeRetainedValue() as? [[String: Any]],
+          sessions.contains(where: { ($0["kCGSSessionUserIDKey"] as? NSNumber)?.uint32Value == getuid()
+              && ($0["CGSSessionScreenIsLocked"] as? Bool) == true }) else { exit(1) }
 case "stock-sharing-information":
     guard let (_, information) = stockSharingPoints() else { exit(1) }
     mouseClick(information)

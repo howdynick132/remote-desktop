@@ -7,6 +7,7 @@ on:
       - .github/workflows/hosted-mac-screen-sharing-probe.yml
       - probe-mac-lock/hosted-mac-screen-sharing.py
       - probe-mac-lock/HostedConsoleKeys.swift
+      - probe-mac-lock/hosted-ard-view.c
   workflow_dispatch:
 
 permissions:
@@ -15,7 +16,7 @@ permissions:
 jobs:
   stock-sharing-capability:
     runs-on: macos-15-intel
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
