@@ -61,11 +61,15 @@ func visibleLabel(_ labels: [String]) -> CGRect? {
     return screenshotWords().first { labels.contains($0.0.lowercased()) }?.1
 }
 
+func screenPoint(_ box: CGRect) -> CGPoint {
+    let display = CGDisplayBounds(CGMainDisplayID())
+    return CGPoint(x: display.minX + box.midX * display.width,
+                   y: display.minY + (1 - box.midY) * display.height)
+}
+
 func clickVisibleLabel(_ labels: [String]) -> Bool {
     guard let box = visibleLabel(labels) else { return false }
-    let display = CGDisplayBounds(CGMainDisplayID())
-    mouseClick(CGPoint(x: display.minX + box.midX * display.width,
-                       y: display.minY + (1 - box.midY) * display.height))
+    mouseClick(screenPoint(box))
     return true
 }
 
@@ -172,6 +176,16 @@ func confirmTestAccountPasswordPrompt() -> Bool {
     return false
 }
 
+func confirmVisualTestAccountPasswordPrompt() -> Bool {
+    let words = screenshotWords()
+    guard let account = words.first(where: { accountLabels.contains($0.0) })?.1,
+          let password = words.first(where: { $0.0 == "Enter Password" })?.1,
+          account.midY > password.midY, account.midY - password.midY < 0.2,
+          abs(account.midX - password.midX) < 0.25 else { return false }
+    mouseClick(screenPoint(password))
+    return true
+}
+
 switch action {
 case "preflight":
     break
@@ -200,7 +214,7 @@ case "switch-to-test-account":
     guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
     exit(openUserSwitcher())
 case "confirm-test-account-prompt":
-    guard confirmTestAccountPasswordPrompt() else { exit(1) }
+    guard confirmVisualTestAccountPasswordPrompt() || confirmTestAccountPasswordPrompt() else { exit(1) }
 case "unlock":
     let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
         "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,

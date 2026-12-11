@@ -50,7 +50,7 @@ async def read_native(runtime, process):
 def hosted_keyboard(private):
     keyboard = private / 'hosted-console-keys'
     checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleKeys.swift'),'-o',str(keyboard)],
-            timeout=40,stage='Compile the disposable keyboard fixture')
+            timeout=110,stage='Compile the disposable keyboard fixture including the cold Vision SDK')
     checked([str(keyboard),'preflight'],timeout=6,stage='Check inherited keyboard event permission')
     return keyboard
 
