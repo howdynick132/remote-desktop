@@ -31,6 +31,18 @@ if ($Remove) {
 
 if (-not $PythonPath) { $PythonPath = Join-Path $root '.venv\Scripts\python.exe' }
 $python = (Get-Item -LiteralPath $PythonPath).FullName
+# Windows venv executables can be redirectors. Bind the firewall rule to the
+# actual interpreter that will own the listener. The relay only needs stdlib.
+$venvConfig = Join-Path (Split-Path -Parent (Split-Path -Parent $python)) 'pyvenv.cfg'
+if (Test-Path -LiteralPath $venvConfig -PathType Leaf) {
+    foreach ($line in Get-Content -LiteralPath $venvConfig) {
+        if ($line -match '^home\s*=\s*(.+)$') {
+            $basePython = Join-Path $Matches[1].Trim() 'python.exe'
+            if (Test-Path -LiteralPath $basePython -PathType Leaf) { $python = $basePython }
+            break
+        }
+    }
+}
 $windowless = Join-Path (Split-Path -Parent $python) 'pythonw.exe'
 if (Test-Path -LiteralPath $windowless -PathType Leaf) { $python = $windowless }
 if ($BackendPort -in @(9443, 9444)) { throw 'The Caddy port must differ from TCP 9443 and 9444.' }
