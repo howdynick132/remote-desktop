@@ -184,7 +184,8 @@ async function verifyLockedFreshViews(page, state) {
 (async () => {
   const browser = await chromium.launch({headless: true, channel: 'chrome', timeout: 20000});
   try {
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     page.setDefaultTimeout(15000);
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(String(error)));
