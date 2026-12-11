@@ -1,0 +1,270 @@
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const {chromium} = require('playwright');
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const password = crypto.randomBytes(18).toString('hex');
+
+function serverUrl(process) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('WGC fixture startup timed out')), 110000);
+    process.once('error', error => { clearTimeout(timer); reject(error); });
+    process.once('exit', code => { clearTimeout(timer); reject(new Error('WGC gateway exited: ' + code)); });
+    let output = '';
+    process.stdout.on('data', chunk => {
+      output += chunk.toString();
+      const match = output.match(/http:\/\/127\.0\.0\.1:\d+/);
+      if (match) { clearTimeout(timer); resolve(match[0]); }
+    });
+  });
+}
+
+async function command(control, state, sequence, mode, shape, surface) {
+  const pending = control + '.pending';
+  for (let retry=0; retry<2; retry++) {
+    await fs.writeFile(pending, [sequence,mode,shape,retry].join(','), 'ascii');
+    for (let attempt=0; ; attempt++) {
+      try { await fs.rename(pending, control); break; }
+      catch (error) {
+        if (attempt >= 8 || !['EPERM','EACCES','EBUSY'].includes(error.code)) throw error;
+        await sleep(25);
+      }
+    }
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && surface.exitCode === null) {
+      try {
+        const point = JSON.parse(await fs.readFile(state, 'ascii'));
+        if (point.sequence === sequence) {
+          if (['resolution','lock'].includes(mode)) return point;
+          assert.equal(point.fixtureSession, point.consoleSession, 'capture fixture is outside the active desktop');
+          assert.equal(point.nativePointerVisible, true, 'Windows system pointer control failed ' + JSON.stringify({
+            flags:point.pointerFlags, actual:point.pointerCoords, expected:point.expectedCoords,
+            mouseMoveAccepted:point.acceptedMove, showCalls:point.showCalls,
+          }));
+          return point;
+        }
+      } catch (error) {
+        if (!['ENOENT','EPERM','EACCES','EBUSY'].includes(error.code) && !(error instanceof SyntaxError)) throw error;
+      }
+      await sleep(75);
+    }
+  }
+  throw new Error('Desktop fixture did not accept ' + mode + '/' + shape + ' (exit '+surface.exitCode+')');
+}
+
+async function findPointerInDecodedFrame(page, point) {
+  return page.evaluate(state => {
+    const renderer = document.querySelector('.gaming-layer video, .gaming-layer canvas');
+    const width = renderer?.videoWidth || renderer?.width;
+    const height = renderer?.videoHeight || renderer?.height;
+    if (!(width > 200 && height > 200)) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', {willReadFrequently:true});
+    context.drawImage(renderer, 0, 0);
+    const green = (r,g,b) => g > 130 && r < 107 && b < 150 && g > r + 55 && g > b + 40;
+    // The product's H.264 encoder letterboxes the captured desktop dimensions.
+    // Use the known Win32 source geometry rather than scanning the wallpaper
+    // for colors similar to the fixture.
+    const scale = Math.min(width/state.screenWidth,height/state.screenHeight);
+    const left = (width-state.screenWidth*scale)/2;
+    const top = (height-state.screenHeight*scale)/2;
+    const captureX = x => Math.round(left + x*scale);
+    const captureY = y => Math.round(top + y*scale);
+    const px = captureX(state.x), py = captureY(state.y);
+    const control = context.getImageData(captureX(state.x+60)-6,captureY(state.y+65)-6,12,12).data;
+    let fixturePixels = 0;
+    for (let i=0; i<control.length; i+=4)
+      if (green(control[i],control[i+1],control[i+2])) fixturePixels++;
+    const sample = context.getImageData(px-23,py-23,46,46).data;
+    let colored = 0, neutral = 0;
+    for (let i=0; i<sample.length; i+=4) {
+      if (green(sample[i],sample[i+1],sample[i+2])) colored++;
+      if (Math.max(sample[i],sample[i+1],sample[i+2]) - Math.min(sample[i],sample[i+1],sample[i+2]) < 30) neutral++;
+    }
+    const drawnX = captureX(state.left+388), drawnY = captureY(state.top+155);
+    const appCursor = context.getImageData(drawnX-12,drawnY-12,24,24).data;
+    let magenta = 0;
+    for (let i=0; i<appCursor.length; i+=4)
+      if (appCursor[i] > 139 && appCursor[i+1] < 100 && appCursor[i+2] > 127) magenta++;
+    return {width,height,colored,neutral,px,py,magenta,fixturePixels,bounds:[left,top,state.screenWidth*scale,state.screenHeight*scale]};
+  }, point);
+}
+
+
+async function waitFast(page, hidden=true) {
+  await page.waitForFunction(wanted => {
+    const state = window.bridgeDiagnostics?.();
+    return state?.mode === 'fast' && state.frames > 3 && (state.state.host_cursor_hidden === true) === wanted;
+  }, hidden, {timeout:65000});
+}
+
+async function waitVnc(page) {
+  await page.waitForFunction(()=>{
+    const state = window.bridgeDiagnostics?.();
+    return state?.rfbConnected && state?.mode === 'recovery' &&
+      document.querySelector('#status')?.textContent === 'Connected · VNC' &&
+      document.querySelector('#screen canvas')?.width > 200;
+  },{}, {timeout:40000});
+}
+
+async function hiddenVncFrame(page, point) {
+  return page.evaluate(({x,y})=>{
+    const canvas = document.querySelector('#screen canvas');
+    const crop = canvas.getContext('2d').getImageData(x-20,y-20,40,40).data;
+    let outliers=0;
+    for(let i=0;i<crop.length;i+=4)
+      if(!(crop[i+1]>130 && crop[i]<107 && crop[i+2]<150 && crop[i+1]>crop[i]+55 && crop[i+1]>crop[i+2]+40)) outliers++;
+    return {outliers,overlayVisible:!!document.querySelector('.recovery-host-cursor:not([hidden])')};
+  },point);
+}
+
+(async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'rd-release-fixture-'));
+  const control = path.join(directory, 'command');
+  const state = path.join(directory, 'state.json');
+  const surface = spawn('powershell.exe',[
+    '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'hosted_release_surface.ps1'),
+    '-ControlPath',control,'-StatePath',state,
+  ],{stdio:['ignore','ignore','pipe'],windowsHide:true});
+  let surfaceErrors='';
+  surface.stderr.on('data',chunk=>{surfaceErrors=(surfaceErrors+chunk.toString()).slice(-1000);});
+  let gateway, browser;
+  let sequence=0;
+  const surfaceCommand = (mode, shape='cross')=>command(control,state,++sequence,mode,shape,surface);
+  try {
+    let point=await surfaceCommand('fullscreen');
+    gateway=spawn(process.env.PREVNC_PROBE_PYTHON,[path.join(__dirname,'hosted_release_gateway.py')],{
+      env:{...process.env,PREVNC_PROBE_PASSWORD:password},stdio:['pipe','pipe','inherit'],windowsHide:true,
+    });
+    const base=await serverUrl(gateway);
+    browser=await chromium.launch({headless:true,channel:'chrome',timeout:25000,
+      args:['--autoplay-policy=no-user-gesture-required']});
+    const context=await browser.newContext();
+    const page=await context.newPage();
+    page.setDefaultTimeout(15000);
+    const openedVnc=[];
+    page.on('websocket',ws=>{if(ws.url().includes('/websockify')) openedVnc.push(ws.url().endsWith('cursor=hidden'));});
+    let cutFast=false;
+    const fastSockets=new Set();
+    await page.routeWebSocket(/\/stream\/api\/host\/stream(?:\?|$)/,client=>{
+      if(cutFast){client.close({code:1012,reason:'Isolated test outage'});return;}
+      const server=client.connectToServer();
+      fastSockets.add(server);
+      server.onClose(()=>fastSockets.delete(server));
+    });
+    await page.addInitScript(()=>{
+      const key='windows-remote-hide-host-cursor';
+      if(sessionStorage.getItem(key)===null)sessionStorage.setItem(key,'true');
+    });
+    await page.goto(base);
+    await page.locator('input[name=password]').fill(password);
+    await page.locator('button[type=submit]').click();
+    await page.goto(base+'/desktop?transport=websocket');
+    await waitFast(page);
+    const start=await findPointerInDecodedFrame(page,point);
+    assert(start?.fixturePixels>=130 && start.neutral===0 && start.colored===46*46);
+    console.log('PASS released 0.5.34 produced a hidden WGC frame before any transition.');
+
+    const baseline=JSON.parse(await fs.readFile('logs/runtime/display-journal.json','utf8'));
+    const transition=await surfaceCommand('resolution');
+    if (String(transition.before)!==String(transition.after)) {
+      const observeUntil=Date.now()+8000;
+      let updated=0;
+      const measures=[];
+      while(Date.now()<observeUntil) {
+        const rendered=await page.evaluate(()=>window.bridgeDiagnostics().frames);
+        if(rendered!==updated && rendered>0) {
+          updated=rendered;
+          for(const dimensions of [transition.before,transition.after]) {
+            const pixels=await findPointerInDecodedFrame(page,{...point,screenWidth:dimensions[0],screenHeight:dimensions[1]});
+            if(pixels?.fixturePixels>=130) measures.push(pixels.neutral);
+          }
+        }
+        await sleep(100);
+      }
+      await waitFast(page);
+      point=await surfaceCommand('fullscreen');
+      const returned=await findPointerInDecodedFrame(page,point);
+      assert(returned?.fixturePixels>=130 && returned.neutral===0);
+      const active=JSON.parse(await fs.readFile('logs/runtime/display-journal.json','utf8'));
+      assert.equal(active.id,baseline.id);
+      console.log('Real resolution control',JSON.stringify({from:transition.before,to:transition.after,
+        restoredTo:[point.screenWidth,point.screenHeight],candidateCropSamples:measures.length,
+        peakNeutralPixels:Math.max(0,...measures)}));
+    } else {
+      console.log('UNVERIFIED real resolution: hosted display rejected all alternative modes.');
+    }
+
+    const second=await context.newPage();
+    await second.addInitScript(()=>sessionStorage.setItem('windows-remote-hide-host-cursor','false'));
+    const started=second.waitForResponse(response=>response.url().endsWith('/api/bridge/start') && response.ok(),
+      {timeout:30000}).catch(()=>null);
+    await second.goto(base+'/desktop?transport=websocket');
+    let observed=0;
+    let secondVisibleFrames=0;
+    for(let i=0;i<35;i++) {
+      const hidden=await findPointerInDecodedFrame(page,point);
+      if(hidden?.fixturePixels>=130) {
+        observed++;
+        assert(hidden.neutral===0 && hidden.colored>2096,'first hidden viewer received pointer pixels during visible replacement');
+      }
+      const visible=await findPointerInDecodedFrame(second,point);
+      if (visible?.neutral>=8) secondVisibleFrames++;
+      await sleep(90);
+    }
+    const response=await started;
+    const secondPolicy=response ? (await response.json()).host_cursor_hidden : null;
+    assert.equal(await page.locator('#hide-host-cursor').getAttribute('aria-checked'),'true');
+    assert.equal(secondPolicy,false,'second viewer did not receive the visible native generation');
+    assert(secondVisibleFrames>0 && observed>0);
+    console.log('PASS opposite cursor modes on two real Chrome tabs',JSON.stringify({firstHiddenSamples:observed,secondVisibleFrames}));
+    await second.close();
+    await waitFast(page);
+
+    cutFast=true;
+    for(const socket of fastSockets) await socket.close({code:1012,reason:'Isolated test outage'});
+    await waitVnc(page);
+    const unlocked=(await page.request.get(base+'/__qa/evidence')).ok() ?
+      await (await page.request.get(base+'/__qa/evidence')).json() : {};
+    assert(unlocked.markers?.unlocked>0,'hidden fallback did not validate the real VNC cursor capability');
+    const vncFrame=await hiddenVncFrame(page,point);
+    assert.equal(vncFrame.overlayVisible,false);
+    assert(vncFrame.outliers<20,'cursor pixels leaked into an unlocked VNC fallback frame');
+    cutFast=false;
+    await waitFast(page);
+    console.log('PASS live WGC → VNC → WGC after losing and recovering the browser fast WebSocket.');
+
+    const locked=await surfaceCommand('lock','arrow');
+    assert.equal(locked.locked,true,'runner did not lock its physical console session');
+    await waitVnc(page);
+    await page.waitForFunction(async()=>{
+      const result=await (await fetch('/__qa/evidence')).json();
+      return result.console==='locked' && result.markers.locked>0;
+    },{},{timeout:30000});
+    const protectedFrame=await hiddenVncFrame(page,point);
+    assert.equal(protectedFrame.overlayVisible,false);
+    assert(protectedFrame.outliers>600,'old fullscreen fixture persisted after real lock');
+    assert(openedVnc.length>0 && openedVnc.every(Boolean));
+    assert.equal(await page.locator('#hide-host-cursor').getAttribute('aria-checked'),'true');
+    console.log('PASS actual Windows lock handed the same Chrome tab from hidden WGC to fresh locked-desktop VNC.')
+  } catch (error) {
+    if (surfaceErrors) console.error(surfaceErrors.replaceAll(directory,'[fixture directory]'));
+    throw error;
+  } finally {
+    if (browser) await Promise.race([browser.close(),sleep(5000)]);
+    if (gateway?.exitCode===null) {
+      const ended=new Promise(resolve=>gateway.once('exit',resolve));
+      gateway.stdin.end();
+      await Promise.race([ended,sleep(20000)]);
+      if(gateway.exitCode===null)gateway.kill();
+    }
+    surface.kill();
+    await fs.rm(directory,{recursive:true,force:true});
+  }
+})().catch(error=>{console.error(error.name+': '+String(error.message).replaceAll(password,'[redacted]'));process.exitCode=1;});
