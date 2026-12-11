@@ -1,6 +1,5 @@
-Remote Desktop for Windows 0.5.34
+Remote Desktop for Windows 0.5.35
 
-- Hide host cursor survives browser reloads and reconnects in the same tab.
-- Fast desktop confirms that Windows capture excludes the system pointer before showing hidden-mode video. Changing the setting keeps the existing display lease.
-- The VNC recovery desktop negotiates its cursor separately from video, including on the Windows lock screen.
-- A cursor painted into a game or app remains part of that app's image.
+- An optional Windows HTTPS front door lets a PC and a paired Mac share public port 443.
+- Mac sessions keep their own TLS certificate and login. The Windows PC relays the connection to the Mac.
+- The Windows public-port setting still controls the PC link.

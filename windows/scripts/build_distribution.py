@@ -91,6 +91,9 @@ def private_values(root: Path) -> set[bytes]:
 
     for path in (root / "logs" / "runtime").glob("*.json"):
         collect(json.loads(path.read_text(encoding="utf-8-sig")))
+    pairing = root / "config" / "host-pc-pairing.txt"
+    if pairing.is_file():
+        values.add(pairing.read_text(encoding="ascii").strip())
     publisher = root/'config/publisher.private.json'
     if publisher.exists():
         data=json.loads(publisher.read_text())
