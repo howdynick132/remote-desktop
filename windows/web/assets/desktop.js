@@ -11,6 +11,7 @@ const retryButton=document.getElementById('reconnect'), cadButton=document.getEl
 const fullscreenButton=document.getElementById('fullscreen'), fullscreenHint=document.getElementById('fullscreen-hint');
 const statsPanel=document.getElementById('stream-stats'), statsToggle=document.getElementById('stats-toggle');
 const settingsDrawer=document.getElementById('settings');
+const settingsButton=document.getElementById('settings-button');
 const fullscreenSettings=document.getElementById('fullscreen-settings');
 const canSendInput=()=>!settingsDrawer.open;
 const resolutionControl=document.getElementById('resolution');
@@ -28,7 +29,7 @@ controllerLabel.title='Connect a controller to this device and press a button. K
 connectionSummary.after(controllerLabel);
 const policy=new SessionPolicy();
 const videoOnly=new URLSearchParams(location.search).has('video-only');
-let hintTimer, fullscreenBusy=false, rfb, retries=0, reconnectTimer;
+let hintTimer, fullscreenBusy=false, keyboardLocked=false, rfb, retries=0, reconnectTimer;
 let loadingVnc=false, vncLoadFailed=false, vncStartedAt=0, vncConnectedAt=0, vncVisible=false;
 let emptyVncSince=0, retriedVncImage=false;
 let vncProblem='', fastProblem='', stateProblem='';
@@ -79,7 +80,11 @@ const cursorSettings=setupCursorSettings({screen,button:cursorButton,
       setTimeout(()=>void connect(),0);
     }
   },
-  refocus:()=>{if(gaming)gamingLayer?.focus({preventScroll:true});else rfb?.focus();}});
+  refocus:()=>{
+    if(!canSendInput())return;
+    if(gaming)gamingLayer?.focus({preventScroll:true});
+    else rfb?.focus();
+  }});
 
 async function requestJson(url,options={},timeout=4000){
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),timeout);
@@ -408,36 +413,48 @@ function closeSettings(){
   settingsDrawer.close();
   resumeAfterSettings();
 }
-function toggleSettings(){
+function toggleSettings(opener){
   if(settingsDrawer.open){closeSettings();return;}
   resolutionControl.value=streamSettings.resolution;
   latencyControl.value=streamSettings.latency;
   rfb?.setInputPaused(true);
+  // Native dialog focus restoration returns to the visible local control.
+  opener.focus({preventScroll:true});
   settingsDrawer.showModal();
   gaming?.suspendInput();
   topEdge.reset();
   updateConnectionSummary();
 }
-document.getElementById('settings-button').addEventListener('click',toggleSettings);
-fullscreenSettings.addEventListener('click',toggleSettings);
+settingsButton.addEventListener('click',()=>toggleSettings(settingsButton));
+fullscreenSettings.addEventListener('click',()=>toggleSettings(fullscreenSettings));
 document.getElementById('close-settings').addEventListener('click',closeSettings);
 settingsDrawer.addEventListener('close',()=>{
   if(settingsDrawer.open)return;
   resumeAfterSettings();
-  if(gaming?.frames)gamingLayer?.focus({preventScroll:true});
-  else rfb?.focus();
+  // The original control may have become hidden as fullscreen ended.
+  if(document.activeElement===document.body)
+    (document.fullscreenElement?fullscreenSettings:settingsButton).focus({preventScroll:true});
 });
+const settingsKeys=new Set();
 function settingsShortcut(event){
-  const fallback=event.code==='Space'&&event.shiftKey;
-  if(!event.ctrlKey||event.altKey||event.metaKey||!(event.code==='Tab'&&!event.shiftKey||fallback))return;
+  if(event.type==='keyup'){
+    if(!settingsKeys.delete(event.code))return;
+  }else if(event.repeat){
+    if(!settingsKeys.has(event.code))return;
+  }else{
+    settingsKeys.delete(event.code);
+    if(!document.fullscreenElement||!event.ctrlKey||event.altKey||event.metaKey)return;
+    const matches=event.shiftKey?event.code==='Space':keyboardLocked&&event.code==='Tab';
+    if(!matches)return;
+    settingsKeys.add(event.code);
+  }
   event.preventDefault();
   event.stopImmediatePropagation();
-  if(event.type==='keydown'&&!event.repeat)toggleSettings();
+  if(event.type==='keydown'&&!event.repeat)toggleSettings(fullscreenSettings);
 }
 document.addEventListener('keydown',settingsShortcut,true);
 document.addEventListener('keyup',settingsShortcut,true);
-// Keep the authenticated viewer top-level. A fresh frame would compete for
-// its renderer lease, lose history-backed choices, and disable Keyboard Lock.
+window.addEventListener('blur',()=>settingsKeys.clear());
 document.getElementById('mouse').addEventListener('click',()=>gaming?.mouse().catch(error=>showFullscreenHint(error.message)));
 document.getElementById('audio').addEventListener('click',()=>gaming?.audio());
 statsToggle.addEventListener('click',()=>setStatsVisible(statsPanel.hidden));
@@ -454,6 +471,8 @@ function showFullscreenHint(text) {
   hintTimer = setTimeout(() => { fullscreenHint.hidden = true; }, 6000);
 }
 
+// Keep the authenticated viewer top-level. A fresh frame would compete for
+// its renderer lease, lose history-backed choices, and disable Keyboard Lock.
 fullscreenButton.disabled = !document.fullscreenEnabled;
 if (!document.fullscreenEnabled) fullscreenButton.title = "Fullscreen is unavailable in this browser or embedded page.";
 fullscreenButton.addEventListener("click", async () => {
@@ -465,18 +484,17 @@ fullscreenButton.addEventListener("click", async () => {
       return;
     }
     await document.documentElement.requestFullscreen({ navigationUI: "hide" });
-    let locked = false;
     // Browser-supported Keyboard Lock supplies the built-in hold-Escape
     // safety exit. JS cannot suppress fullscreen Escape on other browsers.
     if (navigator.keyboard?.lock) {
       try {
         await navigator.keyboard.lock(["Escape","Tab"]);
-        locked = !!document.fullscreenElement;
-        if (!locked) navigator.keyboard.unlock();
+        keyboardLocked = !!document.fullscreenElement;
+        if (!keyboardLocked) navigator.keyboard.unlock();
       } catch { /* Permission denied: ordinary fullscreen still works. */ }
     }
     if (document.fullscreenElement) {
-      showFullscreenHint(locked ? "Ctrl+Tab opens settings when supported. Hold Escape to exit fullscreen." :
+      showFullscreenHint(keyboardLocked ? "Ctrl+Tab or Ctrl+Shift+Space opens settings. Hold Escape to exit fullscreen." :
         "Ctrl+Shift+Space opens settings. Press Escape to exit fullscreen.");
       if(gaming)gamingLayer?.focus({preventScroll:true});
       else rfb?.focus();
@@ -492,6 +510,7 @@ document.addEventListener("fullscreenchange", () => {
   document.getElementById('exit-fullscreen').hidden=!document.fullscreenElement;
   fullscreenButton.textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
   if (!document.fullscreenElement) {
+    keyboardLocked=false;
     navigator.keyboard?.unlock?.();
     clearTimeout(hintTimer);
     fullscreenHint.hidden = true;
@@ -500,6 +519,7 @@ document.addEventListener("fullscreenchange", () => {
 document.getElementById('exit-fullscreen').addEventListener('click',async()=>{
   closeSettings();
   if(document.fullscreenElement)await document.exitFullscreen();
+  fullscreenButton.focus({preventScroll:true});
 });
 ["keydown", "mousedown", "touchstart"].forEach(type => screen.addEventListener(type, () => { if(!gaming && !preparing) {lastInputAt = Date.now(); staleReported = false;} }));
 

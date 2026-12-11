@@ -271,7 +271,9 @@ three-second uncaptured mouse hold at the top edge with Settings closed.
 The Windows browser viewer stays in its authenticated tab. This preserves the
 active renderer lease, the history-backed Hide host cursor choice, and
 fullscreen Keyboard Lock where the browser supports it. Settings and
-Reconnect are available from the same tab.
+Reconnect are available from the same tab. In fullscreen, use the Settings
+button or Ctrl+Shift+Space. Ctrl+Tab also opens Settings when Keyboard Lock
+is granted. In windowed mode, use the Settings button.
 
 ### Controllers (PC host)
 

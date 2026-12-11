@@ -241,3 +241,51 @@ test('noVNC drops queued movement and releases a held button before pausing', as
   rfb.setInputPaused(false);
   assert.equal(rfb.viewOnly, false);
 });
+
+test('dismissal restores the opener and windowed shortcut presses reach the viewer', async () => {
+  const {document, elements, click} = await desktopFixture();
+  const drawer = elements.get('settings');
+  const shortcut = {code: 'Space', ctrlKey: true, shiftKey: true};
+  assert.equal(document.dispatchEvent(event('keydown', shortcut)), true);
+  assert.equal(document.dispatchEvent(event('keyup', shortcut)), true);
+  assert.equal(!!drawer.open, false);
+
+  click('settings-button');
+  assert.equal(document.activeElement, elements.get('close-settings'));
+  click('close-settings');
+  assert.equal(document.activeElement, elements.get('settings-button'));
+  assert.equal(document.dispatchEvent(event('keydown', {code: 'Tab'})), true);
+});
+
+test('fullscreen shortcuts consume only their own key presses and restore fullscreen Settings', async () => {
+  const {context, document, elements, click} = await desktopFixture();
+  const drawer = elements.get('settings');
+  const changeFullscreen = element => {
+    document.fullscreenElement = element;
+    document.dispatchEvent(new Event('fullscreenchange'));
+  };
+  document.documentElement.requestFullscreen = async () => changeFullscreen(document.documentElement);
+
+  click('fullscreen');
+  await settle();
+  assert.equal(document.dispatchEvent(event('keydown', {code: 'Tab', ctrlKey: true})), true);
+  const shortcut = {code: 'Space', ctrlKey: true, shiftKey: true};
+  assert.equal(document.dispatchEvent(event('keydown', shortcut)), false);
+  assert.equal(document.dispatchEvent(event('keydown', {...shortcut, repeat: true})), false);
+  assert.equal(drawer.open, true);
+  assert.equal(document.dispatchEvent(event('keyup', {code: 'Space'})), false);
+  drawer.close();
+  assert.equal(document.activeElement, elements.get('fullscreen-settings'));
+
+  let lockedKeys;
+  context.navigator.keyboard = {async lock(keys) { lockedKeys = [...keys]; }, unlock() {}};
+  changeFullscreen(null);
+  click('fullscreen');
+  await settle();
+  assert.deepEqual(lockedKeys, ['Escape', 'Tab']);
+  assert.equal(document.dispatchEvent(event('keydown', {code: 'Tab', ctrlKey: true})), false);
+  assert.equal(drawer.open, true);
+  assert.equal(document.dispatchEvent(event('keyup', {code: 'Tab'})), false);
+  click('close-settings');
+  assert.equal(document.activeElement, elements.get('fullscreen-settings'));
+});
