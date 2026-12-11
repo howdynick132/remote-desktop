@@ -413,6 +413,29 @@ def protected_vnc_worker():
 
     class StockPasswordClient(client.VNCDoToolClient):
         SUPPORTED_AUTHS = {rfb.AuthTypes.VNC_AUTHENTICATION}
+        MAX_CLIENT_VERSION = (3, 8)
+
+        def _handleSecurityTypes(self, block):
+            print('Stock type 2 appeared in the viewer offer.' if 2 in block
+                  else 'Stock type 2 was absent from the viewer offer.', flush=True)
+            try:
+                return super()._handleSecurityTypes(block)
+            except Exception as error:
+                print(f'Stock selection handler failed ({type(error).__name__}).', flush=True)
+                raise
+
+        def vncRequestPassword(self):
+            print('Stock type 2 delivered a password challenge.', flush=True)
+            return super().vncRequestPassword()
+
+        def _handleVNCAuthResult(self, block):
+            print('Stock type 2 returned authentication success.' if block == b'\0\0\0\0'
+                  else 'Stock type 2 returned an authentication failure.', flush=True)
+            return super()._handleVNCAuthResult(block)
+
+        def vncConnectionMade(self):
+            print('Stock viewer completed ServerInit.', flush=True)
+            return super().vncConnectionMade()
 
     class StockPasswordFactory(client.VNCDoToolFactory):
         protocol = StockPasswordClient
@@ -490,16 +513,33 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact)
             expected = b'authenticated-frame' if path == first else b'second-frame'
             if path == second:
                 viewer.stdin.write(b'capture\n')
-            ready, _, _ = select.select([viewer.stdout], [], [], 22)
-            observed = viewer.stdout.readline().strip() if ready else b''
-            if observed != expected:
-                if re.fullmatch(rb'Stock password console viewer failed \([a-zA-Z_]+\)\.', observed):
+            deadline = time.monotonic() + 22
+            stages = (
+                b'Stock type 2 appeared in the viewer offer.',
+                b'Stock type 2 was absent from the viewer offer.',
+                b'Stock type 2 delivered a password challenge.',
+                b'Stock type 2 returned authentication success.',
+                b'Stock type 2 returned an authentication failure.',
+                b'Stock viewer completed ServerInit.',
+            )
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([viewer.stdout], [], [], max(0, deadline-time.monotonic()))
+                observed = viewer.stdout.readline().strip() if ready else b''
+                if observed == expected:
+                    return
+                if observed in stages or re.fullmatch(
+                        rb'Stock (password console viewer|selection handler) failed \([a-zA-Z_]+\)\.', observed):
                     print(observed.decode(), flush=True)
-                raise RuntimeError('The protected stock viewer did not return the requested framebuffer')
+                if not observed:
+                    break
+            raise RuntimeError('The protected stock viewer did not return the requested framebuffer')
 
         asyncio.run(asyncio.wait_for(compare_viewer_frames(
             capture, image_module, original, desktop, keyboard, scratch, visual, artifact,
             authentication=2), timeout=85))
+    except (RuntimeError, TimeoutError):
+        visual.encrypted_snapshot('stock-viewer-failure-before-local-login', scratch, artifact)
+        raise
     finally:
         if viewer.poll() is None:
             viewer.terminate()
