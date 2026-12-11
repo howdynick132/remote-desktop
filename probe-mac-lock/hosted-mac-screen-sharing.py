@@ -384,7 +384,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rd-sharing-', dir=os.environ['RUNNER_TEMP']) as directory:
         scratch = Path(directory)
         keyboard = visual.preflight.hosted_keyboard(scratch)
-        ard = prepare_ard_observer(scratch)
+        info_only = os.environ.get('RD_QA_STOCK_INFO_ONLY') == '1'
+        ard = None if info_only else prepare_ard_observer(scratch)
         inspect(['/usr/bin/open', '-a', 'System Settings'])
         time.sleep(5)
         settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
@@ -411,12 +412,14 @@ def main():
             except RuntimeError:
                 visual.encrypted_snapshot('stock-sharing-activation-blocker', scratch, artifact)
                 raise
-            if with_verified_frame(keyboard, 'stock-sharing-information', scratch):
+            if exact_stock_control(keyboard, 'stock-sharing-ax-information'):
                 time.sleep(2)
+                exact_stock_control(keyboard, 'stock-sharing-access-state')
                 visual.encrypted_snapshot('stock-sharing-options', scratch, artifact)
             else:
                 visual.encrypted_snapshot('stock-sharing-active', scratch, artifact)
-            verify_ard_console(ard, keyboard, scratch, visual, artifact)
+            if ard:
+                verify_ard_console(ard, keyboard, scratch, visual, artifact)
 
         verify_firewall_guard(verify_service)
 

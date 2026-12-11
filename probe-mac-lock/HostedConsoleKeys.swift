@@ -243,7 +243,7 @@ func recoverVerifiedSettingsWindow() -> Bool {
     return true
 }
 
-func verifiedStockSharingSwitch() -> AXUIElement? {
+func verifiedStockSharingSwitch(expectedValue: NSNumber = 0) -> AXUIElement? {
     guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
           app.bundleIdentifier == systemSettings else { return nil }
     let process = AXUIElementCreateApplication(app.processIdentifier)
@@ -305,13 +305,77 @@ func verifiedStockSharingSwitch() -> AXUIElement? {
           extent.width > 0, extent.height > 0, frame.contains(CGRect(origin: origin, size: extent)),
           attribute(control, kAXEnabledAttribute) as? Bool == true,
           attribute(control, kAXHiddenAttribute) as? Bool != true,
-          attribute(control, kAXValueAttribute) as? NSNumber == 0,
+          attribute(control, kAXValueAttribute) as? NSNumber == expectedValue,
           AXUIElementCopyActionNames(control, &actions) == .success,
           (actions as? [String])?.contains(kAXPressAction) == true else {
-        print("The named Screen Sharing switch was not confirmed off, enabled, pressable and inside the shown window.")
+        print("The named Screen Sharing switch was not confirmed in the requested state, enabled, pressable and inside the shown window.")
         return nil
     }
     return control
+}
+
+func accessibleFrame(_ element: AXUIElement) -> CGRect? {
+    guard let position = attribute(element, kAXPositionAttribute), let size = attribute(element, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    var origin = CGPoint.zero
+    var extent = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+          AXValueGetValue(size as! AXValue, .cgSize, &extent),
+          extent.width > 0, extent.height > 0 else { return nil }
+    return CGRect(origin: origin, size: extent)
+}
+
+func openVerifiedStockSharingInformation() -> Bool {
+    guard let control = verifiedStockSharingSwitch(expectedValue: 1),
+          let toggleFrame = accessibleFrame(control) else { return false }
+    var current = control
+    for _ in 0..<3 {
+        guard let parent = attribute(current, kAXParentAttribute),
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
+        current = parent as! AXUIElement
+        let buttons = (attribute(current, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { candidate in
+            guard attribute(candidate, kAXRoleAttribute) as? String == kAXButtonRole,
+                  attribute(candidate, kAXEnabledAttribute) as? Bool == true,
+                  let button = accessibleFrame(candidate),
+                  abs(button.midY - toggleFrame.midY) < max(8, toggleFrame.height * 0.55),
+                  button.midX > toggleFrame.maxX, button.midX < toggleFrame.maxX + 45 else { return false }
+            let labels = [kAXDescriptionAttribute, kAXHelpAttribute, kAXTitleAttribute]
+                .compactMap { attribute(candidate, $0) as? String }.map { $0.lowercased() }
+            return labels.contains { $0 == "info" || $0.hasSuffix(" info") || $0.contains("more info")
+                || $0.contains("details") || $0.contains("information") }
+        }
+        if buttons.count == 1, let info = buttons.first { return press(info) }
+    }
+    print("The on switch did not have an identifiable, enabled stock Info button in its row.")
+    return false
+}
+
+func describeStockSharingAccess() {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+          app.bundleIdentifier == systemSettings else { return }
+    let process = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(process, 0.2)
+    var elements = attribute(process, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    var selected = "not exposed"
+    var protectedConsoleOption = false
+    var seen = Set<AXUIElement>()
+    for _ in 0..<350 {
+        guard let item = elements.popLast() else { break }
+        guard seen.insert(item).inserted else { continue }
+        let role = attribute(item, kAXRoleAttribute) as? String
+        if role == kAXPopUpButtonRole, let value = attribute(item, kAXValueAttribute) as? String,
+           value == "All users" || value == "Only these users" {
+            selected = value
+        }
+        if role == kAXCheckBoxRole || role == "AXSwitch" {
+            let label = [kAXTitleAttribute, kAXDescriptionAttribute]
+                .compactMap { attribute(item, $0) as? String }
+            protectedConsoleOption = protectedConsoleOption
+                || label.contains { $0.localizedCaseInsensitiveContains("VNC viewers may control screen with password") }
+        }
+        elements.append(contentsOf: attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+    }
+    print("Stock Sharing access menu \(selected), password-protected VNC option \(protectedConsoleOption)")
 }
 
 let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
@@ -549,6 +613,10 @@ case "stock-sharing-ax-visible":
     guard verifiedStockSharingSwitch() != nil else { exit(1) }
 case "stock-sharing-ax-toggle":
     guard let control = verifiedStockSharingSwitch(), press(control) else { exit(1) }
+case "stock-sharing-ax-information":
+    guard openVerifiedStockSharingInformation() else { exit(1) }
+case "stock-sharing-access-state":
+    describeStockSharingAccess()
 case "verified-console-locked":
     let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IOService:/")
     defer { IOObjectRelease(entry) }

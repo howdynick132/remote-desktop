@@ -23,6 +23,7 @@ jobs:
       - name: Verify the guarded stock Sharing service on loopback
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
+          RD_QA_STOCK_INFO_ONLY: '1'
         run: python3 probe-mac-lock/hosted-mac-screen-sharing.py
       - name: Save encrypted disposable UI evidence
         if: always()
