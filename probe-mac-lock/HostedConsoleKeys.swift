@@ -578,13 +578,18 @@ func sequoiaControlCenterWindow() -> CGRect? {
 
 func sequoiaScrollControlCenter() -> Bool {
     guard let frame = sequoiaControlCenterWindow() else { return false }
-    let point = CGPoint(x: frame.minX + 0.78 * frame.width, y: frame.midY)
-    CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
-            mouseButton: .left)?.post(tap: .cghidEventTap)
-    let scroll = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
-                         wheel1: -380, wheel2: 0, wheel3: 0)
-    scroll?.location = point
-    scroll?.post(tap: .cghidEventTap)
+    let words = screenshotWords().map { ($0.0, screenPoint($0.1)) }.filter {
+        frame.contains($0.1) && $0.1.x > frame.minX + frame.width * 0.28
+    }
+    guard let header = words.first(where: { $0.0 == "Control Center Modules" }),
+          let other = words.first(where: { $0.0 == "Other Modules" }),
+          abs(header.1.y - (frame.minY + 64)) < 20,
+          abs(other.1.y - (frame.maxY - 70)) < 27,
+          (690...750).contains(frame.width), (596...670).contains(frame.height) else { return false }
+    // The photographed right pane has its visible scrollbar seven points inside the window.
+    let thumb = CGPoint(x: frame.maxX - 7, y: frame.minY + 170)
+    let destination = CGPoint(x: thumb.x, y: thumb.y + 224)
+    mouseDrag(from: thumb, to: destination)
     return true
 }
 
@@ -598,7 +603,8 @@ func sequoiaOpenUserSwitchMenuSetting() -> Bool {
         return false
     }
     guard let value = words.first(where: {
-        ["Don't Show", "Don’t Show", "Full Name", "Account Name", "Icon"].contains($0.0)
+        ["Don't Show", "Don’t Show", "Don't Show in Menu Bar", "Don’t Show in Menu Bar",
+         "Full Name", "Account Name", "Icon"].contains($0.0)
             && abs($0.1.y - setting.1.y) < 14 && $0.1.x > setting.1.x + 80
     }) else { return false }
     mouseClick(value.1)
