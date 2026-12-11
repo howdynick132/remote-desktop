@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   guest-preflight:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 13
     steps:
       - uses: actions/checkout@v4

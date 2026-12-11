@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -47,24 +48,33 @@ def disposable_console_credential(private, account):
     checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleKeys.swift'),'-o',str(keyboard)],
             timeout=40,stage='Compile the disposable keyboard fixture')
     checked([str(keyboard),'preflight'],timeout=6,stage='Check inherited keyboard event permission')
-    if not account.startswith('runner'):
+    if not re.fullmatch(r'runner[a-z0-9_-]*',account):
         raise RuntimeError('Refusing to configure a temporary login credential for a non-runner account')
     credential = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(20))
     secret_path = private / 'hosted-console-login'
     with os.fdopen(os.open(secret_path,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600),'w') as secret_file:
         secret_file.write(credential)
-    setter = private / 'hosted-console-account'
+    def private_directory_command(action, command):
+        try:
+            completed = subprocess.run(command,timeout=14,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f'{action} timed out') from None
+        except OSError:
+            raise RuntimeError(f'{action} could not start') from None
+        if completed.returncode:
+            raise RuntimeError(f'{action} returned status {completed.returncode}')
+
     try:
-        checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleAccount.swift'),'-o',str(setter)],
-                timeout=40,stage='Compile the disposable local account tool')
-        checked(['/usr/bin/sudo','-n','/usr/bin/env','GITHUB_ACTIONS=true','RD_QA_DISPOSABLE=github-hosted',
-                 'RUNNER_OS=macOS','RUNNER_TEMP='+os.environ['RUNNER_TEMP'],str(setter),account,str(secret_path)],
-                timeout=14,stage='Set and verify the disposable account credential with OpenDirectory')
+        command = ['/usr/bin/dscl','.']
+        private_directory_command('Local disposable account password change',
+                                  ['/usr/bin/sudo','-n',*command,'-passwd','/Users/'+account,credential])
+        private_directory_command('Local disposable account credential verification',
+                                  [*command,'-authonly',account,credential])
     except RuntimeError as error:
         print(f'{error}. Browser will check the real locked state only.',flush=True)
         secret_path.unlink()
         return keyboard, None
-    print('Set and verified a private runner-only credential through OpenDirectory.',flush=True)
+    print('Set and independently verified a private runner-only credential with dscl.',flush=True)
     return keyboard, secret_path
 
 
