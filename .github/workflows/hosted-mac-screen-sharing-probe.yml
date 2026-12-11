@@ -14,12 +14,12 @@ permissions:
 jobs:
   stock-sharing-capability:
     runs-on: macos-26-intel
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Inspect stock service and settings without enabling Screen Sharing
+      - name: Verify disposable ingress confinement and inspect stock Sharing Settings
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
         run: python3 probe-mac-lock/hosted-mac-screen-sharing.py
