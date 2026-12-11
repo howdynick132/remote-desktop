@@ -1,6 +1,4 @@
-Remote Desktop for Windows 0.5.34
+Remote Desktop for Windows 0.5.36
 
-- Hide host cursor survives browser reloads and reconnects in the same tab.
-- Fast desktop confirms that Windows capture excludes the system pointer before showing hidden-mode video. Changing the setting keeps the existing display lease.
-- The VNC recovery desktop negotiates its cursor separately from video, including on the Windows lock screen.
-- A cursor painted into a game or app remains part of that app's image.
+- The HTTPS front door retries Mac connections and waits up to 7.5 seconds for
+  the Mac's first TLS reply. Windows routes keep their one-second connect timeout.

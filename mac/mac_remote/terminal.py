@@ -376,12 +376,12 @@ class Terminal:
             import termios
             termios.tcflush(self.fd, termios.TCIFLUSH)
 
-    def prompt(self, action):
+    def prompt(self, action, title='Change password'):
         import termios
         import tty
         termios.tcsetattr(self.fd, termios.TCSAFLUSH, self.saved)
         try:
-            sys.stdout.write('\033[2J\033[H\033[?25hSettings / Change password\n\n')
+            sys.stdout.write(f'\033[2J\033[H\033[?25hSettings / {title}\n\n')
             sys.stdout.flush()
             return action()
         finally:
@@ -458,7 +458,7 @@ def settings_version(read_version):
     return 'Unavailable'
 
 
-def render_settings(title, status, version, port, selected, *, choosing_port=False, message='', error='',
+def render_settings(title, status, version, port, selected, *, choosing_port=False, routing=None, message='', error='',
                     size=(84, 26), color=False, glyphs=True):
     width, height = max(1, size[0] - 1), max(1, size[1])
     panel = min(68, width)
@@ -473,9 +473,13 @@ def render_settings(title, status, version, port, selected, *, choosing_port=Fal
         details = [styled(short('Public HTTPS port', panel), 'muted')]
     else:
         labels = [f'Port  {port}', 'Change password']
+        if routing is not None:
+            labels.append('Route through host PC')
         info = settings_info(version, status)
         if len(info) == 2:
             info.append('Link  ' + ('—' if glyphs else '-'))
+        if routing is not None:
+            info.append('Host PC routing  ' + routing)
         details = []
         for line in info:
             label, value = line.split('  ', 1)
@@ -509,7 +513,7 @@ def render_settings(title, status, version, port, selected, *, choosing_port=Fal
     return '\n'.join([''] * top + [offset + row for row in rows]) + '\n'
 
 
-def run_settings(terminal, read_port, save_port, change_password, read_version, *, title, status):
+def run_settings(terminal, read_port, save_port, change_password, read_version, routing=None, *, title, status):
     chooser, selected = False, 0
     message = error = ''
     version = settings_version(read_version)
@@ -517,7 +521,8 @@ def run_settings(terminal, read_port, save_port, change_password, read_version, 
     while True:
         size = terminal.size()
         frame = render_settings(title, status(), version, read_port(), selected, choosing_port=chooser,
-                                message=message, error=error, size=size, color=getattr(terminal, 'color', False),
+                                routing=routing[0]() if routing else None, message=message, error=error,
+                                size=size, color=getattr(terminal, 'color', False),
                                 glyphs=getattr(terminal, 'glyphs', False))
         if (frame, size) != previous:
             terminal.draw(frame)
@@ -529,7 +534,8 @@ def run_settings(terminal, read_port, save_port, change_password, read_version, 
             chooser, selected = False, 0
             error = ''
         elif key in {'left', 'right', 'up', 'down'}:
-            selected = 1 - selected
+            count = 3 if routing and not chooser else 2
+            selected = (selected + (1 if key in {'right', 'down'} else -1)) % count
         elif key == 'enter':
             message = error = ''
             try:
@@ -538,13 +544,16 @@ def run_settings(terminal, read_port, save_port, change_password, read_version, 
                     chooser, selected = False, 0
                 elif selected == 0:
                     chooser, selected = True, int(read_port() == 80)
-                else:
+                elif selected == 1:
                     previous = None
                     message = terminal.prompt(change_password)
+                else:
+                    previous = None
+                    message = terminal.prompt(routing[1], title='Route through host PC')
             except (OSError, RuntimeError, ValueError) as exc:
                 error = clean(exc)
             except KeyboardInterrupt:
-                message = 'Password change canceled.'
+                message = 'Routing change canceled.' if selected == 2 else 'Password change canceled.'
 
 
 class BusyScreen:

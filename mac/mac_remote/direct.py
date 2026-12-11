@@ -15,6 +15,7 @@ from .display import atomic_json
 from .gateway import BrowserFiles, create_app
 from .native import ensure_host
 from .resolver import wait_for_login
+from .routing import read_pair, registered
 
 TUNNELRUNNER_TIMEOUT = 80  # TunnelRunner enforces its own 75-second deadline.
 HEALTH_CHECK_INTERVAL = 15
@@ -105,6 +106,15 @@ async def choose_public_url(name, preferred_port, gateway_id):
     return url
 
 
+async def verify_route(verify, name, preferred_port, gateway_id, routed):
+    if routed and preferred_port != 443:
+        try:
+            return await asyncio.wait_for(verify(name, 443, gateway_id), 6)
+        except (TunnelRunnerError, TimeoutError):
+            pass
+    return await verify(name, preferred_port, gateway_id)
+
+
 async def _monitor_public_route(url, gateway_id):
     failures = 0
     while True:
@@ -128,9 +138,17 @@ async def _run_tunnelrunner_route(executable, runtime, marker, name, port, prefe
                 raise TunnelRunnerError('TunnelRunner returned a route owned by another session.')
             if route.get('created') is not True or route.get('name') != name or route.get('port') != port:
                 raise TunnelRunnerError('TunnelRunner did not register this Mac gateway.')
-            url = await choose_public_url(name, preferred_port, gateway_id)
-            runtime.ready(url)
-            return await _monitor_public_route(url, gateway_id)
+            pair = read_pair(marker.parents[2])
+            listener = None
+            if pair:
+                try:
+                    listener = (await tunnelrunner(executable, 'list')).get('https_port')
+                except TunnelRunnerError:
+                    pass
+            async with registered(pair, name, listener, gateway_id) as routed:
+                url = await verify_route(choose_public_url, name, preferred_port, gateway_id, routed)
+                runtime.ready(url)
+                return await _monitor_public_route(url, gateway_id)
         except _PublicRouteLost as error:
             runtime.publish(phase='starting', url=None)
             if attempt:

@@ -287,6 +287,40 @@ when Windows needs one. ViGEmBus is the free, end-of-life Xbox/DS4 backend still
 supported by the pinned Sunshine release; a paid Virtual HID license is not
 required or installed. The separate Mac host implementation is unchanged.
 
+## Share WAN TCP 443 with a Mac
+
+On the Windows PC, finish the normal Remote Desktop setup. From elevated
+PowerShell in the Windows app folder, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install_frontdoor.ps1
+```
+
+The script installs a separate task that starts immediately and at Windows
+startup. The task listens on TCP **9443** for HTTPS and TCP **9444** for LAN
+pairing. The Windows HTTPS backend still listens on **8444** by default. Use
+`-BackendPort` with the installer if you configured a different backend port.
+For a PC using TunnelRunner outside the packaged app, pass the full Windows
+Python executable path with `-PythonPath`.
+
+Reserve both LAN addresses in the router. Forward **WAN TCP 443** to the
+Windows PC's LAN address on TCP **9443**. Select **443** under the Windows
+app's public-port setting. The pairing port is for the LAN only.
+
+Open `config/host-pc-pairing.txt` privately on the Windows PC. On the Mac,
+enter the PC's LAN IPv4 address and that pairing code in **Settings → Route
+through host PC**. Save it and use **Start** for the next Mac session. The
+Mac registers its active hostname and its local TLS port. The Windows task
+forwards those connections to the Mac without decrypting them. Other HTTPS
+connections in the Remote Desktop DNS namespace go to the Windows backend.
+Install this opt-in component only on a PC that shares WAN 443 with a Mac.
+A PC using its own direct WAN 443 forward needs no pairing or additional task.
+
+Use `.\scripts\install_frontdoor.ps1 -Remove` to remove the task and its
+firewall rules. For routine updates, rerun the installer to restart the task
+and pick up updated code. Keep the pairing file private. To rotate its code,
+remove the task, delete the file and reinstall, then pair the Mac again.
+
 ## Privacy
 
 The Windows source repository is public and can be cloned over HTTPS without

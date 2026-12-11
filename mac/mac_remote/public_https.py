@@ -175,9 +175,12 @@ async def serve(root, upstream, preferred_port, gateway_id, ready, verify):
         await asyncio.sleep(.3)
         if process.returncode is not None:
             raise RuntimeError(f'Could not start the HTTPS listener on TCP {LISTENER}. Check that the port is free.')
-        ready(await verify(name, preferred_port, gateway_id))
-        code = await process.wait()
-        raise RuntimeError(f'The local HTTPS listener stopped (exit {code}).')
+        from .routing import read_pair, registered
+        from .direct import verify_route
+        async with registered(read_pair(root), name, LISTENER, gateway_id) as routed:
+            ready(await verify_route(verify, name, preferred_port, gateway_id, routed))
+            code = await process.wait()
+            raise RuntimeError(f'The local HTTPS listener stopped (exit {code}).')
     finally:
         if process.returncode is None:
             with contextlib.suppress(ProcessLookupError):

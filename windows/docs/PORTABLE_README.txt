@@ -260,3 +260,12 @@ after a stalled sink; consumed/dropped AudioData is released. Healthy playback
 keeps every sample, its original channels and sample rate. This does not claim
 a measured end-to-end speaker latency on every client or network.
 
+
+
+Share your Windows PC's public port 443 with a Mac
+-------------------------------------------------
+In elevated PowerShell, run .\scripts\install_frontdoor.ps1. Forward WAN
+TCP 443 to this PC's LAN address on TCP 9443. Leave TCP 9444 on the LAN for
+pairing. In the Windows app, select public port 443. On the Mac, use Settings
+> Route through host PC. Enter this PC's LAN IPv4 address and the pairing code
+from config\host-pc-pairing.txt. Keep that file private.

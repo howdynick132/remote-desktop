@@ -75,6 +75,7 @@ from mac_remote.display import atomic_json
 from mac_remote.gateway import BrowserFiles, create_app
 from mac_remote.native import ensure_host, status as native_status
 from mac_remote.resolver import wait_for_login
+from mac_remote.routing import configure as configure_routing, routing_status
 from mac_remote.terminal import run_menu, update_bar
 
 GATEWAY_PORT = 6180
@@ -536,7 +537,8 @@ def main():
              lambda *, output: start_background(args.tunnel, output=output), stop_background,
              update=repository_update, update_check=lambda: updater.check_updates(ROOT)['behind'],
              settings=(preferred_port, save_port, set_password,
-                       lambda: read_project()['version']))
+                       lambda: read_project()['version'],
+                       (lambda: routing_status(ROOT), lambda: configure_routing(ROOT))))
     return 0
 
 if __name__ == '__main__':

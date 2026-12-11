@@ -38,3 +38,4 @@ docs/STREAMING_OVERHAUL_PLAN.md
 # Access keys are personal and never committed.
 config/access-key.txt
 config/access-revocations.json
+config/host-pc-pairing.txt
