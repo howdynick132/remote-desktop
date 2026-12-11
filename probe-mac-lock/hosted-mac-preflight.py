@@ -15,9 +15,15 @@ PROBE = Path(__file__).resolve().parent
 SOURCE = PROBE.parent / 'mac'
 
 
-def checked(command, *, cwd=PROBE, timeout, env=None):
-    return subprocess.run(command,cwd=cwd,env=env,timeout=timeout,check=True,
-                          stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout.decode()
+def checked(command, *, cwd=PROBE, timeout, env=None, stage=None):
+    stage = stage or Path(command[0]).name
+    try:
+        return subprocess.run(command,cwd=cwd,env=env,timeout=timeout,check=True,
+                              stdout=subprocess.PIPE,stderr=subprocess.STDOUT).stdout.decode()
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f'{stage} exited with status {error.returncode}') from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f'{stage} timed out after {timeout}s') from None
 
 
 async def read_native(runtime, process):
@@ -38,8 +44,9 @@ async def read_native(runtime, process):
 
 def disposable_console_credential(private, account, python):
     keyboard = private / 'hosted-console-keys'
-    checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleKeys.swift'),'-o',str(keyboard)],timeout=40)
-    checked([str(keyboard),'preflight'],timeout=6)
+    checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleKeys.swift'),'-o',str(keyboard)],
+            timeout=40,stage='Compile the disposable keyboard fixture')
+    checked([str(keyboard),'preflight'],timeout=6,stage='Check inherited keyboard event permission')
     if not account.startswith('runner'):
         raise RuntimeError('Refusing to configure a temporary login credential for a non-runner account')
     credential = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(20))
@@ -49,21 +56,28 @@ def disposable_console_credential(private, account, python):
     setter = '''
 import pathlib,sys,pexpect
 guest=pathlib.Path(sys.argv[2]).read_text()
+stage=2
 try:
     with pexpect.spawn('/usr/bin/sudo',['-n','/usr/bin/passwd',sys.argv[1]],timeout=10,encoding='utf-8',echo=False) as prompt:
         prompt.expect('(?i)new password:')
         prompt.sendline(guest)
+        stage=3
         prompt.expect('(?i)(retype|repeat|again)[^:]*:')
         prompt.sendline(guest)
+        stage=4
         prompt.expect(pexpect.EOF)
         prompt.close()
         if prompt.exitstatus!=0 or prompt.signalstatus is not None:
             raise RuntimeError('credential change did not succeed')
 except Exception:
-    print('Normal temporary password configuration did not complete in the hosted account.',file=sys.stderr)
-    sys.exit(1)
+    sys.exit(stage)
 '''
-    checked([str(python),'-c',setter,account,str(secret_path)],timeout=26)
+    result = subprocess.run([str(python),'-c',setter,account,str(secret_path)],timeout=26,
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    password_stage = {2:'the new password prompt',3:'the confirmation prompt',4:'passwd completion'}
+    if result.returncode:
+        raise RuntimeError('Normal temporary password configuration stopped before '
+                           + password_stage.get(result.returncode,'the password dialogue'))
     print('Prepared a private, runner-only credential via the normal passwd prompt.',flush=True)
     return keyboard, secret_path
 
@@ -103,21 +117,24 @@ def main():
             if not all(value is True for value in native_status.values()):
                 raise RuntimeError('Signed CI-child helper did not have all normal native grants')
 
-            checked([sys.executable,'-m','venv',str(private/'.venv')],timeout=30)
+            checked([sys.executable,'-m','venv',str(private/'.venv')],timeout=30,
+                    stage='Create disposable Python environment')
             gateway_python = private/'.venv'/'bin'/'python'
             checked([str(gateway_python),'-m','pip','--disable-pip-version-check','install',
-                     '-r',str(SOURCE/'requirements.txt')],timeout=70)
+                     '-r',str(SOURCE/'requirements.txt')],timeout=70,stage='Install Mac gateway dependencies')
             playwright = private/'node'
-            checked(['npm','--no-audit','--no-fund','--prefix',str(playwright),'install','playwright@1.62.1'],timeout=70)
+            checked(['npm','--no-audit','--no-fund','--prefix',str(playwright),'install','playwright@1.62.1'],
+                    timeout=70,stage='Install Chrome test driver')
             if not Path('/Applications/Google Chrome.app').is_dir():
                 raise RuntimeError('Hosted image does not contain the actual Chrome browser')
             checked(['xcrun','swiftc','-O','-framework','AppKit',str(PROBE/'MacCursorFixture.swift'),
-                     '-o',str(PROBE/'mac-cursor-fixture')],timeout=40)
+                     '-o',str(PROBE/'mac-cursor-fixture')],timeout=40,stage='Compile cursor pixel fixture')
             env = dict(os.environ,RD_QA_SOURCE=str(SOURCE),RD_QA_RUNTIME=str(private),
                        PLAYWRIGHT_MODULE=str(playwright/'node_modules'/'playwright'),
                        RD_QA_NATIVE_DISPLAY_ONLY='1',RD_QA_LOCK_ONLY='1')
             if os.environ.get('RD_QA_RUN_HOSTED_LOCK')=='1':
-                checked([str(gateway_python),'-m','pip','--disable-pip-version-check','install','pexpect==4.9.0'],timeout=30)
+                checked([str(gateway_python),'-m','pip','--disable-pip-version-check','install','pexpect==4.9.0'],
+                        timeout=30,stage='Install private terminal dialogue driver')
                 keyboard, credential = disposable_console_credential(private,console,gateway_python)
                 env.update(RD_QA_HOSTED_CONSOLE=str(keyboard),RD_QA_HOSTED_LOGIN_FILE=str(credential),RD_QA_LOCK_WAIT_SECONDS='22')
             else:
