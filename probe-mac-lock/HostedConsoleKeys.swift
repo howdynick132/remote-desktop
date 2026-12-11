@@ -176,6 +176,40 @@ func stockSharingPoints() -> (CGPoint, CGPoint)? {
             CGPoint(x: display.minX + 1277, y: center.y))
 }
 
+func recoverVerifiedSettingsWindow() -> Bool {
+    guard let app = NSWorkspace.shared.frontmostApplication,
+          app.bundleIdentifier == systemSettings else { return false }
+    let visible = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+                   as? [[String: Any]] ?? []).filter { window in
+        window[kCGWindowOwnerPID as String] as? Int == Int(app.processIdentifier)
+            && window[kCGWindowLayer as String] as? Int == 0
+    }
+    let onsite = visible.filter { $0[kCGWindowIsOnscreen as String] as? Bool == true }.count
+    let process = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(process, 1)
+    let windows = AXIsProcessTrusted() ? attribute(process, kAXWindowsAttribute) as? [AXUIElement] ?? [] : []
+    print("Verified Settings process: WindowServer windows \(visible.count), on-screen \(onsite), Accessibility windows \(windows.count)")
+    guard onsite == 0, windows.count == 1, let window = windows.first,
+          attribute(window, kAXRoleAttribute) as? String == kAXWindowRole else { return false }
+    if attribute(window, kAXMinimizedAttribute) as? Bool == true {
+        return AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+    }
+    guard let position = attribute(window, kAXPositionAttribute), let size = attribute(window, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return false }
+    var origin = CGPoint.zero
+    var extent = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+          AXValueGetValue(size as! AXValue, .cgSize, &extent),
+          extent.width >= 300, extent.height >= 200 else { return false }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    guard !CGRect(origin: origin, size: extent).intersects(display) else { return false }
+    var target = CGPoint(x: display.minX + 70, y: display.minY + 70)
+    guard let value = AXValueCreate(.cgPoint, &target),
+          AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success else { return false }
+    _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+    return true
+}
+
 let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
     "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,
     "4":21,"6":22,"5":23,"9":25,"7":26,"8":28,"0":29,"o":31,"u":32,"i":34,"p":35,
@@ -402,6 +436,8 @@ case "visual-click":
     guard !labels.isEmpty, clickVisibleLabel(labels) else { exit(1) }
 case "stock-sharing-visible":
     guard stockSharingPoints() != nil else { exit(1) }
+case "recover-verified-settings-window":
+    guard recoverVerifiedSettingsWindow() else { exit(1) }
 case "stock-sharing-toggle":
     guard let (toggle, _) = stockSharingPoints() else { exit(1) }
     mouseClick(toggle)

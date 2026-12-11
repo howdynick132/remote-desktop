@@ -203,21 +203,27 @@ def main():
     artifact.mkdir()
     if not inspect(['/usr/bin/sw_vers', '-productVersion']).stdout.startswith('15.'):
         raise RuntimeError('This observed stock Settings layout requires disposable macOS 15')
-    inspect(['/usr/bin/open', '-a', 'System Settings'])
-    time.sleep(5)
-    settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
-    print('Opened the stock Sharing Settings extension' if settings.returncode == 0
-          else 'Stock Sharing Settings launch failed', flush=True)
     with tempfile.TemporaryDirectory(prefix='rd-sharing-', dir=os.environ['RUNNER_TEMP']) as directory:
         scratch = Path(directory)
         keyboard = visual.preflight.hosted_keyboard(scratch)
-        for _ in range(3):
+        inspect(['/usr/bin/open', '-a', 'System Settings'])
+        time.sleep(5)
+        settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
+        print('Opened the stock Sharing Settings extension' if settings.returncode == 0
+              else 'Stock Sharing Settings launch failed', flush=True)
+        for delay in (5, 10, 15, 15):
+            time.sleep(delay)
             if visual.run_step(keyboard, 'stock-sharing-visible', env=os.environ, timeout=12):
                 break
-            time.sleep(5)
         else:
-            visual.encrypted_snapshot('sharing-window-unavailable', scratch, artifact)
-            raise RuntimeError('The stock Sharing Settings row could not be verified')
+            window_state = inspect([str(keyboard), 'recover-verified-settings-window'], timeout=12)
+            print(window_state.stdout.strip(), flush=True)
+            if window_state.returncode == 0:
+                time.sleep(3)
+            if window_state.returncode != 0 or not visual.run_step(
+                    keyboard, 'stock-sharing-visible', env=os.environ, timeout=12):
+                visual.encrypted_snapshot('sharing-window-unavailable', scratch, artifact)
+                raise RuntimeError('The stock Sharing Settings row could not be verified')
 
         def verify_service():
             if not visual.run_step(keyboard, 'stock-sharing-toggle', env=os.environ, timeout=12):
