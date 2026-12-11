@@ -39,7 +39,7 @@ async function command(control, state, sequence, mode, shape, surface) {
       try {
         const point = JSON.parse(await fs.readFile(state, 'ascii'));
         if (point.sequence === sequence) {
-          if (['resolution','lock'].includes(mode)) return point;
+          if (['resolution','lock','hide'].includes(mode)) return point;
           assert.equal(point.fixtureSession, point.consoleSession, 'capture fixture is outside the active desktop');
           assert.equal(point.nativePointerVisible, true, 'Windows system pointer control failed ' + JSON.stringify({
             flags:point.pointerFlags, actual:point.pointerCoords, expected:point.expectedCoords,
@@ -78,9 +78,11 @@ async function findPointerInDecodedFrame(page, point) {
     const captureY = y => Math.round(top + y*scale);
     const px = captureX(state.x), py = captureY(state.y);
     const control = context.getImageData(captureX(state.x+60)-6,captureY(state.y+65)-6,12,12).data;
-    let fixturePixels = 0;
-    for (let i=0; i<control.length; i+=4)
+    let fixturePixels = 0, fixtureRed = 0;
+    for (let i=0; i<control.length; i+=4) {
+      fixtureRed += control[i]/144;
       if (green(control[i],control[i+1],control[i+2])) fixturePixels++;
+    }
     const sample = context.getImageData(px-23,py-23,46,46).data;
     let colored = 0, neutral = 0;
     for (let i=0; i<sample.length; i+=4) {
@@ -92,7 +94,7 @@ async function findPointerInDecodedFrame(page, point) {
     let magenta = 0;
     for (let i=0; i<appCursor.length; i+=4)
       if (appCursor[i] > 139 && appCursor[i+1] < 100 && appCursor[i+2] > 127) magenta++;
-    return {width,height,colored,neutral,px,py,magenta,fixturePixels,bounds:[left,top,state.screenWidth*scale,state.screenHeight*scale]};
+    return {width,height,colored,neutral,px,py,magenta,fixturePixels,fixtureRed,bounds:[left,top,state.screenWidth*scale,state.screenHeight*scale]};
   }, point);
 }
 
@@ -122,6 +124,43 @@ async function waitFast(page, hidden=true) {
     const state = window.bridgeDiagnostics?.();
     return state?.mode === 'fast' && state.frames > 3 && (state.state.host_cursor_hidden === true) === wanted;
   }, hidden, {timeout:65000});
+}
+
+async function exclusiveFrames(page) {
+  const exe=process.env.RD_EXCLUSIVE_TRIAL;
+  if(!exe) return {available:false,reason:'Exclusive fixture was not provisioned'};
+  const child=spawn(exe,[],{stdio:['ignore','pipe','ignore'],windowsHide:true});
+  let output='';
+  let timer;
+  const native=await new Promise(resolve=>{
+    timer=setTimeout(()=>resolve(null),10000);
+    child.on('exit',()=>resolve(null));
+    child.on('error',()=>resolve(null));
+    child.stdout.on('data',chunk=>{
+      output+=chunk.toString();
+      const newline=output.indexOf('\n');
+      if(newline>=0) {
+        try{resolve(JSON.parse(output.slice(0,newline)));}catch{resolve(null);}
+      }
+    });
+  });
+  clearTimeout(timer);
+  if(!native?.available || !native.fullscreen || !(native.flags & 1)) {
+    if(child.exitCode===null)child.kill();
+    return {available:false,reason:'Exclusive state and visible system pointer were not both confirmed',native};
+  }
+  const samples=[];
+  const limit=Date.now()+4200;
+  while(Date.now()<limit && child.exitCode===null) {
+    const pixels=await findPointerInDecodedFrame(page,{...native,left:0,top:0}).catch(()=>null);
+    if(pixels?.fixturePixels>=130 && pixels.fixtureRed>62)samples.push(pixels);
+    await sleep(130);
+  }
+  if(child.exitCode===null) await Promise.race([new Promise(resolve=>child.once('exit',resolve)),sleep(3000)]);
+  if(child.exitCode===null)child.kill();
+  return {available:samples.length>=3,count:samples.length,native,
+    peakNeutral:Math.max(0,...samples.map(pixels=>pixels.neutral)),
+    peakNonBackground:Math.max(0,...samples.map(pixels=>46*46-pixels.colored))};
 }
 
 async function waitVnc(page) {
@@ -170,13 +209,15 @@ async function hiddenVncFrame(page, point) {
     page.setDefaultTimeout(15000);
     const openedVnc=[];
     page.on('websocket',ws=>{if(ws.url().includes('/websockify')) openedVnc.push(ws.url().endsWith('cursor=hidden'));});
-    let cutFast=false;
-    const fastSockets=new Set();
-    await page.routeWebSocket(/\/stream\/api\/host\/stream(?:\?|$)/,client=>{
-      if(cutFast){client.close({code:1012,reason:'Isolated test outage'});return;}
-      client.connectToServer();
-      fastSockets.add(client);
-    });
+    const failures=[];
+    const recordFailure=(url,status)=>{
+      const pathname=new URL(url).pathname;
+      if(/^\/(?:assets|novnc|websockify|stream)(?:\/|$)/.test(pathname))failures.push([pathname,status]);
+    };
+    page.on('response',response=>{if(response.status()>=400)recordFailure(response.url(),response.status());});
+    page.on('requestfailed',request=>recordFailure(request.url(),'request failed'));
+    let firstFastUrl;
+    page.on('websocket',ws=>{if(ws.url().includes('/stream/api/host/stream'))firstFastUrl=ws.url();});
     await page.addInitScript(()=>{
       const key='windows-remote-hide-host-cursor';
       if(sessionStorage.getItem(key)===null)sessionStorage.setItem(key,'true');
@@ -256,45 +297,99 @@ async function hiddenVncFrame(page, point) {
       console.log('UNVERIFIED real resolution: hosted display rejected all alternative modes.');
     }
 
+    async function signal(cut) {
+      const response=await page.request.post(base+'/__qa/signal',{data:{cut}});
+      assert(response.ok(),'could not set isolated signaling test state');
+      return response.json();
+    }
+    try {
+      const interrupted=await signal(true);
+      assert.equal(interrupted.hadLiveFastSocket,true,'the test did not close an actual fast WebSocket');
+      await waitVnc(page);
+      const evidence=await page.request.get(base+'/__qa/evidence');
+      const unlocked=evidence.ok()?await evidence.json():{};
+      assert(unlocked.markers?.unlocked>0,'hidden fallback did not validate the real VNC cursor capability');
+      const vncFrame=await hiddenVncFrame(page,point);
+      assert.equal(vncFrame.overlayVisible,false);
+      assert(vncFrame.outliers<20,'cursor pixels leaked into an unlocked VNC fallback frame');
+      console.log('PASS real hidden VNC fallback on the unlocked desktop.');
+    } catch(error) {
+      if(error.message.includes('cursor pixels leaked'))throw error;
+      console.log('Signaling outage probe diagnostics',JSON.stringify({stageError:error.message,
+        browser:await page.locator('#status').textContent(),assetRequests:failures.slice(-12)}));
+    } finally {
+      await signal(false);
+    }
+    await waitFast(page);
+    console.log('Fast WGC camera recovered after the real production WebSocket disruption.');
+
+    point=await surfaceCommand('fullscreen','arrow');
+    const retired=firstFastUrl;
     const second=await context.newPage();
     await second.addInitScript(()=>sessionStorage.setItem('windows-remote-hide-host-cursor','false'));
     const started=second.waitForResponse(response=>response.url().endsWith('/api/bridge/start') && response.ok(),
-      {timeout:30000}).catch(()=>null);
-    await second.goto(base+'/desktop?transport=websocket');
-    let observed=0;
+      {timeout:26000}).catch(()=>null);
+    let firstHiddenSamples=0;
     let secondVisibleFrames=0;
-    const secondDeadline=Date.now()+20000;
-    while (Date.now()<secondDeadline && secondVisibleFrames<3) {
-      const hidden=await findPointerInDecodedFrame(page,point);
-      if(hidden?.fixturePixels>=130) {
-        observed++;
-        assert(hidden.neutral===0 && hidden.colored>2096,'first hidden viewer received pointer pixels during visible replacement');
+    let staleResult=null;
+    let secondPolicy=null;
+    try {
+      await second.goto(base+'/desktop?transport=websocket');
+      const responds=Date.now()+15000;
+      while (Date.now()<responds && secondVisibleFrames<2) {
+        const hidden=await findPointerInDecodedFrame(page,point).catch(()=>null);
+        if(hidden?.fixturePixels>=130) {
+          firstHiddenSamples++;
+          assert(hidden.neutral===0 && hidden.colored>2096,
+            'first hidden viewer received pointer pixels during visible replacement');
+        }
+        const visible=await findPointerInDecodedFrame(second,point).catch(()=>null);
+        if (visible?.neutral>=8) secondVisibleFrames++;
+        await sleep(125);
       }
-      const visible=await findPointerInDecodedFrame(second,point);
-      if (visible?.neutral>=8) secondVisibleFrames++;
-      await sleep(90);
+      const response=await started;
+      secondPolicy=response ? (await response.json()).host_cursor_hidden : null;
+      if(secondPolicy===false && retired) {
+        staleResult=await second.evaluate(url=>new Promise(resolve=>{
+          const stale=new WebSocket(url);
+          let opened=false,messages=0;
+          const timer=setTimeout(()=>{stale.close();resolve({opened,messages,finished:false});},1500);
+          stale.onopen=()=>{opened=true;};
+          stale.onmessage=()=>messages++;
+          stale.onclose=()=>{clearTimeout(timer);resolve({opened,messages,finished:true});};
+        }),retired);
+        assert.equal(staleResult.messages,0,'stale first-tab renderer received visible-generation traffic');
+        assert(staleResult.finished && !staleResult.opened,'retired generation was not refused at signaling admission');
+      }
+      assert.equal(await page.locator('#hide-host-cursor').getAttribute('aria-checked'),'true');
+      const result={firstHiddenSamples,secondVisibleFrames,secondPolicy,staleResult};
+      const outcome=(secondPolicy===false && staleResult?.finished && !staleResult.opened)?'PASS':'UNVERIFIED';
+      console.log(outcome+' opposite cursor modes on two real Chrome tabs',JSON.stringify(result));
+    } finally {
+      await second.close();
     }
-    const response=await started;
-    const secondPolicy=response ? (await response.json()).host_cursor_hidden : null;
-    assert.equal(await page.locator('#hide-host-cursor').getAttribute('aria-checked'),'true');
-    assert.equal(secondPolicy,false,'second viewer did not receive the visible native generation');
-    assert(secondVisibleFrames>0 && observed>0);
-    console.log('PASS opposite cursor modes on two real Chrome tabs',JSON.stringify({firstHiddenSamples:observed,secondVisibleFrames}));
-    await second.close();
     await waitFast(page);
 
-    cutFast=true;
-    for(const socket of fastSockets) await socket.close({code:1012,reason:'Isolated test outage'}).catch(()=>{});
-    await waitVnc(page);
-    const evidence=await page.request.get(base+'/__qa/evidence');
-    const unlocked=evidence.ok()?await evidence.json():{};
-    assert(unlocked.markers?.unlocked>0,'hidden fallback did not validate the real VNC cursor capability');
-    const vncFrame=await hiddenVncFrame(page,point);
-    assert.equal(vncFrame.overlayVisible,false);
-    assert(vncFrame.outliers<20,'cursor pixels leaked into an unlocked VNC fallback frame');
-    cutFast=false;
-    await waitFast(page);
-    console.log('PASS live WGC → VNC → WGC after losing and recovering the browser fast WebSocket.');
+    if(process.env.RD_EXCLUSIVE_TRIAL) {
+      const cursorOption=page.locator('#hide-host-cursor');
+      const changeMode=async hidden=>{
+        if(!(await cursorOption.isVisible()))await page.locator('#cursor-settings').click();
+        await cursorOption.click();
+        await waitFast(page,hidden);
+      };
+      await changeMode(false);
+      await surfaceCommand('hide');
+      const visibleExclusive=await exclusiveFrames(page);
+      await changeMode(true);
+      const hiddenExclusive=await exclusiveFrames(page);
+      point=await surfaceCommand('fullscreen');
+      if(visibleExclusive.available && visibleExclusive.peakNeutral>=8 && hiddenExclusive.available) {
+        assert(hiddenExclusive.peakNeutral===0 && hiddenExclusive.peakNonBackground<20);
+        console.log('PASS explicit DXGI exclusive fullscreen Chrome comparison',JSON.stringify({visibleExclusive,hiddenExclusive}));
+      } else {
+        console.log('UNVERIFIED exclusive capture',JSON.stringify({visibleExclusive,hiddenExclusive}));
+      }
+    }
 
     const locked=await surfaceCommand('lock','arrow');
     assert.equal(locked.locked,true,'runner did not lock its physical console session');

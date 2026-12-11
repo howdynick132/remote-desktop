@@ -87,6 +87,28 @@ async def main():
                                      host_height=mode["height"], game_width=0, game_height=0)
             settings = Settings(ROOT, os.environ["PREVNC_PROBE_PASSWORD"], vnc_password, port=0)
             app = gateway.create_app(settings, controller)
+            signal_cut = False
+
+            @web.middleware
+            async def simulated_transport_loss(request, handler):
+                if signal_cut and request.path == "/stream/api/host/stream":
+                    raise web.HTTPServiceUnavailable(text="Isolated signaling-path test outage")
+                return await handler(request)
+
+            app.middlewares.append(simulated_transport_loss)
+
+            async def signal(request):
+                nonlocal signal_cut
+                value = (await request.json()).get("cut")
+                if type(value) is not bool:
+                    raise web.HTTPBadRequest()
+                active = getattr(controller, "active_socket", None)
+                signal_cut = value
+                if value and active:
+                    await asyncio.wait_for(active.close(code=1012, message=b"Isolated test outage"), 4)
+                return web.json_response({"cut": signal_cut, "hadLiveFastSocket": active is not None})
+
+            app.router.add_post("/__qa/signal", signal)
 
             async def evidence(request):
                 state = console_display_state()

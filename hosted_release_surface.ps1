@@ -125,6 +125,13 @@ $timer.Add_Tick({
     if ($bounds.Width -lt 600 -or $bounds.Height -lt 400) {
         throw 'Windows runner has no suitable interactive screen.'
     }
+    if ($parts[1] -eq 'hide') {
+        $form.Hide()
+        @{sequence = [int]$parts[0]; hidden = -not $form.Visible} |
+            ConvertTo-Json -Compress | Set-Content -LiteralPath $StatePath -Encoding ASCII
+        return
+    }
+    if (!$form.Visible) { $form.Show() }
     if ($parts[1] -eq 'resolution') {
         $transition = [CursorFixture]::ResizeMonitor()
         @{ sequence = [int]$parts[0]; before = @($transition[0],$transition[1]); after = @($transition[2],$transition[3]) } |

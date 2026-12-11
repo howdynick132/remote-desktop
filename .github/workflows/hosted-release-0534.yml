@@ -57,6 +57,27 @@ jobs:
           $lines = @(Get-Content -LiteralPath $conf | Where-Object { $_ -notmatch '^\s*(capture|encoder|min_log_level)\s*=' })
           $lines += 'capture = wgc','encoder = software','min_log_level = info'
           [IO.File]::WriteAllLines((Resolve-Path $conf).Path, [string[]]$lines)
+      - name: Build the optional native exclusive fullscreen fixture
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $tool = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$tool) { throw 'MSVC compiler unavailable' }
+          $dev = Join-Path $tool 'Common7\Tools\VsDevCmd.bat'
+          $cmd = Join-Path $env:RUNNER_TEMP 'rd-build-exclusive.cmd'
+          @(
+            '@echo off',
+            ('call "' + $dev + '" -arch=amd64 -no_logo'),
+            'if errorlevel 1 exit /b 1',
+            'cl.exe /nologo /EHsc /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\HostedExclusiveFixture.cpp" /Fe:"%RUNNER_TEMP%\HostedExclusiveFixture.exe" /Fo:"%RUNNER_TEMP%\HostedExclusiveFixture.obj" d3d11.lib dxgi.lib user32.lib',
+            'exit /b %errorlevel%'
+          ) | Set-Content -LiteralPath $cmd -Encoding ASCII
+          & cmd.exe /d /c $cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RD_EXCLUSIVE_TRIAL=$env:RUNNER_TEMP\HostedExclusiveFixture.exe" >> $env:GITHUB_ENV
       - name: Real Chrome, fast/VNC transitions and native display
         timeout-minutes: 9
         working-directory: product/windows
