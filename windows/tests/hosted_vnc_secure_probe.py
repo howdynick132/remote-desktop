@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
@@ -35,6 +37,40 @@ def platform(action, *extra, environment=None, response=False):
         check=True, timeout=15, capture_output=response, text=True, env=environment,
     )
     return json.loads(result.stdout) if response else None
+
+
+def consent_in_session(session: int) -> bool:
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+            ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+            ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+            ("name", wintypes.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = (
+        wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
+    kernel.ProcessIdToSessionId.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        process = ProcessEntry()
+        process.size = ctypes.sizeof(process)
+        available = kernel.Process32FirstW(snapshot, ctypes.byref(process))
+        while available:
+            if process.name.casefold() == "consent.exe":
+                current = wintypes.DWORD()
+                if kernel.ProcessIdToSessionId(process.pid, ctypes.byref(current)) and current.value == session:
+                    return True
+            available = kernel.Process32NextW(snapshot, ctypes.byref(process))
+        return False
+    finally:
+        kernel.CloseHandle(snapshot)
 
 
 async def main(candidate: Path):
@@ -127,7 +163,7 @@ async def main(candidate: Path):
             state = console_display_state()
             consent = {}
             if test == "uac" and uac_launcher is not None:
-                consent = await asyncio.to_thread(platform, "uac-state", response=True)
+                consent = {"prompt": consent_in_session(policy["interactive"])}
                 for file in (consent_file, consent_file.with_suffix(".json.launcher.json")):
                     try:
                         consent.update(json.loads(file.read_text(encoding="ascii")))
