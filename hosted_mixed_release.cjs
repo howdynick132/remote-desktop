@@ -202,11 +202,17 @@ function rejectRetired(page, oldUrl) {
     assert.equal(startLease.phase,'applied');
     console.log('Initial foreground hidden video',JSON.stringify({generation:firstGeneration,...hiddenBefore}));
 
-    second=await context.newPage();
+    const firstWindow=await context.newCDPSession(first);
+    const browserControl=await browser.newBrowserCDPSession();
+    const {targetInfo:{browserContextId}}=await firstWindow.send('Target.getTargetInfo');
+    assert(browserContextId,'Chrome did not report the original viewer browser context');
+    [second]=await Promise.all([
+      context.waitForEvent('page',{timeout:15000}),
+      browserControl.send('Target.createTarget',{url:'about:blank',newWindow:true,browserContextId}),
+    ]);
     visibleProbe=observe(second);
     second.setDefaultTimeout(15000);
     await second.addInitScript(()=>sessionStorage.setItem('windows-remote-hide-host-cursor','false'));
-    const firstWindow=await context.newCDPSession(first);
     const secondWindow=await context.newCDPSession(second);
     const {windowId:firstWindowId}=await firstWindow.send('Browser.getWindowForTarget');
     const {windowId:secondWindowId}=await secondWindow.send('Browser.getWindowForTarget');
