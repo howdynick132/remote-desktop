@@ -156,9 +156,14 @@ func openUserSwitcher() -> Int32 {
     guard let settingsURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: systemSettings),
           NSWorkspace.shared.open(settingsURL) else { return 2 }
     guard pressVisible(systemSettings, ["Menu Bar"], attempts: 9) else { return 3 }
-    guard pressVisible(systemSettings, ["Add Controls"]) else { return 4 }
-    guard pressVisible(systemSettings, ["Fast User Switching"]) else { return 5 }
-    guard pressVisible(systemSettings, ["Add to Control Center", "Add to Menu Bar"]) else { return 6 }
+    let addControls = ["Add Controls...", "Add Controls…", "Add Controls"]
+    guard clickVisibleLabel(addControls) || pressVisible(systemSettings, addControls) else { return 4 }
+    Thread.sleep(forTimeInterval: 1)
+    let switching = ["Fast User Switching"]
+    guard clickVisibleLabel(switching) || pressVisible(systemSettings, switching) else { return 5 }
+    Thread.sleep(forTimeInterval: 1)
+    let add = ["Add to Control Center", "Add to Control Centre", "Add to Menu Bar"]
+    guard clickVisibleLabel(add) || pressVisible(systemSettings, add) else { return 6 }
     _ = pressVisible(systemSettings, ["Done"], attempts: 4)
     return chooseAccountFromControlCenter() ? 0 : 7
 }
