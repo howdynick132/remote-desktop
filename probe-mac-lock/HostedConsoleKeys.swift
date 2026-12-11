@@ -737,20 +737,21 @@ case "sequoia-choose-disposable-account":
         mouseClick(account)
         break
     }
-    guard environment["RD_QA_CONFIRMED_UNIQUE_ACCOUNT_PREFIX"] == "Remote Desktop C",
-          accounts.isEmpty,
-          let first = words.first(where: { $0.0 == "Remote" && (86...113).contains($0.1.y) }),
-          let second = words.first(where: {
-              ["Desktop C...", "Desktop C…"].contains($0.0) && abs(first.1.x - $0.1.x) < 12
-                  && (10...22).contains($0.1.y - first.1.y)
-          }),
-          let loginWindow = words.first(where: {
-              $0.0.hasPrefix("Login Window") && abs($0.1.x - second.1.x) < 65
-                  && (26...47).contains($0.1.y - second.1.y)
-          }),
-          words.contains(where: { $0.0.hasPrefix("Users & Groups Settings")
-                                  && (22...42).contains($0.1.y - loginWindow.1.y) }) else { exit(1) }
-    mouseClick(CGPoint(x: first.1.x, y: first.1.y - 35))
+    let verifiedPrefix = environment["RD_QA_CONFIRMED_UNIQUE_ACCOUNT_PREFIX"] == "Remote Desktop C"
+    let caption = words.filter {
+        (1473...1542).contains($0.1.x)
+            && (($0.0 == "Remote" && (86...112).contains($0.1.y))
+                || (["Desktop C...", "Desktop C…", "Remote Desktop C...", "Remote Desktop C…"].contains($0.0)
+                    && (91...130).contains($0.1.y)))
+    }
+    let loginWindow = words.filter { $0.0.hasPrefix("Login Window") && (138...168).contains($0.1.y)
+                                     && (1434...1520).contains($0.1.x) }
+    print("Stock chooser evidence: unique directory prefix \(verifiedPrefix), full test labels \(accounts.count), "
+        + "tile text matches \(caption.count), login-window rows \(loginWindow.count).")
+    guard verifiedPrefix, accounts.isEmpty, let tile = caption.first?.1, loginWindow.count == 1,
+          let row = loginWindow.first?.1, caption.allSatisfy({ abs($0.1.x - tile.x) < 16 }),
+          (19...78).contains(row.y - tile.y) else { exit(1) }
+    mouseClick(CGPoint(x: tile.x, y: row.y - 87))
 case "stock-retained-frame-test-account-prompt":
     guard let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
     let words = recognizedWords(in: URL(fileURLWithPath: path))
