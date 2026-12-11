@@ -78,13 +78,15 @@ def select_account(keyboard, env):
         capture('01-menu-bar')
         if action('scroll-menu-bar', 'bottom'):
             capture('02-direct-menu-bar-rows')
-            if click('Fast User Switching'):
-                capture('03-direct-fast-user-switching')
-                click('Full Name')
+            if action('toggle-user-switch-checkbox'):
+                capture('03-direct-fast-user-switching-enabled')
+                if action('open-user-switch-display-popup'):
+                    capture('04-direct-fast-user-switching-display-popup')
+                    click('Full Name')
                 action('menu-bar-switch')
-                capture('04-direct-account-picker')
+                capture('05-direct-account-picker')
                 if choose_test_account():
-                    capture('05-direct-test-account-password-prompt')
+                    capture('05b-direct-test-account-password-prompt')
                     return
         action('scroll-menu-bar', 'top')
         if not click('Add Controls…', 'Add Controls...', 'Add Controls'):

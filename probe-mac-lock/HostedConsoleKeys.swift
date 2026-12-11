@@ -75,6 +75,13 @@ func clickVisibleLabel(_ labels: [String]) -> Bool {
     return true
 }
 
+func directUserSwitchingRow() -> [(String, CGRect)] {
+    let words = screenshotWords()
+    guard words.contains(where: { $0.0 == "Menu Bar" && $0.1.midY > 0.82 }),
+          words.contains(where: { $0.0 == "Text Input" }) else { return [] }
+    return words
+}
+
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(element, name as CFString, &value)
@@ -229,6 +236,18 @@ case "scroll-menu-bar":
         scroll?.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.12)
     }
+case "toggle-user-switch-checkbox":
+    guard let row = directUserSwitchingRow().first(where: { $0.0 == "Fast User Switching" })?.1,
+          row.minX > 0.42, row.minX < 0.49 else { exit(1) }
+    // The 26.7.2 Settings screenshot places the separate checkbox 43 px left of the row text.
+    mouseClick(screenPoint(CGRect(x: row.minX - 43.0 / 1024, y: row.midY, width: 0, height: 0)))
+case "open-user-switch-display-popup":
+    let words = directUserSwitchingRow()
+    guard let row = words.first(where: { $0.0 == "Fast User Switching" })?.1,
+          let icon = words.first(where: { $0.0 == "Icon" && abs($0.1.midY - row.midY) < 0.018 })?.1,
+          icon.maxX > 0.75, icon.maxX < 0.82 else { exit(1) }
+    // The screenshot shows the popup's button 22 px to the right of the Icon label.
+    mouseClick(screenPoint(CGRect(x: icon.maxX + 22.0 / 1024, y: icon.midY, width: 0, height: 0)))
 case "choose-gallery-label":
     let labels = Array(CommandLine.arguments.dropFirst(2))
     guard !labels.isEmpty else { exit(1) }
