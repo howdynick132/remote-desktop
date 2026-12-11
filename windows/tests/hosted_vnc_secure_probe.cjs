@@ -5,57 +5,65 @@ const base = process.env.RD_PROBE_URL;
 const test = process.env.RD_PROBE_SECURE_TEST;
 const marker = [43, 104, 185];
 
-async function verifySecureCursorPixels(page, stage) {
-  const parked = {x:30,y:190};
-  const targets = [{x:100,y:100},{x:190,y:100}];
-  const regions = targets.map(({x,y}) => ({x:x-32,y:y-32,w:64,h:64}));
-  await page.evaluate(async () => {
-    const {default:Recovery} = await import('/assets/recovery-rfb.js');
-    const {default:Rfb} = await import('/novnc/core/rfb.js');
-    const run = Recovery.prototype._handleRect;
-    const observation = {sequence:0, positions:[], draws:[], instance:null};
-    window.secureCursorObservation = observation;
-    Recovery.prototype._handleRect = function (...arguments_) {
-      const rectangle = {...this._FBU};
-      const complete = run.apply(this,arguments_);
-      if (!complete || this._screen.style.visibility === 'hidden') return complete;
-      observation.instance = this;
-      const record = {...rectangle,sequence:++observation.sequence};
-      if (rectangle.encoding === -232) observation.positions.push(record);
-      if (rectangle.encoding >= 0 && rectangle.encoding !== 1) observation.draws.push(record);
-      if (observation.positions.length > 64) observation.positions.shift();
-      if (observation.draws.length > 256) observation.draws.shift();
-      return complete;
-    };
-    observation.request = () => {
-      const instance = observation.instance;
-      if (!instance || instance.cursorMode !== 'host') throw new Error('Expected active hidden RFB instance.');
-      const sequence = observation.sequence;
-      Rfb.messages.fbUpdateRequest(instance._sock,false,48,48,208,112);
-      return sequence;
-    };
-  });
+async function observeCursor() {
+  if (window.secureCursorObservation) return;
+  const {default:Recovery} = await import('/assets/recovery-rfb.js');
+  const {default:Rfb} = await import('/novnc/core/rfb.js');
+  const run = Recovery.prototype._handleRect;
+  const request = Rfb.messages.fbUpdateRequest;
+  const observation = {sequence:0, positions:[], draws:[], instance:null, firstRequest:null};
+  window.secureCursorObservation = observation;
+  Rfb.messages.fbUpdateRequest = function (socket, incremental, x, y, w, h) {
+    observation.firstRequest ??= {incremental,x,y,w,h};
+    return request.call(this,socket,incremental,x,y,w,h);
+  };
+  Recovery.prototype._handleRect = function (...arguments_) {
+    const rectangle = {...this._FBU};
+    const complete = run.apply(this,arguments_);
+    if (!complete || this._screen.style.visibility === 'hidden') return complete;
+    observation.instance = this;
+    const record = {...rectangle,sequence:++observation.sequence};
+    if (rectangle.encoding === -232) observation.positions.push(record);
+    if (rectangle.encoding >= 0 && rectangle.encoding !== 1) observation.draws.push(record);
+    if (observation.positions.length > 64) observation.positions.shift();
+    if (observation.draws.length > 4096) observation.draws.shift();
+    return complete;
+  };
+  observation.request = () => {
+    const instance = observation.instance;
+    if (!instance || instance.cursorMode !== 'host') throw new Error('Expected active hidden RFB instance.');
+    const sequence = observation.sequence;
+    Rfb.messages.fbUpdateRequest(instance._sock,false,48,48,208,112);
+    return sequence;
+  };
+}
 
+async function moveCursor(page, point, stage) {
   const geometry = await page.locator('#screen canvas:visible').evaluate(canvas => {
     const {x,y,width,height} = canvas.getBoundingClientRect();
     return {x,y,scaleX:width/canvas.width,scaleY:height/canvas.height};
   });
-  async function move(point) {
-    const sequence = await page.evaluate(() => window.secureCursorObservation.sequence);
-    await page.mouse.move(geometry.x+point.x*geometry.scaleX, geometry.y+point.y*geometry.scaleY);
-    try {
-      const ack = await page.waitForFunction(({point,sequence}) => {
-        return window.secureCursorObservation.positions.find(record => record.sequence>sequence &&
-          Math.abs(record.x-point.x)<=3 && Math.abs(record.y-point.y)<=3);
-      }, {point,sequence}, {timeout:8500});
-      const {x,y} = await ack.jsonValue();
-      return {x,y};
-    } catch {
-      const observed = await page.evaluate(sequence => window.secureCursorObservation.positions
-        .filter(record => record.sequence > sequence).map(({x,y}) => ({x,y})),sequence);
-      throw new Error(`${stage} had no matching RFB PointerPos for ${JSON.stringify(point)}. Observed ${JSON.stringify(observed)}.`);
-    }
+  const sequence = await page.evaluate(() => window.secureCursorObservation.sequence);
+  await page.mouse.move(geometry.x+point.x*geometry.scaleX, geometry.y+point.y*geometry.scaleY);
+  try {
+    const ack = await page.waitForFunction(({point,sequence}) => {
+      return window.secureCursorObservation.positions.find(record => record.sequence>sequence &&
+        Math.abs(record.x-point.x)<=3 && Math.abs(record.y-point.y)<=3);
+    }, {point,sequence}, {timeout:8500});
+    const {x,y} = await ack.jsonValue();
+    return {x,y};
+  } catch {
+    const observed = await page.evaluate(sequence => window.secureCursorObservation.positions
+      .filter(record => record.sequence > sequence).map(({x,y}) => ({x,y})),sequence);
+    throw new Error(`${stage} had no matching RFB PointerPos for ${JSON.stringify(point)}. Observed ${JSON.stringify(observed)}.`);
   }
+}
+
+async function verifySecureCursorPixels(page, stage) {
+  const parked = {x:30,y:190};
+  const targets = [{x:100,y:100},{x:190,y:100}];
+  const regions = targets.map(({x,y}) => ({x:x-32,y:y-32,w:64,h:64}));
+  await page.evaluate(observeCursor);
   async function freshPixels() {
     const sequence = await page.evaluate(() => window.secureCursorObservation.request());
     try {
@@ -76,12 +84,12 @@ async function verifySecureCursorPixels(page, stage) {
     }, regions);
   }
 
-  await move(parked);
+  await moveCursor(page,parked,stage);
   const baseline = await freshPixels();
   assert.deepEqual(await freshPixels(),baseline,`${stage} corner control regions were not static`);
   const captures = [];
   for (const point of targets) {
-    const ack = await move(point);
+    const ack = await moveCursor(page,point,stage);
     const pixels = await freshPixels();
     const differences = pixels.map((image,index) => image.reduce((sum,value,offset) =>
       sum + Number(value !== baseline[index][offset]),0));
@@ -90,6 +98,87 @@ async function verifySecureCursorPixels(page, stage) {
   }
   console.log(`${stage} cursor pixel control passed`,
     JSON.stringify({regions,captures,acquisition:'fresh non-incremental RFB pixel rectangles'}));
+}
+
+async function verifyLockedFreshViews(page, state) {
+  const targets = [{x:100,y:100},{x:190,y:100}];
+  const regions = targets.map(({x,y}) => ({x:x-32,y:y-32,w:64,h:64}));
+  await page.evaluate(observeCursor);
+  const captures = [];
+  for (const point of targets) {
+    await page.bringToFront();
+    assert.equal((await state()).console,'locked');
+    const ack = await moveCursor(page,point,'Lock screen');
+    const previous = await state();
+    const viewer = await page.context().newPage();
+    try {
+      await viewer.addInitScript(() => {
+        if (location.pathname === '/desktop') sessionStorage.setItem('windows-remote-hide-host-cursor','true');
+      });
+      // Load the observer before letting the unchanged release entry point execute.
+      await viewer.route('**/assets/desktop.js', async route => {
+        try {
+          await viewer.evaluate(observeCursor);
+          await route.continue();
+        } catch (error) {
+          await route.abort();
+          console.log('Fresh viewer instrumentation failed', String(error));
+        }
+      });
+      await viewer.goto(base+'/desktop');
+      await viewer.locator('#status[data-state=connected]').waitFor({timeout:15000});
+      const complete = await viewer.waitForFunction(regions => {
+        const observer = window.secureCursorObservation;
+        const active = observer?.instance;
+        const request = observer?.firstRequest;
+        if (!request || request.incremental || !active ||
+            request.x || request.y || request.w!==active._canvas.width || request.h!==active._canvas.height) return false;
+        return regions.every(region => {
+          const cover = new Uint8Array(region.w*region.h);
+          for (const rect of observer.draws) {
+            const x1 = Math.max(region.x,rect.x);
+            const y1 = Math.max(region.y,rect.y);
+            const x2 = Math.min(region.x+region.w,rect.x+rect.width);
+            const y2 = Math.min(region.y+region.h,rect.y+rect.height);
+            if (x1>=x2) continue;
+            for (let y=y1;y<y2;y++) {
+              const offset = (y-region.y)*region.w-region.x;
+              cover.fill(1,offset+x1,offset+x2);
+            }
+          }
+          return cover.every(value => value===1);
+        });
+      }, regions, {timeout:12000});
+      assert(await complete.jsonValue());
+      const after = await state();
+      assert(after.console==='locked' && after.markers.locked>previous.markers.locked);
+      assert.equal(await viewer.locator('.recovery-host-cursor').isVisible(),false);
+      const decoded = await viewer.evaluate(async regions => {
+        const observer = window.secureCursorObservation;
+        const active = observer.instance;
+        await active._display.flush();
+        const context = active._canvas.getContext('2d');
+        const crops = regions.map(({x,y,w,h}) => Array.from(context.getImageData(x,y,w,h).data));
+        const lastPointer = observer.positions.at(-1);
+        return {crops,pointer:lastPointer ? {x:lastPointer.x,y:lastPointer.y} : null,
+                full:observer.firstRequest,rectangles:observer.draws.length};
+      }, regions);
+      if (decoded.pointer) {
+        assert(Math.abs(decoded.pointer.x-ack.x)<=3 && Math.abs(decoded.pointer.y-ack.y)<=3,
+               'Fresh viewer observed a different host pointer position');
+      }
+      captures.push({ack,...decoded});
+      console.log('Lock screen fresh viewer captured complete regions',
+        JSON.stringify({ack,initialPointer:decoded.pointer,full:decoded.full,rectangles:decoded.rectangles}));
+    } finally {
+      await viewer.close();
+    }
+  }
+  await page.bringToFront();
+  const differences = captures[0].crops.map((left,index) => left.reduce((sum,value,offset) =>
+    sum + Number(value !== captures[1].crops[index][offset]),0));
+  console.log('Lock screen fresh-view pixel comparison',JSON.stringify({regions,differences}));
+  assert.deepEqual(differences,[0,0],'lock-screen region bytes differed at the two acknowledged pointer positions');
 }
 
 (async () => {
@@ -183,7 +272,7 @@ async function verifySecureCursorPixels(page, stage) {
       console.log('Chrome rendered a changed locked-desktop image with a verified hidden marker.');
       let pixelFailure;
       try {
-        await verifySecureCursorPixels(page,'Lock screen');
+        await verifyLockedFreshViews(page,state);
         assert.equal((await state()).console,'locked');
       } catch (error) {
         pixelFailure = error;
