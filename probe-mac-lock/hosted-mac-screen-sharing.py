@@ -18,7 +18,8 @@ PROBE = Path(__file__).resolve().parent
 ANCHOR = 'com.apple/00.rd-qa-local-view'
 TEST_V4 = '198.18.59.1'
 TEST_V6 = 'fd42:5900::75'
-FILTER = '''+block drop in quick on ! lo0 proto tcp from any to any port 5900 label "rd-qa-external"
+FILTER = '''
+block drop in quick on ! lo0 proto tcp from any to any port 5900 label "rd-qa-external"
 block drop in quick inet proto tcp from ! 127.0.0.0/8 to any port 5900 label "rd-qa-v4"
 block drop in quick inet6 proto tcp from ! ::1 to any port 5900 label "rd-qa-v6"
 '''
@@ -28,7 +29,7 @@ def inspect(arguments, timeout=5):
     return subprocess.run(arguments, timeout=timeout, capture_output=True, text=True)
 
 
-def admin(program, *arguments, data=None):
+def admin(program, *arguments, data=None, include_stderr=False):
     try:
         result = subprocess.run(['/usr/bin/sudo', '-n', program, *arguments], input=data,
                                 capture_output=True, text=True, timeout=6)
@@ -36,7 +37,7 @@ def admin(program, *arguments, data=None):
         raise RuntimeError(f'Administrative operation {Path(program).name} {arguments[0]} timed out') from None
     if result.returncode != 0:
         raise RuntimeError(f'Administrative operation {Path(program).name} {arguments[0]} failed')
-    return result.stdout + result.stderr
+    return result.stdout + result.stderr if include_stderr else result.stdout
 
 
 def check_inert_listener(family, loopback, non_loopback):
@@ -64,7 +65,9 @@ def check_inert_listener(family, loopback, non_loopback):
 
 def verify_firewall_guard():
     top = admin('/sbin/pfctl', '-sr')
-    rules = [line for line in top.splitlines() if line.strip()]
+    rules = [line.strip() for line in top.splitlines()
+             if line.strip() and not line.strip().startswith('scrub-anchor ')]
+    print('Effective top-level filter rule types:', ', '.join(line.split()[0] for line in rules), flush=True)
     if rules != ['anchor "com.apple/*" all']:
         raise RuntimeError('The stock packet-filter hook is not the sole top-level filter rule')
     if inspect(['/usr/sbin/lsof', '-nP', '-iTCP:5900', '-sTCP:LISTEN']).returncode == 0:
@@ -78,7 +81,8 @@ def verify_firewall_guard():
     added_v6 = False
     installed = False
     try:
-        state = admin('/sbin/pfctl', '-E')
+        admin('/sbin/pfctl', '-n', '-a', ANCHOR, '-f', '-', data=FILTER)
+        state = admin('/sbin/pfctl', '-E', include_stderr=True)
         match = re.search(r'^Token\s*:\s*(\d+)\s*$', state, re.MULTILINE)
         if not match:
             raise RuntimeError('The packet-filter reference was not returned')
@@ -153,6 +157,8 @@ def main():
     loader.exec_module(visual)
     artifact = Path(os.environ['RUNNER_TEMP'])/'rd-sharing-artifact'
     artifact.mkdir()
+    inspect(['/usr/bin/open', '-a', 'System Settings'])
+    time.sleep(5)
     settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
     print('Opened the stock Sharing Settings extension' if settings.returncode == 0
           else 'Stock Sharing Settings launch failed', flush=True)
