@@ -24,9 +24,13 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
 func mouseClick(_ point: CGPoint) {
     CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
             mouseButton: .left)?.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.1)
     for eventType in [CGEventType.leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: source, mouseType: eventType, mouseCursorPosition: point,
-                mouseButton: .left)?.post(tap: .cghidEventTap)
+        let event = CGEvent(mouseEventSource: source, mouseType: eventType,
+                            mouseCursorPosition: point, mouseButton: .left)
+        event?.setIntegerValueField(.mouseEventClickState, value: 1)
+        event?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.07)
     }
 }
 
@@ -157,6 +161,10 @@ func clickLabeledElement(_ element: AXUIElement) -> Bool {
 let accountLabels = ["Remote Desktop Cursor QA", "rdcursorqa"]
 let controlCenter = "com.apple.controlcenter"
 let systemSettings = "com.apple.systempreferences"
+let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
+    "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,
+    "4":21,"6":22,"5":23,"9":25,"7":26,"8":28,"0":29,"o":31,"u":32,"i":34,"p":35,
+    "l":37,"j":38,"k":40,"n":45,"m":46," ":49]
 
 func pressVisible(_ bundle: String, _ names: [String], attempts: Int = 5) -> Bool {
     for _ in 0..<attempts {
@@ -305,16 +313,36 @@ case "choose-gallery-label":
         if let element = findControl(in: bundle, named: labels), clickLabeledElement(element) { exit(0) }
     }
     exit(1)
+case "search-gallery-fast-switch":
+    guard let field = visibleLabel(["Search Controls"]) else { exit(1) }
+    mouseClick(screenPoint(field))
+    key(0, flags: .maskCommand)
+    for character in "fast user switching" {
+        guard let code = keys[character] else { exit(1) }
+        key(code)
+    }
 case "drag-gallery-user-switch":
     let display = CGDisplayBounds(CGMainDisplayID())
     let words = screenshotWords()
-    guard let heading = words.first(where: {
-              $0.0 == "Fast User Switching" && $0.1.minX > 0.25 && $0.1.midY > 0.85
-          })?.1,
-          words.contains(where: { $0.0 == "Done" }) else { exit(1) }
-    // The captured gallery shows the tile and calls out dragging controls into the menu bar.
-    let header = screenPoint(heading)
-    let tile = CGPoint(x: header.x + 55, y: header.y + 61)
+    guard let done = words.first(where: { $0.0 == "Done" })?.1 else { exit(1) }
+    let rightPane = words.filter { $0.1.midX > done.midX - 470 / display.width
+        && $0.1.midX < done.midX && $0.1.midY > done.midY }
+    let caption = rightPane.first(where: { word in
+        word.0 == "Fast User" && rightPane.contains(where: {
+            $0.0 == "Switching" && abs($0.1.midX - word.1.midX) < 0.03
+            && word.1.midY > $0.1.midY && word.1.midY - $0.1.midY < 0.05
+        })
+    })?.1
+    let heading = rightPane.first(where: { $0.0 == "Fast User Switching" && $0.1.midY > 0.85 })?.1
+    let tile: CGPoint
+    if let caption {
+        let label = screenPoint(caption)
+        tile = CGPoint(x: label.x, y: label.y - 47)
+    } else if let heading {
+        let header = screenPoint(heading)
+        tile = CGPoint(x: header.x + 55, y: header.y + 61)
+    } else { exit(1) }
+    // The captured gallery calls out dragging controls into the menu bar.
     let menuBar = CGPoint(x: display.maxX - 284, y: display.minY + 15)
     guard display.contains(tile), display.contains(menuBar) else { exit(1) }
     mouseDrag(from: tile, to: menuBar)
@@ -333,13 +361,9 @@ case "confirm-test-account-prompt":
     guard environment["RD_QA_VISUAL_LOGIN_REQUIRED"] != "1",
           confirmTestAccountPasswordPrompt() else { exit(1) }
 case "unlock":
-    let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
-        "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,
-        "4":21,"6":22,"5":23,"9":25,"7":26,"8":28,"0":29,"o":31,"u":32,"i":34,"p":35,
-        "l":37,"j":38,"k":40,"n":45,"m":46]
     guard let path = environment["RD_QA_HOSTED_LOGIN_FILE"],
           let credential = try? String(contentsOfFile:path,encoding:.utf8), credential.count >= 16,
-          credential.allSatisfy({ keys[$0] != nil }) else {
+          credential.allSatisfy({ $0 != " " && keys[$0] != nil }) else {
         fputs("Disposable login input is not available.\n",stderr)
         exit(1)
     }
