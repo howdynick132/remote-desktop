@@ -176,7 +176,8 @@ function rejectRetired(page, oldUrl) {
     const base=await serverUrl(gateway);
     browser=await chromium.launch({
       channel:'chrome',headless:false,timeout:25000,
-      args:['--autoplay-policy=no-user-gesture-required','--disable-features=CalculateNativeWinOcclusion'],
+      ignoreDefaultArgs:['--disable-backgrounding-occluded-windows'],
+      args:['--autoplay-policy=no-user-gesture-required'],
     });
     const context=await browser.newContext();
     first=await context.newPage();
@@ -201,17 +202,18 @@ function rejectRetired(page, oldUrl) {
     assert.equal(startLease.phase,'applied');
     console.log('Initial foreground hidden video',JSON.stringify({generation:firstGeneration,...hiddenBefore}));
 
-    // A second Playwright-created page on Windows can be a separate browser
-    // window; the previous selected tab then remains document-visible.
-    [second]=await Promise.all([
-      first.waitForEvent('popup',{timeout:12000}),
-      first.evaluate(()=>{
-        if(!window.open('about:blank','_blank'))throw new Error('Could not open foreground Chrome tab');
-      }),
-    ]);
+    second=await context.newPage();
     visibleProbe=observe(second);
     second.setDefaultTimeout(15000);
     await second.addInitScript(()=>sessionStorage.setItem('windows-remote-hide-host-cursor','false'));
+    const firstWindow=await context.newCDPSession(first);
+    const secondWindow=await context.newCDPSession(second);
+    const {windowId:firstWindowId}=await firstWindow.send('Browser.getWindowForTarget');
+    const {windowId:secondWindowId}=await secondWindow.send('Browser.getWindowForTarget');
+    assert.notEqual(firstWindowId,secondWindowId,'foreground page did not get a separate Chrome window');
+    await firstWindow.send('Browser.setWindowBounds',{windowId:firstWindowId,bounds:{windowState:'minimized'}});
+    const minimized=await firstWindow.send('Browser.getWindowBounds',{windowId:firstWindowId});
+    assert.equal(minimized.bounds.windowState,'minimized','Chrome did not report the original window minimized');
     await second.bringToFront();
     await first.waitForFunction(()=>document.visibilityState==='hidden',null,{polling:100,timeout:8000});
     console.log('Chrome backgrounded the original tab before starting its replacement');
@@ -239,6 +241,7 @@ function rejectRetired(page, oldUrl) {
       JSON.stringify({generation:visibleGeneration,visible,stale,retiredFrames}));
 
     await second.close();
+    await firstWindow.send('Browser.setWindowBounds',{windowId:firstWindowId,bounds:{windowState:'normal'}});
     await first.bringToFront();
     await fast(first,true);
     const finalGeneration=hiddenProbe.acks.at(-1)?.generation;
