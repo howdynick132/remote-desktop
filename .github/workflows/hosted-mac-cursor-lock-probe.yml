@@ -25,6 +25,7 @@ jobs:
       - name: Test lock and Chrome recovery through the visible stock account selector
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
+          RD_QA_USE_CONTROL_CENTER_MENU: '1'
         run: python3 probe-mac-lock/hosted-mac-visual.py
       - name: Save encrypted disposable UI evidence
         if: always()

@@ -59,7 +59,7 @@ func screenshotWords() -> [(String, CGRect)] {
     capture.standardOutput = FileHandle.nullDevice
     capture.standardError = FileHandle.nullDevice
     guard (try? capture.run()) != nil else { return [] }
-    let deadline = Date().addingTimeInterval(3)
+    let deadline = Date().addingTimeInterval(6)
     while capture.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
     if capture.isRunning {
         capture.terminate()
@@ -246,7 +246,7 @@ case "open-control-center":
 case "click-control-center-icon":
     // The stock 1024×768 xcode-27 runner screenshot showed the icon at (854, 15).
     let display = CGDisplayBounds(CGMainDisplayID())
-    guard visibleLabel(["Menu Bar", "System Settings"]) != nil else { exit(1) }
+    guard let menu = visibleLabel(["Finder", "System Settings"]), menu.midY > 0.94 else { exit(1) }
     if display.width == 1024 && display.height == 768 {
         mouseClick(CGPoint(x: display.minX + 854, y: display.minY + 15))
     } else if display.width == 1920 && display.height == 1080 {
@@ -308,12 +308,16 @@ case "choose-gallery-label":
 case "drag-gallery-user-switch":
     let display = CGDisplayBounds(CGMainDisplayID())
     let words = screenshotWords()
-    guard display.width == 1024, display.height == 768,
-          words.contains(where: { $0.0.contains("Fast User Switching") && $0.1.minX > 0.25 }),
+    guard let heading = words.first(where: {
+              $0.0 == "Fast User Switching" && $0.1.minX > 0.25 && $0.1.midY > 0.85
+          })?.1,
           words.contains(where: { $0.0 == "Done" }) else { exit(1) }
     // The captured gallery shows the tile and calls out dragging controls into the menu bar.
-    mouseDrag(from: CGPoint(x: display.minX + 391, y: display.minY + 133),
-              to: CGPoint(x: display.minX + 740, y: display.minY + 15))
+    let header = screenPoint(heading)
+    let tile = CGPoint(x: header.x + 55, y: header.y + 61)
+    let menuBar = CGPoint(x: display.maxX - 284, y: display.minY + 15)
+    guard display.contains(tile), display.contains(menuBar) else { exit(1) }
+    mouseDrag(from: tile, to: menuBar)
 case "menu-bar-switch":
     if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
     guard let box = visibleLabel(["Anka"]), box.midY > 0.94 else { exit(1) }

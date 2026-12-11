@@ -73,6 +73,20 @@ def select_account(keyboard, env):
         def choose_test_account():
             return click('Remote Desktop Cursor QA', TEST_ACCOUNT)
 
+        def open_control_center_gallery():
+            capture('01-before-stock-control-center')
+            if not action('click-control-center-icon'):
+                action('open-control-center')
+            capture('02-stock-control-center')
+            edit = ('Edit Controls', 'Edit Controls...', 'Edit Controls…')
+            if not click(*edit) and not action('choose-gallery-label', *edit):
+                raise RuntimeError('The stock Control Center menu did not expose Edit Controls')
+
+        if os.environ.get('RD_QA_USE_CONTROL_CENTER_MENU') == '1':
+            open_control_center_gallery()
+            select_from_gallery(action, click, capture, choose_test_account)
+            return
+
         preflight.checked(['/usr/bin/open', '-a', 'System Settings'],
                           timeout=12, stage='Launch stock System Settings')
         print('Opened System Settings through the standard application launcher.', flush=True)
@@ -112,27 +126,31 @@ def select_account(keyboard, env):
         action('scroll-menu-bar', 'top')
         if not click('Add Controls…', 'Add Controls...', 'Add Controls'):
             raise RuntimeError('The normal Add Controls button was unavailable')
-        capture('06-control-gallery')
-        switching = ('Fast User Switching', 'User Switching')
-        if not click(*switching) and not action('choose-gallery-label', *switching):
-            raise RuntimeError('The Control Gallery did not expose its Fast User Switching control')
-        capture('07-gallery-fast-user-switching')
-        add_control = ('Add to Menu Bar', 'Add to Control Center', 'Add to Control Centre')
-        if (not action('drag-gallery-user-switch') and not click(*add_control)
-                and not action('choose-gallery-label', *add_control)):
-            raise RuntimeError('The Fast User Switching choice had no available Add action')
-        capture('08-control-added')
-        click('Done')
-        if not action('menu-bar-switch'):
-            if not action('click-control-center-icon'):
-                action('open-control-center')
-            capture('09-control-center')
-            if not click(*switching):
-                action('choose-gallery-label', *switching)
-        capture('10-account-picker')
-        if not choose_test_account():
-            raise RuntimeError('The normal account picker did not list the named test account')
-        capture('11-test-account-password-prompt')
+        select_from_gallery(action, click, capture, choose_test_account)
+
+
+def select_from_gallery(action, click, capture, choose_test_account):
+    capture('06-control-gallery')
+    switching = ('Fast User Switching', 'User Switching')
+    if not click(*switching) and not action('choose-gallery-label', *switching):
+        raise RuntimeError('The Control Gallery did not expose its Fast User Switching control')
+    capture('07-gallery-fast-user-switching')
+    add_control = ('Add to Menu Bar', 'Add to Control Center', 'Add to Control Centre')
+    if (not action('drag-gallery-user-switch') and not click(*add_control)
+            and not action('choose-gallery-label', *add_control)):
+        raise RuntimeError('The Fast User Switching choice had no available Add action')
+    capture('08-control-added')
+    click('Done')
+    if not action('menu-bar-switch'):
+        if not action('click-control-center-icon'):
+            action('open-control-center')
+        capture('09-control-center')
+        if not click(*switching):
+            action('choose-gallery-label', *switching)
+    capture('10-account-picker')
+    if not choose_test_account():
+        raise RuntimeError('The normal account picker did not list the named test account')
+    capture('11-test-account-password-prompt')
 
 
 def main():
