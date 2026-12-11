@@ -242,6 +242,77 @@ func recoverVerifiedSettingsWindow() -> Bool {
     return true
 }
 
+func verifiedStockSharingSwitch() -> AXUIElement? {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+          app.bundleIdentifier == systemSettings else { return nil }
+    let process = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(process, 0.2)
+    guard let windows = attribute(process, kAXWindowsAttribute) as? [AXUIElement],
+          windows.count == 1, let window = windows.first,
+          attribute(window, kAXRoleAttribute) as? String == kAXWindowRole,
+          attribute(window, kAXMinimizedAttribute) as? Bool != true else {
+        print("The one exact visible Sharing Settings window was not available through Accessibility.")
+        return nil
+    }
+    let onScreen = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                    as? [[String: Any]] ?? []).filter { surface in
+        surface[kCGWindowOwnerPID as String] as? Int == Int(app.processIdentifier)
+            && surface[kCGWindowLayer as String] as? Int == 0
+    }
+    guard onScreen.count == 1, let bounds = onScreen[0][kCGWindowBounds as String] as? NSDictionary,
+          let frame = CGRect(dictionaryRepresentation: bounds),
+          frame.width >= 300, frame.height >= 200 else { return nil }
+    var elements = [window]
+    var seen = Set<AXUIElement>()
+    var named = [AXUIElement]()
+    var sharingHeading = attribute(window, kAXTitleAttribute) as? String == "Sharing"
+    for _ in 0..<350 {
+        guard let item = elements.popLast() else { break }
+        guard seen.insert(item).inserted else { continue }
+        let role = attribute(item, kAXRoleAttribute) as? String ?? ""
+        if !sharingHeading, role == kAXStaticTextRole || role == "AXHeading" {
+            sharingHeading = attribute(item, kAXValueAttribute) as? String == "Sharing"
+                || attribute(item, kAXTitleAttribute) as? String == "Sharing"
+        }
+        if role == kAXCheckBoxRole || role == "AXSwitch" {
+            var labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
+                .compactMap { attribute(item, $0) as? String }
+            if let reference = attribute(item, kAXTitleUIElementAttribute),
+               CFGetTypeID(reference) == AXUIElementGetTypeID() {
+                let label = reference as! AXUIElement
+                labels.append(contentsOf: [kAXTitleAttribute, kAXValueAttribute]
+                    .compactMap { attribute(label, $0) as? String })
+            }
+            if labels.contains("Screen Sharing") { named.append(item) }
+        }
+        if let children = attribute(item, kAXChildrenAttribute) as? [AXUIElement] {
+            elements.append(contentsOf: children)
+        }
+    }
+    guard sharingHeading, elements.isEmpty, named.count == 1, let control = named.first,
+          let position = attribute(control, kAXPositionAttribute),
+          let size = attribute(control, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else {
+        print("Visible Sharing heading \(sharingHeading), exact Screen Sharing switch candidates \(named.count)")
+        return nil
+    }
+    var origin = CGPoint.zero
+    var extent = CGSize.zero
+    var actions: CFArray?
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+          AXValueGetValue(size as! AXValue, .cgSize, &extent),
+          extent.width > 0, extent.height > 0, frame.contains(CGRect(origin: origin, size: extent)),
+          attribute(control, kAXEnabledAttribute) as? Bool == true,
+          attribute(control, kAXHiddenAttribute) as? Bool != true,
+          attribute(control, kAXValueAttribute) as? NSNumber == 0,
+          AXUIElementCopyActionNames(control, &actions) == .success,
+          (actions as? [String])?.contains(kAXPressAction) == true else {
+        print("The named Screen Sharing switch was not confirmed off, enabled, pressable and inside the shown window.")
+        return nil
+    }
+    return control
+}
+
 let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
     "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,
     "4":21,"6":22,"5":23,"9":25,"7":26,"8":28,"0":29,"o":31,"u":32,"i":34,"p":35,
@@ -473,6 +544,10 @@ case "recover-verified-settings-window":
 case "stock-sharing-toggle":
     guard let (toggle, _) = stockSharingPoints() else { exit(1) }
     mouseClick(toggle)
+case "stock-sharing-ax-visible":
+    guard verifiedStockSharingSwitch() != nil else { exit(1) }
+case "stock-sharing-ax-toggle":
+    guard let control = verifiedStockSharingSwitch(), press(control) else { exit(1) }
 case "stock-sharing-information":
     guard let (_, information) = stockSharingPoints() else { exit(1) }
     mouseClick(information)

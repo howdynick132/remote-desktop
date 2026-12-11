@@ -187,6 +187,16 @@ def with_verified_frame(keyboard, action, scratch):
         frame.unlink(missing_ok=True)
 
 
+def exact_stock_control(keyboard, action):
+    try:
+        result = inspect([str(keyboard), action], timeout=19)
+    except subprocess.TimeoutExpired:
+        print(f'{action} timed out before verifying an Accessibility control.', flush=True)
+        return False
+    print(f'{action} status {result.returncode} {result.stdout.strip()}', flush=True)
+    return result.returncode == 0
+
+
 def main():
     os.umask(0o077)
     if (os.environ.get('RD_QA_DISPOSABLE') != 'github-hosted' or os.environ.get('RUNNER_OS') != 'macOS'
@@ -231,19 +241,19 @@ def main():
               else 'Stock Sharing Settings launch failed', flush=True)
         for delay in (5, 10, 15, 15):
             time.sleep(delay)
-            if with_verified_frame(keyboard, 'stock-sharing-visible', scratch):
+            if exact_stock_control(keyboard, 'stock-sharing-ax-visible'):
                 break
         else:
             window_state = inspect([str(keyboard), 'recover-verified-settings-window'], timeout=12)
             print(window_state.stdout.strip(), flush=True)
             if window_state.returncode == 0:
                 time.sleep(3)
-            if window_state.returncode != 0 or not with_verified_frame(keyboard, 'stock-sharing-visible', scratch):
+            if window_state.returncode != 0 or not exact_stock_control(keyboard, 'stock-sharing-ax-visible'):
                 visual.encrypted_snapshot('sharing-window-unavailable', scratch, artifact)
                 raise RuntimeError('The stock Sharing Settings row could not be verified')
 
         def verify_service():
-            if not with_verified_frame(keyboard, 'stock-sharing-toggle', scratch):
+            if not exact_stock_control(keyboard, 'stock-sharing-ax-toggle'):
                 raise RuntimeError('The observed Screen Sharing switch was unavailable')
             try:
                 check_stock_protocol()
@@ -253,6 +263,8 @@ def main():
             if with_verified_frame(keyboard, 'stock-sharing-information', scratch):
                 time.sleep(2)
                 visual.encrypted_snapshot('stock-sharing-options', scratch, artifact)
+            else:
+                visual.encrypted_snapshot('stock-sharing-active', scratch, artifact)
 
         verify_firewall_guard(verify_service)
 
