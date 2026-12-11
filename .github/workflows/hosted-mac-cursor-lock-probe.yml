@@ -11,12 +11,18 @@ permissions:
 jobs:
   guest-preflight:
     runs-on: macos-26
-    timeout-minutes: 8
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Inspect stock Menu Bar settings and lock screen
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test lock and Chrome recovery through the visible stock account selector
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
         run: python3 probe-mac-lock/hosted-mac-visual.py

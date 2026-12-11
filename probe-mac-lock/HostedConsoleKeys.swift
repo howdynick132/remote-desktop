@@ -22,6 +22,8 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
 }
 
 func mouseClick(_ point: CGPoint) {
+    CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
+            mouseButton: .left)?.post(tap: .cghidEventTap)
     for eventType in [CGEventType.leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: source, mouseType: eventType, mouseCursorPosition: point,
                 mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -197,7 +199,7 @@ case "preflight":
 case "lock":
     key(12, flags: [.maskControl, .maskCommand])
 case "wake":
-    key(56, flags: [.maskShift])
+    key(56)
 case "open-menu-bar":
     guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: systemSettings),
           NSWorkspace.shared.open(url) else { exit(2) }
@@ -212,6 +214,33 @@ case "click-control-center-icon":
     guard display.width == 1024, display.height == 768,
           visibleLabel(["Menu Bar", "System Settings"]) != nil else { exit(1) }
     mouseClick(CGPoint(x: display.minX + 854, y: display.minY + 15))
+case "scroll-menu-bar":
+    let args = CommandLine.arguments.dropFirst(2)
+    guard let direction = args.first, ["top", "bottom"].contains(direction),
+          visibleLabel(["Menu Bar"]) != nil else { exit(1) }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let point = CGPoint(x: display.minX + display.width * 0.73, y: display.minY + display.height * 0.75)
+    CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
+            mouseButton: .left)?.post(tap: .cghidEventTap)
+    for _ in 0..<4 {
+        let scroll = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
+                             wheel1: direction == "bottom" ? -520 : 520, wheel2: 0, wheel3: 0)
+        scroll?.location = point
+        scroll?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.12)
+    }
+case "choose-gallery-label":
+    let labels = Array(CommandLine.arguments.dropFirst(2))
+    guard !labels.isEmpty else { exit(1) }
+    for bundle in [systemSettings, controlCenter] {
+        if pressVisible(bundle, labels, attempts: 2) { exit(0) }
+        if let element = findControl(in: bundle, named: labels), clickLabeledElement(element) { exit(0) }
+    }
+    exit(1)
+case "menu-bar-switch":
+    if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
+    guard let box = visibleLabel(["Anka"]), box.midY > 0.94 else { exit(1) }
+    mouseClick(screenPoint(box))
 case "visual-click":
     let labels = Array(CommandLine.arguments.dropFirst(2))
     guard !labels.isEmpty, clickVisibleLabel(labels) else { exit(1) }
@@ -219,7 +248,9 @@ case "switch-to-test-account":
     guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
     exit(openUserSwitcher())
 case "confirm-test-account-prompt":
-    guard confirmVisualTestAccountPasswordPrompt() || confirmTestAccountPasswordPrompt() else { exit(1) }
+    if confirmVisualTestAccountPasswordPrompt() { break }
+    guard environment["RD_QA_VISUAL_LOGIN_REQUIRED"] != "1",
+          confirmTestAccountPasswordPrompt() else { exit(1) }
 case "unlock":
     let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
         "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,

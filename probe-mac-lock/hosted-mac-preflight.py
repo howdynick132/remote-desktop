@@ -75,7 +75,7 @@ def console_owner():
     return checked(['/usr/bin/stat','-f','%Su','/dev/console'],timeout=6).strip()
 
 
-def fresh_account_driver(initial_console):
+def fresh_account_driver(initial_console, select_account=None):
     if not re.fullmatch(r'runner[a-z0-9_-]*',initial_console):
         raise RuntimeError('Fresh account provisioning requires the original hosted console account')
     sudo = ['/usr/bin/sudo','-n']
@@ -133,6 +133,8 @@ def fresh_account_driver(initial_console):
                    HOME=f'/Users/{TEST_ACCOUNT}',PATH=':'.join([
                        str(Path(account_tools['npm']).parent), str(Path(account_tools['node']).parent),
                        '/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin']))
+        if select_account is not None:
+            env['RD_QA_VISUAL_LOGIN_REQUIRED']='1'
         # Preserve Bash as the job's responsible process and use the provider's existing authorizations.
         script = '"$1" -u "$2" >"$3" 2>&1; result=$?; /usr/bin/printf "%s\\n" "$result" >"$4"; exit "$result"'
         service.write_bytes(plistlib.dumps(dict(Label=label, RunAtLoad=True,
@@ -142,8 +144,12 @@ def fresh_account_driver(initial_console):
         checked([*sudo,'/usr/sbin/chown','-R',TEST_ACCOUNT+':staff',str(workspace)],timeout=20,
                 stage='Assign private probe payload to the fresh test user')
         key_env = dict(os.environ,RD_QA_INITIAL_CONSOLE=initial_console,RD_QA_HOSTED_LOGIN_FILE=str(initial_secret))
-        checked([str(keyboard),'switch-to-test-account'],timeout=27,env=key_env,
-                stage='Choose the named test account through unlocked macOS Fast User Switching')
+        if select_account is None:
+            checked([str(keyboard),'switch-to-test-account'],timeout=45,env=key_env,
+                    stage='Choose the named test account through unlocked macOS Fast User Switching')
+        else:
+            key_env['RD_QA_VISUAL_LOGIN_REQUIRED']='1'
+            select_account(keyboard, key_env)
         print('Selected the visibly named test account from the unlocked Fast User Switching controls.',flush=True)
         checked([str(keyboard),'confirm-test-account-prompt'],timeout=12,env=key_env,
                 stage='Verify the named test account is shown with a focused secure login field')
