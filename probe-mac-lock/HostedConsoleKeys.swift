@@ -475,14 +475,40 @@ func setPrivateStockVNCPassword() -> Bool {
     guard let file = environment["RD_QA_STOCK_VNC_PASSWORD_FILE"],
           let password = try? String(contentsOfFile: file, encoding: .utf8), password.count == 8,
           password.allSatisfy({ $0 != " " && keys[$0] != nil }),
-          let (toggle, _, _) = protectedVNCControls(expectedValue: 0), press(toggle) else { return false }
-    Thread.sleep(forTimeInterval: 0.5)
-    guard let (_, verifiedField, _) = protectedVNCControls(expectedValue: 1), let field = verifiedField,
-          attribute(field, kAXEnabledAttribute) as? Bool == true, clickLabeledElement(field),
-          let focused = attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
-          CFGetTypeID(focused) == AXUIElementGetTypeID(),
-          CFEqual(focused, field) else {
-        print("The unique enabled secure stock Password field did not acquire verified focus.")
+          let (_, verifiedField, _) = protectedVNCControls(expectedValue: 1), let field = verifiedField,
+          let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == systemSettings else {
+        print("The enabled stock Options modal did not expose its unique secure Password field.")
+        return false
+    }
+    guard attribute(field, kAXEnabledAttribute) as? Bool == true else {
+        print("The verified secure stock Password field was still disabled after enabling VNC.")
+        return false
+    }
+    let process = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(process, 0.2)
+    var settable = DarwinBoolean(false)
+    var requestedByAX = false
+    if AXUIElementIsAttributeSettable(field, kAXFocusedAttribute as CFString, &settable) == .success,
+       settable.boolValue {
+        requestedByAX = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+    }
+    guard requestedByAX || clickLabeledElement(field) else { return false }
+    var focusVerified = false
+    for attempt in 0..<8 {
+        let focused = [attribute(process, kAXFocusedUIElementAttribute),
+                       attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute)].compactMap { $0 }
+        let matches = focused.contains { CFGetTypeID($0) == AXUIElementGetTypeID() && CFEqual($0, field) }
+        let fieldReportsFocus = attribute(field, kAXFocusedAttribute) as? Bool == true
+        if (matches || fieldReportsFocus),
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
+            focusVerified = true
+            break
+        }
+        if attempt == 3 && requestedByAX { _ = clickLabeledElement(field) }
+        Thread.sleep(forTimeInterval: 0.15)
+    }
+    guard focusVerified else {
+        print("The unique enabled secure stock Password field did not acquire verified focus. AX focus request \(requestedByAX)")
         return false
     }
     key(0, flags: .maskCommand)
@@ -731,6 +757,8 @@ case "stock-sharing-ax-information":
     guard openVerifiedStockSharingInformation() else { exit(1) }
 case "stock-sharing-access-state":
     describeStockSharingAccess()
+case "stock-sharing-enable-password-mode":
+    guard let (toggle, _, _) = protectedVNCControls(expectedValue: 0), press(toggle) else { exit(1) }
 case "stock-sharing-set-private-vnc-password":
     guard setPrivateStockVNCPassword() else { exit(1) }
 case "stock-sharing-close-information":

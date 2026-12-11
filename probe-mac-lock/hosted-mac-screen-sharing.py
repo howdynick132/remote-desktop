@@ -435,6 +435,10 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact)
     original = Path('/dev/console').owner()
     if original != getpass.getuser() or not original.startswith('runner'):
         raise RuntimeError('The configured guest runner no longer owns the console')
+    if not exact_stock_control(keyboard, 'stock-sharing-enable-password-mode'):
+        raise RuntimeError('The observed protected VNC option was not enabled')
+    time.sleep(2)
+    visual.encrypted_snapshot('stock-vnc-password-form-before-input', scratch, artifact)
     password = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(8))
     secret_path = scratch/'private-stock-vnc-password'
     secret_path.write_text(password)
