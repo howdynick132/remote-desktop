@@ -186,7 +186,7 @@ def with_verified_frame(keyboard, action, frame, env=os.environ):
         result = subprocess.run([str(keyboard), action], timeout=12, capture_output=True, text=True,
                                 env=dict(env, RD_QA_STOCK_SHARING_FRAME=str(frame)))
         print(f'{action} status {result.returncode} {result.stdout.strip()}', flush=True)
-        return result.returncode == 0
+        return result if result.returncode == 0 else None
     except subprocess.TimeoutExpired:
         print(f'{action} could not finish within its probe timeout.', flush=True)
         return False
@@ -486,21 +486,65 @@ def choose_stock_account(keyboard, original, scratch, visual, artifact):
     menu = scratch/'sequoia-account-menu.png'
     screenshot(menu)
     encrypt_file(visual, menu, artifact)
-    if not with_verified_frame(keyboard, 'sequoia-choose-disposable-account', menu, env):
+    selection = with_verified_frame(keyboard, 'sequoia-choose-disposable-account', menu, env)
+    avatar = re.search(r'^selected-disposable-avatar (\d{1,4}),(\d{1,4})$', selection.stdout,
+                       re.MULTILINE) if selection else None
+    if avatar is None:
         raise ObservationError('The stock account menu did not visibly expose the exact disposable account')
     for attempt in range(10):
         owner = Path('/dev/console').owner()
         if owner == 'root':
             print('Normal Fast User Switching moved the disposable physical console to loginwindow.', flush=True)
-            return
+            return menu, tuple(map(int, avatar.groups()))
         if owner != original:
             break
         time.sleep(1)
     raise ObservationError('The named stock account selection did not lead to the physical loginwindow')
 
 
-async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact, sign_in=None):
-    for sample, delay in enumerate((0, 2, 4, 6), start=1):
+def match_disposable_lock_avatar(image_module, chooser, avatar_center, picture):
+    with image_module.open(chooser) as source, image_module.open(picture) as observation:
+        if source.size != (1920, 1080) or observation.size != source.size:
+            return None
+        x, y = avatar_center
+        if not 1473 <= x <= 1542 or not 52 <= y <= 80:
+            return None
+        template = source.convert('RGB').crop((x-24, y-24, x+24, y+24))
+        pixels = observation.convert('RGB').load()
+        candidates = []
+        # The stock 1920×1080 screen displays the other account just above the active avatar.
+        for size in (22, 24, 26, 28, 30, 32, 34, 36):
+            resized = template.resize((size, size), image_module.Resampling.BILINEAR)
+            signature = []
+            for row in range(size):
+                for col in range(size):
+                    color = resized.getpixel((col, row))
+                    if ((col-size*.5)**2 + (row-size*.5)**2 < (size*.46)**2
+                            and max(color) > 112 and sum(color) > 250):
+                        signature.append((col-size//2, row-size//2, color))
+            if len(signature) < size**2 * .08:
+                continue
+            for match_x in range(975, 1011, 2):
+                for match_y in range(830, 871, 2):
+                    error = 0
+                    for dx, dy, (red, green, blue) in signature:
+                        r, g, b = pixels[match_x+dx, match_y+dy]
+                        error += abs(red-r) + abs(green-g) + abs(blue-b)
+                    candidates.append((error/(3*len(signature)), match_x, match_y))
+        if not candidates:
+            return None
+        score, match_x, match_y = min(candidates)
+        alternative = min((candidate[0] for candidate in candidates
+                           if (candidate[1]-match_x)**2 + (candidate[2]-match_y)**2 >= 21**2), default=255)
+        if score < 37 and alternative > score + 24:
+            return match_x, match_y
+        return None
+
+
+async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact, sign_in=None, avatar_action=None):
+    hovered = False
+    selected = False
+    for sample, delay in enumerate((0, 2, 4, 3, 3, 4), start=1):
         await asyncio.sleep(delay)
         path = scratch / ('ard-desktop.png' if sample == 1 else 'ard-locked.png')
         wake = sample == 2
@@ -520,6 +564,12 @@ async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifac
             if sign_in is not None:
                 sign_in(*map(int, verification.stdout.strip().split(',')))
             return
+        if avatar_action and not selected:
+            acted = avatar_action(frame, click=hovered)
+            if acted and hovered:
+                selected = True
+            elif acted:
+                hovered = True
     raise ObservationError('The protected viewer did not recognize the exact named disposable login prompt')
 
 
@@ -579,7 +629,21 @@ def protected_vnc_worker():
             viewer.freshScreen(sys.argv[2])
             captured = time.monotonic()
             print('authenticated-frame', flush=True)
-            while (command := sys.stdin.readline(20)) in ('capture\n', 'wake-capture\n', 'sign-in\n'):
+            while (command := sys.stdin.readline(20)) in (
+                    'capture\n', 'wake-capture\n', 'hover-avatar\n', 'choose-avatar\n', 'sign-in\n'):
+                if command in ('hover-avatar\n', 'choose-avatar\n'):
+                    location = sys.stdin.readline(12).strip()
+                    if (time.monotonic()-captured > 15 or Path('/dev/console').owner() != 'root'
+                            or re.fullmatch(r'\d{1,4},\d{1,4}', location) is None):
+                        raise ObservationError('The observed disposable stock avatar was no longer current')
+                    x, y = map(int, location.split(','))
+                    if not 975 <= x <= 1010 or not 830 <= y <= 870:
+                        raise ObservationError('The observed stock avatar was outside its verified region')
+                    viewer.mouseMove(x, y)
+                    if command == 'choose-avatar\n':
+                        viewer.mousePress(1)
+                    print('stock-avatar-input-sent', flush=True)
+                    continue
                 if command == 'sign-in\n':
                     location = sys.stdin.readline(12).strip()
                     credential = sys.stdin.readline(23).strip()
@@ -654,8 +718,9 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact,
         check_stock_protocol(required_type=2)
     desktop = scratch/'local-desktop.png'
     screenshot(desktop)
+    avatar_fixture = None
     if disposable_account and os.environ.get('RD_QA_CONNECT_BEFORE_ACCOUNT_SWITCH') != '1':
-        choose_stock_account(keyboard, original, scratch, visual, artifact)
+        avatar_fixture = choose_stock_account(keyboard, original, scratch, visual, artifact)
     first, second = scratch/'ard-desktop.png', scratch/'ard-locked.png'
     viewer = subprocess.Popen([sys.executable, __file__, '--protected-vnc-worker', str(first), str(second)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
@@ -708,10 +773,24 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact,
                 time.sleep(1)
             raise ObservationError('Normal sign-in did not make the exact disposable account the active console owner')
 
+        def avatar_action(frame, click):
+            if avatar_fixture is None or Path('/dev/console').owner() != 'root':
+                return False
+            point = match_disposable_lock_avatar(image_module, *avatar_fixture, frame)
+            if point is None:
+                return False
+            command = b'choose-avatar\n' if click else b'hover-avatar\n'
+            viewer.stdin.write(command + f'{point[0]},{point[1]}\n'.encode())
+            await_viewer(b'stock-avatar-input-sent')
+            print('Selected the matching disposable lock-screen avatar.' if click
+                  else 'Hovered the matching disposable lock-screen avatar.', flush=True)
+            return True
+
         if disposable_account:
             allow_sign_in = os.environ.get('RD_QA_CONNECT_BEFORE_ACCOUNT_SWITCH') != '1'
             observation = observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact,
-                                                    sign_in=sign_in if allow_sign_in else None)
+                                                    sign_in=sign_in if allow_sign_in else None,
+                                                    avatar_action=avatar_action if avatar_fixture else None)
         else:
             observation = compare_viewer_frames(capture, image_module, original, desktop, keyboard, scratch,
                                                 visual, artifact, authentication=2)

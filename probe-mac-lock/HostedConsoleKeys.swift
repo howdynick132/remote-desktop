@@ -732,9 +732,11 @@ case "sequoia-choose-disposable-account":
     let words = sequoiaReadStatusMenu(in: URL(fileURLWithPath: path), height: 270)
     let accounts = words.filter { accountLabels.contains($0.0) && $0.1.y > 25 }
     if accounts.count == 1, let account = accounts.first?.1,
-       words.contains(where: { $0.0.hasPrefix("Login Window") && $0.1.y > account.y
-                               && abs($0.1.x - account.x) < 100 }) {
-        mouseClick(account)
+       let row = words.first(where: { $0.0.hasPrefix("Login Window") && $0.1.y > account.y
+                                     && abs($0.1.x - account.x) < 100 })?.1 {
+        let point = CGPoint(x: account.x, y: row.y - 87)
+        print("selected-disposable-avatar \(Int(point.x)),\(Int(point.y))")
+        mouseClick(point)
         break
     }
     let verifiedPrefix = environment["RD_QA_CONFIRMED_UNIQUE_ACCOUNT_PREFIX"] == "Remote Desktop C"
@@ -751,7 +753,9 @@ case "sequoia-choose-disposable-account":
     guard verifiedPrefix, accounts.isEmpty, let tile = caption.first?.1, loginWindow.count == 1,
           let row = loginWindow.first?.1, caption.allSatisfy({ abs($0.1.x - tile.x) < 16 }),
           (19...78).contains(row.y - tile.y) else { exit(1) }
-    mouseClick(CGPoint(x: tile.x, y: row.y - 87))
+    let point = CGPoint(x: tile.x, y: row.y - 87)
+    print("selected-disposable-avatar \(Int(point.x)),\(Int(point.y))")
+    mouseClick(point)
 case "stock-retained-frame-test-account-prompt":
     guard let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
     let words = recognizedWords(in: URL(fileURLWithPath: path))
