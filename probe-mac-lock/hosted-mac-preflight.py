@@ -144,15 +144,17 @@ def fresh_account_driver(initial_console, select_account=None):
         checked([*sudo,'/usr/sbin/chown','-R',TEST_ACCOUNT+':staff',str(workspace)],timeout=20,
                 stage='Assign private probe payload to the fresh test user')
         key_env = dict(os.environ,RD_QA_INITIAL_CONSOLE=initial_console,RD_QA_HOSTED_LOGIN_FILE=str(initial_secret))
+        visual_prompt_verified = False
         if select_account is None:
             checked([str(keyboard),'switch-to-test-account'],timeout=45,env=key_env,
                     stage='Choose the named test account through unlocked macOS Fast User Switching')
         else:
             key_env['RD_QA_VISUAL_LOGIN_REQUIRED']='1'
-            select_account(keyboard, key_env)
+            visual_prompt_verified = select_account(keyboard, key_env) is True
         print('Selected the visibly named test account from the unlocked Fast User Switching controls.',flush=True)
-        checked([str(keyboard),'confirm-test-account-prompt'],timeout=12,env=key_env,
-                stage='Verify the named test account is shown with a focused secure login field')
+        if not visual_prompt_verified:
+            checked([str(keyboard),'confirm-test-account-prompt'],timeout=12,env=key_env,
+                    stage='Verify the named test account is shown with a focused secure login field')
         checked([str(keyboard),'unlock'],timeout=12,env=key_env,
                 stage='Enter the verified test-account credential in the normal password field')
         expiration = time.monotonic()+30

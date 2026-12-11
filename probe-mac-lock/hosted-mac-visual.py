@@ -82,6 +82,36 @@ def select_account(keyboard, env):
                 return False
             return action('select-truncated-test-account')
 
+        def wait_for_test_password_prompt(stage):
+            previous_owner = env['RD_QA_INITIAL_CONSOLE']
+            for attempt in range(1, 4):
+                time.sleep(3)
+                console = preflight.console_owner()
+                print(f'{stage} sample {attempt} initialOwner={console == previous_owner} '
+                      f'testOwner={console == TEST_ACCOUNT} loginwindowOwner={console == "root"}', flush=True)
+                capture(f'{stage}-{attempt}')
+                if action('confirm-test-account-prompt', timeout=21):
+                    return True
+            return False
+
+        def verify_or_open_login_window():
+            if wait_for_test_password_prompt('12-after-named-tile'):
+                return True
+            if not action('menu-bar-switch'):
+                raise RuntimeError('The secure test-account prompt did not appear after the named tile')
+            capture('13-stock-account-menu')
+            if not click('Login Window…', 'Login Window...', 'Login Window'):
+                raise RuntimeError('The secure test-account prompt and stock Login Window control were unavailable')
+            time.sleep(5)
+            capture('14-stock-login-window')
+            if action('confirm-test-account-prompt', timeout=21):
+                return True
+            if not click('Remote Desktop Cursor QA', TEST_ACCOUNT):
+                raise RuntimeError('The stock Login Window did not expose the exact disposable account')
+            if not wait_for_test_password_prompt('15-after-login-window-selection'):
+                raise RuntimeError('The exact disposable account never showed a recognized secure password field')
+            return True
+
         def open_control_center_gallery():
             capture('01-before-stock-control-center')
             if not action('click-control-center-icon'):
@@ -94,7 +124,7 @@ def select_account(keyboard, env):
         if os.environ.get('RD_QA_USE_CONTROL_CENTER_MENU') == '1':
             open_control_center_gallery()
             select_from_gallery(action, click, capture, choose_test_account)
-            return
+            return verify_or_open_login_window()
 
         preflight.checked(['/usr/bin/open', '-a', 'System Settings'],
                           timeout=12, stage='Launch stock System Settings')
@@ -131,11 +161,12 @@ def select_account(keyboard, env):
                 capture('05-direct-account-picker')
                 if choose_test_account():
                     capture('05b-direct-test-account-password-prompt')
-                    return
+                    return verify_or_open_login_window()
         action('scroll-menu-bar', 'top')
         if not click('Add Controls…', 'Add Controls...', 'Add Controls'):
             raise RuntimeError('The normal Add Controls button was unavailable')
         select_from_gallery(action, click, capture, choose_test_account)
+        return verify_or_open_login_window()
 
 
 def select_from_gallery(action, click, capture, choose_test_account):
