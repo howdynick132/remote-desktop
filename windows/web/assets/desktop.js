@@ -402,31 +402,8 @@ function settingsShortcut(event){
 }
 document.addEventListener('keydown',settingsShortcut,true);
 document.addEventListener('keyup',settingsShortcut,true);
-const blankTabButton=document.getElementById('blank-tab');
-blankTabButton.hidden=window.top!==window;
-blankTabButton.addEventListener('click',()=>{
-  const tab=window.open('about:blank','_blank');
-  if(!tab){showFullscreenHint('Allow pop-ups to open the viewer in about:blank.');return;}
-  try{
-    const page=tab.document;
-    page.title='Remote Desktop';
-    page.documentElement.lang='en';
-    page.body.style.background='#090d15';
-    const frame=page.createElement('iframe');
-    frame.title='Remote Desktop';
-    frame.allow='autoplay; fullscreen; microphone; gamepad; speaker-selection';
-    frame.allowFullscreen=true;
-    frame.referrerPolicy='no-referrer';
-    frame.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0';
-    frame.src=location.href;
-    page.body.append(frame);
-    tab.opener=null;
-    location.replace('about:blank');
-  }catch{
-    tab.close();
-    showFullscreenHint('This browser could not open the viewer in about:blank.');
-  }
-});
+// Keep the authenticated viewer top-level. A fresh frame would compete for
+// its renderer lease, lose history-backed choices, and disable Keyboard Lock.
 document.getElementById('mouse').addEventListener('click',()=>gaming?.mouse().catch(error=>showFullscreenHint(error.message)));
 document.getElementById('audio').addEventListener('click',()=>gaming?.audio());
 document.getElementById('stats-toggle').addEventListener('click',()=>{statsPanel.hidden=!statsPanel.hidden;});

@@ -268,6 +268,11 @@ unlock a game; unsafe movement is blocked if client capture is lost while the
 host remains captured. Task View is available from the toolbar or a three-second
 visible, uncaptured mouse hold at the top edge.
 
+The Windows browser viewer stays in its authenticated tab. This preserves the
+active renderer lease, the history-backed Hide host cursor choice, and
+fullscreen Keyboard Lock where the browser supports it. Settings and
+Reconnect are available from the same tab.
+
 ### Controllers (PC host)
 
 Connect an Xbox, PlayStation, or other browser-standard gamepad to the **client**
