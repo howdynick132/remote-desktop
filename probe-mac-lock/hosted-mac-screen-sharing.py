@@ -466,7 +466,7 @@ def prepare_stock_account_menu(keyboard, original, scratch, visual, artifact):
         raise ObservationError('The stock Fast User Switching menu setting was not visible')
     time.sleep(1)
     visual.encrypted_snapshot('sequoia-user-switch-setting', scratch, artifact)
-    if not action('sequoia-user-switch-show-name'):
+    if not with_verified_frame(keyboard, 'sequoia-user-switch-show-name', scratch):
         raise ObservationError('The stock Fast User Switching display popup did not expose Account Name')
 
 

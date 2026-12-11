@@ -614,6 +614,39 @@ func sequoiaOpenUserSwitchMenuSetting() -> Bool {
     return true
 }
 
+func sequoiaChooseAccountNameDisplay() -> Bool {
+    guard let path = environment["RD_QA_STOCK_SHARING_FRAME"],
+          let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == systemSettings else { return false }
+    let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                   as? [[String: Any]] ?? []).compactMap { surface -> CGRect? in
+        guard surface[kCGWindowOwnerPID as String] as? Int == Int(app.processIdentifier),
+              surface[kCGWindowLayer as String] as? Int == 0,
+              let bounds = surface[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds),
+              (690...750).contains(frame.width), (596...670).contains(frame.height) else { return nil }
+        return frame
+    }
+    guard windows.count == 1, let frame = windows.first else {
+        print("The popup test could not verify a single matching Settings surface.")
+        return false
+    }
+    let words = recognizedWords(in: URL(fileURLWithPath: path)).map { ($0.0, screenPoint($0.1)) }
+    let controls = words.filter { frame.contains($0.1) && $0.1.x > frame.maxX - 122 }
+    guard words.contains(where: { $0.0 == "Control Center" && frame.contains($0.1)
+                                  && abs($0.1.y - (frame.minY + 25)) < 10 }),
+          let full = controls.first(where: { $0.0 == "Full Name" }),
+          let account = controls.first(where: { $0.0 == "Account Name" }),
+          let icon = controls.first(where: { $0.0 == "Icon" }),
+          (15...28).contains(account.1.y - full.1.y), (15...28).contains(icon.1.y - account.1.y),
+          controls.contains(where: { ["Don't Show", "v Don't Show", "✓ Don’t Show"].contains($0.0)
+                                     && (15...28).contains(full.1.y - $0.1.y) }) else {
+        print("The verified Settings surface did not expose the measured four-item stock popup.")
+        return false
+    }
+    mouseClick(account.1)
+    return true
+}
+
 func confirmTestAccountPasswordPrompt() -> Bool {
     for _ in 0..<8 {
         if findControl(in: "com.apple.loginwindow", named: accountLabels) != nil,
@@ -668,12 +701,7 @@ case "sequoia-control-center-scroll":
 case "sequoia-user-switch-menu-setting":
     guard sequoiaOpenUserSwitchMenuSetting() else { exit(1) }
 case "sequoia-user-switch-show-name":
-    guard let frame = sequoiaControlCenterWindow() else { exit(1) }
-    let commands = screenshotWords().map { ($0.0, screenPoint($0.1)) }.filter { frame.contains($0.1) }
-    guard let accountName = commands.first(where: { $0.0 == "Account Name" }),
-          let icon = commands.first(where: { $0.0 == "Icon" && abs($0.1.x - accountName.1.x) < 85 }),
-          abs(accountName.1.y - icon.1.y) < 65 else { exit(1) }
-    mouseClick(accountName.1)
+    guard sequoiaChooseAccountNameDisplay() else { exit(1) }
 case "sequoia-open-user-switcher":
     guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
     if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
