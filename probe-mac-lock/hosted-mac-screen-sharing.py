@@ -205,12 +205,20 @@ def exact_stock_control(keyboard, action):
 
 def prepare_console_observer(scratch, protected_mode):
     dependencies = scratch/'viewer-dependencies'
-    protocol_client = 'vncdotool==1.2.0' if protected_mode else 'asyncvnc==1.3.0'
+    protocol_client = (
+        'https://files.pythonhosted.org/packages/75/c4/'
+        'abb105cb5d81a67f38ca2d1c7b3fe81119da0fb43e1145dcb7711c380443/'
+        'vncdotool-1.4.2-py3-none-any.whl'
+        '#sha256=6512732fc191aca5c17c731e7a9e7951a36f8d95c7c48c63904eefec1616fc41'
+        if protected_mode else 'asyncvnc==1.3.0'
+    )
     result = inspect([sys.executable, '-m', 'pip', '--disable-pip-version-check', 'install',
                       '--no-cache-dir', '--only-binary=:all:', '--target', str(dependencies),
                       protocol_client, 'Pillow'], timeout=85)
     if result.returncode:
-        raise RuntimeError('The disposable stock-console observation wheels were unavailable')
+        missing = re.search(r'No matching distribution found for ([a-zA-Z0-9_.-]+)', result.stderr)
+        reason = f'no compatible wheel for {missing[1]}' if missing else 'installer returned failure'
+        raise RuntimeError(f'The disposable stock-console observation wheels were unavailable ({reason})')
     sys.path.insert(0, str(dependencies))
     from PIL import Image
     if protected_mode:
