@@ -181,13 +181,8 @@ def check_stock_protocol(required_type=33):
     raise TimeoutError('The stock endpoint did not become reachable over loopback')
 
 
-def with_verified_frame(keyboard, action, scratch):
-    frame = scratch/'current-stock-sharing-frame.png'
+def with_verified_frame(keyboard, action, frame):
     try:
-        capture = inspect(['/usr/sbin/screencapture', '-x', '-m', str(frame)], timeout=8)
-        if capture.returncode != 0 or not frame.is_file():
-            print('A fresh stock Sharing frame was unavailable.', flush=True)
-            return False
         result = subprocess.run([str(keyboard), action], timeout=12, capture_output=True, text=True,
                                 env=dict(os.environ, RD_QA_STOCK_SHARING_FRAME=str(frame)))
         print(f'{action} status {result.returncode} {result.stdout.strip()}', flush=True)
@@ -195,8 +190,6 @@ def with_verified_frame(keyboard, action, scratch):
     except subprocess.TimeoutExpired:
         print(f'{action} could not finish within its probe timeout.', flush=True)
         return False
-    finally:
-        frame.unlink(missing_ok=True)
 
 
 def exact_stock_control(keyboard, action):
@@ -465,9 +458,14 @@ def prepare_stock_account_menu(keyboard, original, scratch, visual, artifact):
         visual.encrypted_snapshot('sequoia-user-switch-setting-missing', scratch, artifact)
         raise ObservationError('The stock Fast User Switching menu setting was not visible')
     time.sleep(1)
-    visual.encrypted_snapshot('sequoia-user-switch-setting', scratch, artifact)
-    if not with_verified_frame(keyboard, 'sequoia-user-switch-show-name', scratch):
-        raise ObservationError('The stock Fast User Switching display popup did not expose Account Name')
+    popup = scratch/'sequoia-user-switch-setting.png'
+    try:
+        screenshot(popup)
+        encrypt_file(visual, popup, artifact)
+        if not with_verified_frame(keyboard, 'sequoia-user-switch-show-name', popup):
+            raise ObservationError('The stock Fast User Switching display popup did not expose Account Name')
+    finally:
+        popup.unlink(missing_ok=True)
 
 
 def choose_stock_account(keyboard, original, scratch, visual, artifact):

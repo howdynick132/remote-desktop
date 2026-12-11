@@ -632,14 +632,17 @@ func sequoiaChooseAccountNameDisplay() -> Bool {
     }
     let words = recognizedWords(in: URL(fileURLWithPath: path)).map { ($0.0, screenPoint($0.1)) }
     let controls = words.filter { frame.contains($0.1) && $0.1.x > frame.maxX - 122 }
-    guard words.contains(where: { $0.0 == "Control Center" && frame.contains($0.1)
-                                  && abs($0.1.y - (frame.minY + 25)) < 10 }),
-          let full = controls.first(where: { $0.0 == "Full Name" }),
-          let account = controls.first(where: { $0.0 == "Account Name" }),
-          let icon = controls.first(where: { $0.0 == "Icon" }),
+    let heading = words.contains { $0.0 == "Control Center" && frame.contains($0.1)
+                                    && abs($0.1.y - (frame.minY + 25)) < 10 }
+    let full = controls.first { $0.0 == "Full Name" }
+    let account = controls.first { $0.0 == "Account Name" }
+    let icon = controls.first { $0.0 == "Icon" }
+    let off = controls.first { $0.0.replacingOccurrences(of: "’", with: "'").hasSuffix("Don't Show") }
+    print("Stock popup evidence: heading \(heading), full name \(full != nil), account name \(account != nil), "
+        + "icon \(icon != nil), off choice \(off != nil).")
+    guard heading, let full, let account, let icon, let off,
           (15...28).contains(account.1.y - full.1.y), (15...28).contains(icon.1.y - account.1.y),
-          controls.contains(where: { ["Don't Show", "v Don't Show", "✓ Don’t Show"].contains($0.0)
-                                     && (15...28).contains(full.1.y - $0.1.y) }) else {
+          (15...28).contains(full.1.y - off.1.y) else {
         print("The verified Settings surface did not expose the measured four-item stock popup.")
         return false
     }
