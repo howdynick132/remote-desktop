@@ -1,8 +1,6 @@
 name: Disposable Mac account-switch visual probe
 
 on:
-  push:
-    branches: [codex/rd-mac-lock-visual]
   workflow_dispatch:
 
 permissions:

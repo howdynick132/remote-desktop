@@ -1,0 +1,33 @@
+name: Disposable Mac Screen Sharing capability
+
+on:
+  push:
+    branches: [codex/rd-mac-lock-visual]
+    paths:
+      - .github/workflows/hosted-mac-screen-sharing-probe.yml
+      - probe-mac-lock/hosted-mac-screen-sharing.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stock-sharing-capability:
+    runs-on: macos-26-intel
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect stock service and settings without enabling Screen Sharing
+        env:
+          RD_QA_DISPOSABLE: ${{ runner.environment }}
+        run: python3 probe-mac-lock/hosted-mac-screen-sharing.py
+      - name: Save encrypted disposable UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-sharing-pane
+          path: ${{ runner.temp }}/rd-sharing-artifact/*.png.p7m
+          retention-days: 1
+          if-no-files-found: warn
