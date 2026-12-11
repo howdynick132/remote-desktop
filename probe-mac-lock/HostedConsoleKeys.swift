@@ -598,7 +598,7 @@ func sequoiaOpenUserSwitchMenuSetting() -> Bool {
     let words = screenshotWords().map { ($0.0, screenPoint($0.1)) }.filter {
         frame.contains($0.1) && $0.1.x > frame.minX + frame.width * 0.28
     }
-    guard let title = words.first(where: { $0.0 == "Fast User Switching" }),
+    guard let title = words.first(where: { ["Fast User Switching", "• Fast User Switching"].contains($0.0) }),
           let setting = words.first(where: {
               $0.0 == "Show in Menu Bar" && (24...62).contains($0.1.y - title.1.y)
                   && abs($0.1.x - title.1.x) < 36
@@ -606,7 +606,7 @@ func sequoiaOpenUserSwitchMenuSetting() -> Bool {
         return false
     }
     guard let value = words.first(where: {
-        ["Don't Show", "Don’t Show", "Don't Show in Menu Bar", "Don’t Show in Menu Bar",
+        ["Don't Show", "Don’t Show", "Don't Show C", "Don't Show in Menu Bar", "Don’t Show in Menu Bar",
          "Full Name", "Account Name", "Icon"].contains($0.0)
             && abs($0.1.y - setting.1.y) < 14 && $0.1.x > setting.1.x + 80
     }) else { return false }
