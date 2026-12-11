@@ -1,5 +1,4 @@
-Remote Desktop for Windows 0.5.35
+Remote Desktop for Windows 0.5.36
 
-- An optional Windows HTTPS front door lets a PC and a paired Mac share public port 443.
-- Mac sessions keep their own TLS certificate and login. The Windows PC relays the connection to the Mac.
-- The Windows public-port setting still controls the PC link.
+- The HTTPS front door retries Mac connections and waits up to 7.5 seconds for
+  the Mac's first TLS reply. Windows routes keep their one-second connect timeout.
