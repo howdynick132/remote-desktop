@@ -113,7 +113,7 @@ async function probeSurface(page, point, expectedHidden) {
   const deadline=Date.now()+10000;
   while (samples<9 && Date.now()<deadline) {
     const pixels=await findPointerInDecodedFrame(page,point).catch(()=>null);
-    if (pixels?.fixturePixels>=130) {
+    if (pixels?.fixturePixels>=130 && (pixels.fixtureRed>42)===(point.sequence%2===1)) {
       samples++;
       peakNeutral=Math.max(peakNeutral,pixels.neutral);
       peakOutside=Math.max(peakOutside,46*46-pixels.colored);
@@ -201,12 +201,20 @@ function rejectRetired(page, oldUrl) {
     assert.equal(startLease.phase,'applied');
     console.log('Initial foreground hidden video',JSON.stringify({generation:firstGeneration,...hiddenBefore}));
 
-    second=await context.newPage();
+    // A second Playwright-created page on Windows can be a separate browser
+    // window; the previous selected tab then remains document-visible.
+    [second]=await Promise.all([
+      first.waitForEvent('popup',{timeout:12000}),
+      first.evaluate(()=>{
+        if(!window.open('about:blank','_blank'))throw new Error('Could not open foreground Chrome tab');
+      }),
+    ]);
     visibleProbe=observe(second);
     second.setDefaultTimeout(15000);
     await second.addInitScript(()=>sessionStorage.setItem('windows-remote-hide-host-cursor','false'));
     await second.bringToFront();
-    await first.waitForFunction(()=>document.visibilityState==='hidden');
+    await first.waitForFunction(()=>document.visibilityState==='hidden',null,{polling:100,timeout:8000});
+    console.log('Chrome backgrounded the original tab before starting its replacement');
     await second.goto(base+'/desktop?video-only&transport=websocket');
     await fast(second,false);
     const visibleGeneration=visibleProbe.acks.at(-1)?.generation;
