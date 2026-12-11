@@ -1,4 +1,4 @@
-export function setupMicrophone({button, clientId, notify = () => {}}) {
+export function setupMicrophone({button, clientId, notify = () => {}, canSendInput = () => true}) {
   let available = false, current = null;
   const render = () => {
     button.disabled = !available;
@@ -64,7 +64,7 @@ export function setupMicrophone({button, clientId, notify = () => {}}) {
       state.node.port.onmessage = event => {
         if (cancelled()) return;
         // Congestion drops current audio instead of accumulating seconds of lag.
-        if (state.socket.readyState === WebSocket.OPEN && state.socket.bufferedAmount < 7680)
+        if (canSendInput() && state.socket.readyState === WebSocket.OPEN && state.socket.bufferedAmount < 7680)
           state.socket.send(event.data);
         state.node.port.postMessage('ready');
       };

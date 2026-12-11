@@ -75,7 +75,7 @@ fixture.stderr.on('data',d=>process.stderr.write(d));
     assert.equal(diagnostics.stats.videoWidth,1920);assert.equal(diagnostics.stats.videoHeight,1080);assert.equal(diagnostics.stats.videoFps,60);
     assert.equal(await page.title(),'Remote Desktop');
     assert.equal(await page.locator('#gaming').count(),0);
-    assert((await page.locator('header').innerText()).includes('Fast desktop'));
+    assert((await page.locator('header').innerText()).includes('Fast Desktop'));
     if(process.env.PREVNC_TEST_STOP_AGENT!=='1')assert.equal(vncRequests,0,'Unlocked startup unnecessarily connected to VNC');
     // Focus only the observed test pattern, never an unrelated app/dialog.
     // Pattern client origin: outer window x200,y150, standard frame y~31.
@@ -112,7 +112,9 @@ fixture.stderr.on('data',d=>process.stderr.write(d));
     assert(patternKeys>fullscreenKeys,'Keyboard focus was lost when entering fullscreen');
     await page.screenshot({path:path.join(output,`gaming-${transport}-fullscreen.png`)});
     await page.evaluate(()=>document.exitFullscreen());
+    await page.locator('#settings-button').click();
     await page.locator('#stats-toggle').click();
+    assert(await page.locator('#settings #stream-stats').isVisible());
     await page.waitForTimeout(1500);
     const frames1=(await page.evaluate(()=>window.bridgeDiagnostics())).frames;
     await page.waitForTimeout(3000);

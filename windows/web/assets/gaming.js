@@ -19,9 +19,13 @@ export async function createGaming(parent, ready, callbacks) {
   let transportStorage;try{transportStorage=sessionStorage;}catch{}
   const transportMemory=new TransportMemory(transportStorage);
   const profile = ready.profile;
-  const settings = { ...defaults, fps:profile.fps, bitrate:profile.bitrate,
-    videoSize:'1080p', videoCodec:'h264', hdr:false,
-    videoFrameQueueSize:1, audioSampleQueueSize:4, canvasVsync:false,
+  const canSendInput=callbacks.canSendInput??(()=>true);
+  const lowResolution=callbacks.resolution==='720';
+  const smooth=callbacks.latency==='smooth';
+  const targetJitterMs=smooth?35:0;
+  const settings = { ...defaults, fps:profile.fps, bitrate:lowResolution?Math.min(8000,profile.bitrate):profile.bitrate,
+    videoSize:lowResolution?'720p':'1080p', videoCodec:'h264', hdr:false,
+    videoFrameQueueSize:smooth?2:1, audioSampleQueueSize:smooth?8:4, canvasVsync:false,
     webrtcConnectTimeoutMs:transport==='webrtc'?15000:4000,
     dataTransport: transportMemory.choose(transport), mouseMode:'follow' };
   const permissions = {allow_add_hosts:false, maximum_bitrate_kbps:30000,
@@ -44,14 +48,19 @@ export async function createGaming(parent, ready, callbacks) {
   let transportRememberedAt=0;
   const listeners = new AbortController();
   const input = stream.getInput();
-  const controllers=new ControllerBridge(input,{onChange:state=>callbacks.controller?.(state),
+  const controllers=new ControllerBridge(input,{
+    active:()=>canSendInput()&&!document.hidden&&document.hasFocus(),
+    onChange:state=>callbacks.controller?.(state),
     onInput:()=>{inputAt=Date.now();}});
   const inputPressure=new InputPressure();
   const health=new RealtimeHealth();
   const mediaClock=new MediaClock();
   let clockPipe,clockOriginal,clockWrapper;
   inputPressure.observe(input);
-  const autoMouse=new AutoMouse(parent,input,{onRelease:()=>releaseKeys()});
+  const autoMouse=new AutoMouse(parent,input,{
+    canCapture:canSendInput,onRelease:()=>{if(canSendInput())releaseKeys();}
+  });
+  const activeTouches=new Map();
   let cursorSocket,cursorRetry;
   const connectCursor=()=>{
     if(stopped||!ready.client_id)return;
@@ -86,8 +95,8 @@ export async function createGaming(parent, ready, callbacks) {
     inputPressure.observe(input);
     const peer = stream.transport?.peer;
     if (peer) for (const receiver of peer.getReceivers()) {
-      if ('jitterBufferTarget' in receiver && receiver.jitterBufferTarget !== 0) {
-        try {receiver.jitterBufferTarget=0;} catch { /* Browser/network may impose its own floor. */ }
+      if ('jitterBufferTarget' in receiver && receiver.jitterBufferTarget !== targetJitterMs) {
+        try {receiver.jitterBufferTarget=targetJitterMs;} catch { /* Browser/network may impose its own limits. */ }
       }
     }
     const renderer=stream.getVideoRenderer();
@@ -169,21 +178,32 @@ export async function createGaming(parent, ready, callbacks) {
   function listen(target, name, handler, options={}) {
     target.addEventListener(name, handler, {...options, signal:listeners.signal});
   }
-  listen(parent, 'keydown', event => {
+  function listenInput(target, name, handler, options) {
+    listen(target,name,event=>{if(canSendInput())handler(event);},options);
+  }
+  listenInput(parent, 'keydown', event => {
     if(event.code==='KeyN'&&event.ctrlKey&&event.altKey&&event.shiftKey){event.preventDefault();return;}
     if (event.code === 'F11') return;
     if (event.code !== 'Escape') event.preventDefault();
     interaction(); input.onKeyDown(event);
   });
-  listen(parent, 'keyup', event => {if(event.code !== 'Escape')event.preventDefault(); input.onKeyUp(event);});
-  listen(parent, 'paste', event => {event.preventDefault(); interaction(); input.onPaste(event);});
-  listen(parent, 'mousedown', event => {event.preventDefault(); parent.focus(); interaction(); inputPressure.discardMotion(); if(autoMouse.canSendPointer())input.onMouseDown(event,rect());});
-  listen(window, 'mouseup', event => input.onMouseUp(event));
-  listen(parent, 'mousemove', event => {if(!autoMouse.canSendPointer())return; inputAt = Date.now(); input.onMouseMove(event,rect());});
-  listen(parent, 'wheel', event => {event.preventDefault(); interaction(); if(autoMouse.canSendPointer())input.onMouseWheel(event);}, {passive:false});
-  listen(parent, 'contextmenu', event => event.preventDefault());
+  listenInput(parent, 'keyup', event => {if(event.code !== 'Escape')event.preventDefault(); input.onKeyUp(event);});
+  listenInput(parent, 'paste', event => {event.preventDefault(); interaction(); input.onPaste(event);});
+  listenInput(parent, 'mousedown', event => {event.preventDefault(); parent.focus(); interaction(); inputPressure.discardMotion(); if(autoMouse.canSendPointer())input.onMouseDown(event,rect());});
+  listenInput(window, 'mouseup', event => input.onMouseUp(event));
+  listenInput(parent, 'mousemove', event => {if(!autoMouse.canSendPointer())return; inputAt = Date.now(); input.onMouseMove(event,rect());});
+  listenInput(parent, 'wheel', event => {event.preventDefault(); interaction(); if(autoMouse.canSendPointer())input.onMouseWheel(event);}, {passive:false});
+  listenInput(parent, 'contextmenu', event => event.preventDefault());
   for (const [eventName, method] of [['touchstart','onTouchStart'],['touchmove','onTouchMove'],['touchend','onTouchEnd'],['touchcancel','onTouchCancel']]) {
-    listen(parent,eventName,event => {event.preventDefault(); interaction(); input[method](event,rect());},{passive:false});
+    listenInput(parent,eventName,event=>{
+      event.preventDefault();
+      for(const touch of event.changedTouches){
+        if(eventName==='touchstart'||eventName==='touchmove')activeTouches.set(touch.identifier,touch);
+        else activeTouches.delete(touch.identifier);
+      }
+      interaction();
+      input[method](event,rect());
+    },{passive:false});
   }
   function releaseKeys() {
     // Blur/cleanup can run before channels exist or after they have closed.
@@ -191,15 +211,35 @@ export async function createGaming(parent, ready, callbacks) {
     try{input.raiseAllKeys();}catch{input.pressedKeys?.clear();}
     for(let button=1;button<=5;button++)try{input.sendMouseButton(false,button);}catch{ /* disconnected */ }
   }
-  function releaseInput(){inputPressure.discardMotion();releaseKeys();controllers.suspend();}
+  function releasePointerAndKeys(){
+    inputPressure.discardMotion();
+    if(activeTouches.size){
+      try{input.onTouchCancel({changedTouches:activeTouches.values()},rect());}
+      catch{ /* disconnected */ }
+      activeTouches.clear();
+    }
+    releaseKeys();
+  }
+  function releaseInput(){
+    if(canSendInput())releasePointerAndKeys();
+    controllers.suspend();
+  }
   listen(window, 'blur', releaseInput);
   listen(window, 'pagehide', releaseInput);
   listen(window, 'focus', ()=>controllers.resume());
   listen(window, 'pageshow', ()=>controllers.resume());
-  listen(parent, 'focusout', ()=>{inputPressure.discardMotion();releaseKeys();});
+  listen(parent, 'focusout', ()=>{if(canSendInput())releasePointerAndKeys();});
   listen(document, 'visibilitychange', () => {if(document.hidden) releaseInput();else controllers.resume();});
   listen(window,'gamepaddisconnected',event=>controllers.remove(event.gamepad.index));
-  const update = () => {if(stopped)return; if(document.hidden||!document.hasFocus()||autoMouse.relative||autoMouse.captureRequired)inputPressure.discardMotion();else inputPressure.flush(); input.onTouchUpdate(rect()); controllers.update(); gamepadRequest=requestAnimationFrame(update);};
+  const update = () => {
+    if(stopped)return;
+    if(!canSendInput()||document.hidden||!document.hasFocus()||autoMouse.relative||autoMouse.captureRequired)
+      inputPressure.discardMotion();
+    else inputPressure.flush();
+    if(canSendInput())input.onTouchUpdate(rect());
+    controllers.update();
+    gamepadRequest=requestAnimationFrame(update);
+  };
   update();
   stream.getStats().setEnabled(true);
   return {
@@ -213,7 +253,8 @@ export async function createGaming(parent, ready, callbacks) {
       locked:document.pointerLockElement===parent,mode:input.getConfig().mouseMode}),
     stats: () => ({...stream.getStats().getCurrentStats(),inputPressure:inputPressure.stats(),health:health.snapshot()}),
     audio: interaction,
-    prepareTaskView(){autoMouse.suspend();releaseKeys();},
+    prepareTaskView(){autoMouse.suspend();releasePointerAndKeys();},
+    suspendInput(){autoMouse.suspend();releasePointerAndKeys();controllers.release();},
     get inputReady(){return keyboardReady(input);},
     async mouse() {
       interaction(); parent.focus();

@@ -436,13 +436,16 @@ async def stream_proxy(request: web.Request) -> web.StreamResponse:
                                     if (init.get("host_id") != controller.stream_info.get("host_id")
                                             or init.get("app_id") != controller.stream_info.get("app_id")):
                                         raise RuntimeError("Stream target mismatch")
-                                    init["video_frame_queue_size"] = 1
-                                    init["audio_sample_queue_size"] = 4
+                                    init["video_frame_queue_size"] = 2 if init.get("video_frame_queue_size") == 2 else 1
+                                    init["audio_sample_queue_size"] = 8 if init.get("audio_sample_queue_size") == 8 else 4
                                 if "StartStream" in value:
                                     options = value["StartStream"]["settings"]
                                     profile = controller.stream_profile()
-                                    options.update(fps=profile["fps"], width=profile["width"],
-                                                   height=profile["height"], bitrate_kbps=profile["bitrate"],
+                                    low_resolution = (options.get("width"), options.get("height")) == (1280, 720)
+                                    width, height = (1280, 720) if low_resolution else (profile["width"], profile["height"])
+                                    bitrate = min(profile["bitrate"], 8000) if low_resolution else profile["bitrate"]
+                                    options.update(fps=profile["fps"], width=width,
+                                                   height=height, bitrate_kbps=bitrate,
                                                    hdr=False)
                                 await upstream.send_str(json.dumps(value))
                             elif message.type == WSMsgType.BINARY:

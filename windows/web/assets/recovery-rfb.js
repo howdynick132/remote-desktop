@@ -28,9 +28,26 @@ export default class RecoveryRFB extends RFB {
     this._drawHostCursor();
   }
 
+  setInputPaused(paused) {
+    if (this.viewOnly === paused) return;
+    if (paused) {
+      // Release existing noVNC input before viewOnly starts dropping packets.
+      this.blur();
+      clearTimeout(this._mouseMoveTimer);
+      this._mouseMoveTimer = null;
+      if (this._mouseButtonMask) this._handleMouseButton(this._mousePos.x, this._mousePos.y, 0);
+    }
+    this.viewOnly = paused;
+  }
+
   retire() {
     this._screen.style.visibility = 'hidden';
     this.disconnect();
+  }
+
+  _handleMouseButton(x, y, buttons) {
+    this._mousePos = {x, y};
+    super._handleMouseButton(x, y, buttons);
   }
 
   _sendEncodings() {

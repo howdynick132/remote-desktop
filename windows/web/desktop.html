@@ -1,5 +1,38 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Remote Desktop</title><link rel="icon" href="/public/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/cursor-toggle.css"></head>
-<body class="desktop-page"><header><strong>Remote Desktop</strong><span id="connection-mode">Checking Windows</span><span id="status" data-state="connecting">Checking session</span><div class="controls"><button id="mouse" type="button" hidden>Capture mouse</button><button id="audio" type="button" hidden>Enable audio</button><button id="stats-toggle" type="button" hidden>Stats</button><button id="cad" type="button">Send Ctrl+Alt+Del</button><button id="reconnect" type="button">Reconnect</button><button id="cursor-settings" type="button">Cursor settings</button><button id="fullscreen" type="button">Fullscreen</button></div></header>
-<main id="screen" aria-label="Remote Windows console"></main><div id="video-notice" role="status" hidden></div><pre id="stream-stats" hidden></pre><div id="fullscreen-hint" role="status" aria-live="polite" hidden></div><script type="module" src="/assets/desktop.js"></script></body></html>
+<body class="desktop-page">
+<header>
+  <div class="identity"><strong>Remote Desktop</strong><div class="connection"><span id="status" data-state="connecting">Checking session</span><span id="connection-mode">Checking Windows</span></div></div>
+  <div class="controls" aria-label="Desktop controls">
+    <button id="mouse" type="button" hidden>Capture mouse</button>
+    <button id="audio" type="button" hidden>Enable audio</button>
+    <button id="fullscreen" type="button">Fullscreen</button>
+    <button id="settings-button" type="button" aria-haspopup="dialog" aria-controls="settings" title="Fullscreen shortcuts: Ctrl+Shift+Space, or Ctrl+Tab with Keyboard Lock">Settings</button>
+  </div>
+</header>
+<button id="fullscreen-settings" type="button" aria-haspopup="dialog" aria-controls="settings" hidden>Settings</button>
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="drawer-heading"><div><h1 id="settings-title">Settings</h1><p id="connection-summary"></p></div><button id="close-settings" type="button" autofocus>Close</button></div>
+  <form id="stream-settings">
+    <fieldset>
+      <legend>Stream</legend>
+      <label for="resolution">Resolution</label>
+      <select id="resolution"><option value="1080">1080p</option><option value="720">720p · lower bandwidth</option></select>
+      <label for="latency">Latency</label>
+      <select id="latency"><option value="low">Low latency</option><option value="smooth">Smoother playback</option></select>
+      <p id="stream-setting-status">Applies to Fast Desktop.</p>
+      <button type="submit">Apply stream settings</button>
+    </fieldset>
+  </form>
+  <fieldset class="session-actions">
+    <legend>Session</legend>
+    <button id="reconnect" type="button">Reconnect</button>
+    <button id="cad" type="button">Ctrl+Alt+Del</button>
+    <button id="cursor-settings" type="button">Cursor settings</button>
+    <button id="stats-toggle" type="button" aria-expanded="false" aria-controls="stream-stats" hidden>Stream stats</button>
+    <pre id="stream-stats" aria-label="Stream statistics" tabindex="0" hidden></pre>
+    <button id="exit-fullscreen" type="button" hidden>Exit fullscreen</button>
+  </fieldset>
+</dialog>
+<main id="screen" aria-label="Remote Windows console"></main><div id="video-notice" role="status" hidden></div><div id="fullscreen-hint" role="status" aria-live="polite" hidden></div><script type="module" src="/assets/desktop.js"></script></body></html>
