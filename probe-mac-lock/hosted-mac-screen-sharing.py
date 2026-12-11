@@ -153,6 +153,7 @@ def verify_firewall_guard(guarded_action):
 
 def check_stock_protocol(required_type=33):
     deadline = time.monotonic() + 15
+    observed = set()
     while time.monotonic() < deadline:
         try:
             with socket.create_connection(('127.0.0.1', 5900), timeout=2) as connection:
@@ -165,14 +166,19 @@ def check_stock_protocol(required_type=33):
                     if not type_count or not 1 <= type_count[0] <= 32:
                         raise RuntimeError('The stock endpoint did not offer RFB authentication')
                     types = list(stream.read(type_count[0]))
-                    if len(types) != type_count[0] or 1 in types or required_type not in types:
-                        raise RuntimeError('The stock endpoint did not offer the required authenticated Apple mode')
-                    print(json.dumps({'stockRfbHandshakeOnLoopback': True,
-                                      'authTypeCodes': types}), flush=True)
-                    return
+                    if len(types) != type_count[0] or 1 in types:
+                        raise RuntimeError('The stock endpoint offered an invalid or anonymous authentication mode')
+                    if tuple(types) not in observed:
+                        print(json.dumps({'stockRfbHandshakeOnLoopback': True, 'authTypeCodes': types}), flush=True)
+                        observed.add(tuple(types))
+                    if required_type in types:
+                        return
         except (ConnectionError, TimeoutError):
-            time.sleep(1)
-    raise RuntimeError('The stock endpoint did not become reachable over loopback')
+            pass
+        time.sleep(1)
+    if observed:
+        raise TimeoutError(f'Authenticated RFB type {required_type} was not offered before the settings deadline')
+    raise TimeoutError('The stock endpoint did not become reachable over loopback')
 
 
 def with_verified_frame(keyboard, action, scratch):
@@ -451,7 +457,25 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact)
             raise RuntimeError('The standard stock Options password field was not verified and committed')
     finally:
         secret_path.unlink(missing_ok=True)
-    check_stock_protocol(required_type=2)
+    try:
+        check_stock_protocol(required_type=2)
+    except TimeoutError:
+        if (not exact_stock_control(keyboard, 'stock-sharing-ax-information')
+                or not exact_stock_control(keyboard, 'stock-sharing-verify-password-mode')):
+            raise RuntimeError('The stock VNC option did not verifiably persist after Done') from None
+        print('Verified the protected VNC option remained enabled after Done.', flush=True)
+        if (not exact_stock_control(keyboard, 'stock-sharing-close-information')
+                or not exact_stock_control(keyboard, 'stock-sharing-ax-turn-off')):
+            raise RuntimeError('The verified stock Sharing control could not be turned off') from None
+        for _ in range(8):
+            if not listeners_exist():
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('The stock endpoint did not close during the guarded Settings restart')
+        if not exact_stock_control(keyboard, 'stock-sharing-ax-toggle'):
+            raise RuntimeError('The stock service did not restart through its verified Settings control')
+        check_stock_protocol(required_type=2)
     desktop = scratch/'local-desktop.png'
     screenshot(desktop)
     first, second = scratch/'ard-desktop.png', scratch/'ard-locked.png'
@@ -549,7 +573,7 @@ def main():
                 raise RuntimeError('The observed Screen Sharing switch was unavailable')
             try:
                 check_stock_protocol()
-            except RuntimeError:
+            except (RuntimeError, TimeoutError):
                 visual.encrypted_snapshot('stock-sharing-activation-blocker', scratch, artifact)
                 raise
             information_opened = exact_stock_control(keyboard, 'stock-sharing-ax-information')

@@ -753,12 +753,16 @@ case "stock-sharing-ax-visible":
     guard verifiedStockSharingSwitch() != nil else { exit(1) }
 case "stock-sharing-ax-toggle":
     guard let control = verifiedStockSharingSwitch(), press(control) else { exit(1) }
+case "stock-sharing-ax-turn-off":
+    guard let control = verifiedStockSharingSwitch(expectedValue: 1), press(control) else { exit(1) }
 case "stock-sharing-ax-information":
     guard openVerifiedStockSharingInformation() else { exit(1) }
 case "stock-sharing-access-state":
     describeStockSharingAccess()
 case "stock-sharing-enable-password-mode":
     guard let (toggle, _, _) = protectedVNCControls(expectedValue: 0), press(toggle) else { exit(1) }
+case "stock-sharing-verify-password-mode":
+    guard protectedVNCControls(expectedValue: 1) != nil else { exit(1) }
 case "stock-sharing-set-private-vnc-password":
     guard setPrivateStockVNCPassword() else { exit(1) }
 case "stock-sharing-close-information":
