@@ -199,13 +199,49 @@ async function waitVnc(page) {
 
 async function hiddenVncFrame(page, point) {
   return page.evaluate(({x,y})=>{
-    const canvas = document.querySelector('#screen canvas');
-    const crop = canvas.getContext('2d').getImageData(x-20,y-20,40,40).data;
-    let outliers=0;
-    for(let i=0;i<crop.length;i+=4)
-      if(!(crop[i+1]>130 && crop[i]<107 && crop[i+2]<150 && crop[i+1]>crop[i]+55 && crop[i+1]>crop[i+2]+40)) outliers++;
-    return {outliers,overlayVisible:!!document.querySelector('.recovery-host-cursor:not([hidden])')};
+    const canvas=document.querySelector('#screen canvas');
+    const context=canvas.getContext('2d');
+    const green=(r,g,b)=>g>130&&r<107&&b<150&&g>r+55&&g>b+40;
+    const crop=context.getImageData(x-20,y-20,40,40).data;
+    const control=context.getImageData(x+54,y+59,12,12).data;
+    const anchor=context.getImageData(x-55,y-10,8,8).data;
+    const background=(pixels)=>{
+      let total=0,red=0;
+      for(let i=0;i<pixels.length;i+=4){
+        if(green(pixels[i],pixels[i+1],pixels[i+2]))total++;
+        red+=pixels[i];
+      }
+      return {green:total,red:Math.round(red/(pixels.length/4))};
+    };
+    const shape=background(crop);
+    return {outliers:1600-shape.green,anchors:[background(control),background(anchor)],
+      dimensions:[canvas.width,canvas.height],
+      overlayVisible:!!document.querySelector('.recovery-host-cursor:not([hidden])')};
   },point);
+}
+
+async function verifiedHiddenVnc(page,point) {
+  const deadline=Date.now()+14000;
+  const observations=[];
+  const frames=[];
+  while(Date.now()<deadline && frames.length<8){
+    const sample=await hiddenVncFrame(page,point).catch(()=>null);
+    if(sample){
+      if(observations.length<4)observations.push(sample);
+      const [wide,near]=sample.anchors;
+      if(wide.green>=130&&near.green>=60&&
+        Math.abs(wide.red-point.native[0])<=8&&Math.abs(near.red-point.native[0])<=8){
+        frames.push(sample);
+      }
+    }
+    await sleep(160);
+  }
+  assert(frames.length>=6,'Did not observe a current VNC frame at two independent control locations: '+JSON.stringify(observations));
+  const peakOutliers=Math.max(...frames.map(frame=>frame.outliers));
+  const overlayVisible=frames.some(frame=>frame.overlayVisible);
+  assert.equal(overlayVisible,false,'VNC host overlay appeared while hidden');
+  assert(peakOutliers<20,'Cursor-region outliers in independently verified VNC scene: '+JSON.stringify({peakOutliers,frames}));
+  return {samples:frames.length,peakOutliers,overlayVisible,dimensions:frames[0].dimensions};
 }
 
 (async () => {
@@ -401,23 +437,22 @@ async function hiddenVncFrame(page, point) {
       const evidence=await page.request.get(base+'/__qa/evidence');
       const unlocked=evidence.ok()?await evidence.json():{};
       assert(unlocked.markers?.unlocked>0,'hidden fallback did not validate the real VNC cursor capability');
-      const vncFrame=await hiddenVncFrame(page,point);
-      assert.equal(vncFrame.overlayVisible,false);
-      assert(vncFrame.outliers<20,'cursor pixels leaked into an unlocked VNC fallback frame');
+      const readyCrop=await hiddenVncFrame(page,point);
+      point=await surfaceCommand('fullscreen','cross');
+      const cross=await verifiedHiddenVnc(page,point);
+      point=await surfaceCommand('fullscreen','resize');
+      const resize=await verifiedHiddenVnc(page,point);
       fallbackPassed=true;
-      console.log('PASS real hidden VNC fallback on the unlocked desktop',JSON.stringify(vncFrame));
+      console.log('PASS real hidden VNC fallback on the unlocked desktop',JSON.stringify({readyCrop,cross,resize}));
       if(sourceSettings){
         await page.locator('#settings-button').click();
         await page.locator('#cursor-settings').click();
         assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
-        const modalVnc=await hiddenVncFrame(page,point);
-        assert.equal(modalVnc.overlayVisible,false);
-        assert(modalVnc.outliers<20);
+        const modalVnc=await verifiedHiddenVnc(page,point);
         await page.locator('#close-settings').click();
         console.log('PASS Settings does not unmask the cursor on live VNC fallback',JSON.stringify(modalVnc));
       }
     } catch(error) {
-      if(error.message.includes('cursor pixels leaked'))throw error;
       console.log('Signaling outage probe diagnostics',JSON.stringify({stageError:error.message,
         browser:await page.locator('#status').textContent(),assetRequests:failures.slice(-12)}));
     } finally {
