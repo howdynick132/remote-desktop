@@ -22,6 +22,11 @@ PC_LABEL = re.compile(r'r1-[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?')
 CODE = re.compile(r'[0-9a-f]{32}')
 HELLO_TIMEOUT = 2
 CONNECT_TIMEOUT = 1
+MAC_HANDSHAKE_BUDGET = 7.5
+MAC_CONNECT_TIMEOUT = 1.5
+MAC_REPLY_TIMEOUT = 3
+MAC_RETRY_DELAY = 0.15
+MAC_MAX_RETRY_DELAY = 0.6
 IDLE_TIMEOUT = 7200
 LEASE_SECONDS = 45
 RENEW_SECONDS = 10
@@ -120,7 +125,37 @@ def is_pc_name(host):
     return PC_LABEL.fullmatch(label) is not None
 
 
-async def relay(client, upstream, client_writer, upstream_writer, hello):
+async def exchange_hello(upstream, writer, hello, reply_timeout):
+    writer.write(hello)
+    await asyncio.wait_for(writer.drain(), CONNECT_TIMEOUT)
+    return await asyncio.wait_for(upstream.read(BUFFER), reply_timeout)
+
+
+async def connect_mac(backend, hello):
+    delay = MAC_RETRY_DELAY
+    async with asyncio.timeout(MAC_HANDSHAKE_BUDGET):
+        while True:
+            writer = None
+            reply = b''
+            try:
+                async with asyncio.timeout(MAC_CONNECT_TIMEOUT):
+                    upstream, writer = await asyncio.open_connection(*backend)
+                keepalive(writer)
+                reply = await exchange_hello(upstream, writer, hello, MAC_REPLY_TIMEOUT)
+                if reply:
+                    return upstream, writer, reply
+            except (OSError, asyncio.TimeoutError):
+                pass
+            finally:
+                if writer is not None and not reply:
+                    # Discard the abandoned socket immediately. Only the buffered
+                    # hello can be replayed, before the client gets any reply.
+                    writer.transport.abort()
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, MAC_MAX_RETRY_DELAY)
+
+
+async def relay(client, upstream, client_writer, upstream_writer, first_reply):
     clock = asyncio.get_running_loop().time
     last_activity = clock()
 
@@ -132,9 +167,6 @@ async def relay(client, upstream, client_writer, upstream_writer, hello):
             last_activity = clock()
         writer.write_eof()
 
-    upstream_writer.write(hello)
-    await asyncio.wait_for(upstream_writer.drain(), CONNECT_TIMEOUT)
-    first_reply = await asyncio.wait_for(upstream.read(BUFFER), HELLO_TIMEOUT)
     if not first_reply:
         return
     client_writer.write(first_reply)
@@ -206,23 +238,30 @@ class FrontDoor:
             writer.close()
             return
         self.clients += 1
+        upstream_writer = None
         try:
             host, hello = await asyncio.wait_for(read_hello(reader), HELLO_TIMEOUT)
-            upstream, upstream_writer = await asyncio.wait_for(
-                asyncio.open_connection(*self.backend(host)), CONNECT_TIMEOUT)
-            try:
-                keepalive(writer)
+            backend = self.backend(host)
+            if backend == self.pc:
+                upstream, upstream_writer = await asyncio.wait_for(
+                    asyncio.open_connection(*backend), CONNECT_TIMEOUT)
                 keepalive(upstream_writer)
-                await relay(reader, upstream, writer, upstream_writer, hello)
-            finally:
-                await close(upstream_writer)
+                first_reply = await exchange_hello(upstream, upstream_writer, hello, HELLO_TIMEOUT)
+            else:
+                upstream, upstream_writer, first_reply = await connect_mac(backend, hello)
+            keepalive(writer)
+            await relay(reader, upstream, writer, upstream_writer, first_reply)
         except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, InvalidHello):
             pass
         finally:
             try:
-                await close(writer)
+                if upstream_writer is not None:
+                    await close(upstream_writer)
             finally:
-                self.clients -= 1
+                try:
+                    await close(writer)
+                finally:
+                    self.clients -= 1
 
     async def control(self, reader, writer):
         if self.controls >= 16:
