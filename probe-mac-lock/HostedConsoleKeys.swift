@@ -70,10 +70,14 @@ func screenshotWords() -> [(String, CGRect)] {
         return []
     }
     guard capture.terminationStatus == 0 else { return [] }
+    return recognizedWords(in: temporaryFile)
+}
+
+func recognizedWords(in imageFile: URL) -> [(String, CGRect)] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
-    let image = VNImageRequestHandler(url: temporaryFile)
+    let image = VNImageRequestHandler(url: imageFile)
     guard (try? image.perform([request])) != nil else { return [] }
     return (request.results ?? []).compactMap { item in
         guard let text = item.topCandidates(1).first, text.confidence >= 0.7 else { return nil }
@@ -164,21 +168,28 @@ let systemSettings = "com.apple.systempreferences"
 
 func stockSharingPoints() -> (CGPoint, CGPoint)? {
     guard let app = NSWorkspace.shared.frontmostApplication,
-          app.bundleIdentifier == systemSettings else { return nil }
+          app.bundleIdentifier == systemSettings,
+          let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { return nil }
     let process = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(process, 1)
     guard let windows = attribute(process, kAXWindowsAttribute) as? [AXUIElement],
           windows.count == 1, let window = windows.first,
-          attribute(window, kAXRoleAttribute) as? String == kAXWindowRole,
-          let position = attribute(window, kAXPositionAttribute), let size = attribute(window, kAXSizeAttribute),
-          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
-    var origin = CGPoint.zero
-    var extent = CGSize.zero
-    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-          AXValueGetValue(size as! AXValue, .cgSize, &extent),
-          extent.width >= 300, extent.height >= 200 else { return nil }
-    let frame = CGRect(origin: origin, size: extent)
-    let words = screenshotWords()
+          attribute(window, kAXRoleAttribute) as? String == kAXWindowRole else {
+        print("The active Settings app did not expose one Accessibility main window.")
+        return nil
+    }
+    let onScreen = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                    as? [[String: Any]] ?? []).filter { surface in
+        surface[kCGWindowOwnerPID as String] as? Int == Int(app.processIdentifier)
+            && surface[kCGWindowLayer as String] as? Int == 0
+    }
+    guard onScreen.count == 1, let bounds = onScreen[0][kCGWindowBounds as String] as? NSDictionary,
+          let frame = CGRect(dictionaryRepresentation: bounds),
+          frame.width >= 300, frame.height >= 200 else {
+        print("The active Settings app did not expose one matching visible WindowServer surface.")
+        return nil
+    }
+    let words = recognizedWords(in: URL(fileURLWithPath: path))
     func point(_ label: String) -> CGPoint? {
         guard let bounds = words.first(where: { $0.0 == label })?.1 else { return nil }
         let point = screenPoint(bounds)
@@ -189,7 +200,10 @@ func stockSharingPoints() -> (CGPoint, CGPoint)? {
           heading.y < file.y, file.y < center.y, center.y < remote.y,
           abs(file.x - center.x) < frame.width * 0.08,
           center.x > frame.minX + frame.width * 0.35, center.x < frame.minX + frame.width * 0.62
-          else { return nil }
+          else {
+        print("The verified capture did not place the complete stock Sharing landmarks inside the Settings window.")
+        return nil
+    }
     return (CGPoint(x: frame.maxX - frame.width * 0.10, y: center.y),
             CGPoint(x: frame.maxX - frame.width * 0.056, y: center.y))
 }

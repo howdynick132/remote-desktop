@@ -169,6 +169,24 @@ def check_stock_protocol():
     raise RuntimeError('The stock endpoint did not become reachable over loopback')
 
 
+def with_verified_frame(keyboard, action, scratch):
+    frame = scratch/'current-stock-sharing-frame.png'
+    try:
+        capture = inspect(['/usr/sbin/screencapture', '-x', '-m', str(frame)], timeout=8)
+        if capture.returncode != 0 or not frame.is_file():
+            print('A fresh stock Sharing frame was unavailable.', flush=True)
+            return False
+        result = subprocess.run([str(keyboard), action], timeout=12, capture_output=True, text=True,
+                                env=dict(os.environ, RD_QA_STOCK_SHARING_FRAME=str(frame)))
+        print(f'{action} status {result.returncode} {result.stdout.strip()}', flush=True)
+        return result.returncode == 0
+    except subprocess.TimeoutExpired:
+        print(f'{action} could not finish within its probe timeout.', flush=True)
+        return False
+    finally:
+        frame.unlink(missing_ok=True)
+
+
 def main():
     os.umask(0o077)
     if (os.environ.get('RD_QA_DISPOSABLE') != 'github-hosted' or os.environ.get('RUNNER_OS') != 'macOS'
@@ -213,27 +231,26 @@ def main():
               else 'Stock Sharing Settings launch failed', flush=True)
         for delay in (5, 10, 15, 15):
             time.sleep(delay)
-            if visual.run_step(keyboard, 'stock-sharing-visible', env=os.environ, timeout=12):
+            if with_verified_frame(keyboard, 'stock-sharing-visible', scratch):
                 break
         else:
             window_state = inspect([str(keyboard), 'recover-verified-settings-window'], timeout=12)
             print(window_state.stdout.strip(), flush=True)
             if window_state.returncode == 0:
                 time.sleep(3)
-            if window_state.returncode != 0 or not visual.run_step(
-                    keyboard, 'stock-sharing-visible', env=os.environ, timeout=12):
+            if window_state.returncode != 0 or not with_verified_frame(keyboard, 'stock-sharing-visible', scratch):
                 visual.encrypted_snapshot('sharing-window-unavailable', scratch, artifact)
                 raise RuntimeError('The stock Sharing Settings row could not be verified')
 
         def verify_service():
-            if not visual.run_step(keyboard, 'stock-sharing-toggle', env=os.environ, timeout=12):
+            if not with_verified_frame(keyboard, 'stock-sharing-toggle', scratch):
                 raise RuntimeError('The observed Screen Sharing switch was unavailable')
             try:
                 check_stock_protocol()
             except RuntimeError:
                 visual.encrypted_snapshot('stock-sharing-activation-blocker', scratch, artifact)
                 raise
-            if visual.run_step(keyboard, 'stock-sharing-information', env=os.environ, timeout=12):
+            if with_verified_frame(keyboard, 'stock-sharing-information', scratch):
                 time.sleep(2)
                 visual.encrypted_snapshot('stock-sharing-options', scratch, artifact)
 
