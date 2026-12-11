@@ -5,6 +5,83 @@ const base = process.env.RD_PROBE_URL;
 const test = process.env.RD_PROBE_SECURE_TEST;
 const marker = [43, 104, 185];
 
+async function verifyUacCursorPixels(page) {
+  const parked = {x:30,y:190};
+  const targets = [{x:100,y:100},{x:190,y:100}];
+  const regions = targets.map(({x,y}) => ({x:x-32,y:y-32,w:64,h:64}));
+  await page.evaluate(async () => {
+    const {default:Recovery} = await import('/assets/recovery-rfb.js');
+    const {default:Rfb} = await import('/novnc/core/rfb.js');
+    const run = Recovery.prototype._handleRect;
+    const observation = {sequence:0, positions:[], draws:[], instance:null};
+    window.secureCursorObservation = observation;
+    Recovery.prototype._handleRect = function (...arguments_) {
+      const rectangle = {...this._FBU};
+      const complete = run.apply(this,arguments_);
+      if (!complete || this._screen.style.visibility === 'hidden') return complete;
+      observation.instance = this;
+      const record = {...rectangle,sequence:++observation.sequence};
+      if (rectangle.encoding === -232) observation.positions.push(record);
+      if (rectangle.encoding >= 0 && rectangle.encoding !== 1) observation.draws.push(record);
+      if (observation.positions.length > 64) observation.positions.shift();
+      if (observation.draws.length > 256) observation.draws.shift();
+      return complete;
+    };
+    observation.request = () => {
+      const instance = observation.instance;
+      if (!instance || instance.cursorMode !== 'host') throw new Error('Expected active hidden RFB instance.');
+      const sequence = observation.sequence;
+      Rfb.messages.fbUpdateRequest(instance._sock,false,48,48,208,112);
+      return sequence;
+    };
+  });
+
+  const geometry = await page.locator('#screen canvas:visible').evaluate(canvas => {
+    const {x,y,width,height} = canvas.getBoundingClientRect();
+    return {x,y,scaleX:width/canvas.width,scaleY:height/canvas.height};
+  });
+  async function move(point) {
+    const sequence = await page.evaluate(() => window.secureCursorObservation.sequence);
+    await page.mouse.move(geometry.x+point.x*geometry.scaleX, geometry.y+point.y*geometry.scaleY);
+    const ack = await page.waitForFunction(({point,sequence}) => {
+      return window.secureCursorObservation.positions.find(record => record.sequence>sequence &&
+        Math.abs(record.x-point.x)<=3 && Math.abs(record.y-point.y)<=3);
+    }, {point,sequence}, {timeout:8500});
+    const {x,y} = await ack.jsonValue();
+    return {x,y};
+  }
+  async function freshPixels() {
+    const sequence = await page.evaluate(() => window.secureCursorObservation.request());
+    const proof = await page.waitForFunction(({regions,sequence}) => {
+      const draws = window.secureCursorObservation.draws;
+      return regions.every(region => draws.some(rect => rect.sequence>sequence &&
+        rect.x<=region.x && rect.y<=region.y &&
+        rect.x+rect.width>=region.x+region.w && rect.y+rect.height>=region.y+region.h));
+    }, {regions,sequence}, {timeout:8500});
+    assert(await proof.jsonValue());
+    return page.evaluate(async regions => {
+      const active = window.secureCursorObservation.instance;
+      await active._display.flush();
+      const context = active._canvas.getContext('2d');
+      return regions.map(({x,y,w,h}) => Array.from(context.getImageData(x,y,w,h).data));
+    }, regions);
+  }
+
+  await move(parked);
+  const baseline = await freshPixels();
+  assert.deepEqual(await freshPixels(),baseline,'UAC corner control regions were not static');
+  const captures = [];
+  for (const point of targets) {
+    const ack = await move(point);
+    const pixels = await freshPixels();
+    const differences = pixels.map((image,index) => image.reduce((sum,value,offset) =>
+      sum + Number(value !== baseline[index][offset]),0));
+    assert.deepEqual(differences,[0,0],'fixed secure-desktop regions changed with host pointer position');
+    captures.push({ack,changedChannels:differences});
+  }
+  console.log('UAC cursor pixel control passed',JSON.stringify({regions, captures, acquisition:'fresh non-incremental RFB pixel rectangles'}));
+}
+
 (async () => {
   const browser = await chromium.launch({headless: true, channel: 'chrome', timeout: 20000});
   try {
@@ -77,6 +154,9 @@ const marker = [43, 104, 185];
       await image(false);
       assert.equal(await overlay.isVisible(),false);
       console.log('Chrome rendered a changed UAC desktop image with host cursor mode still hidden.');
+      await verifyUacCursorPixels(page);
+      const afterSamples = await state();
+      assert(afterSamples.console === 'unlocked' && afterSamples.consent.prompt);
       await canvas.focus();
       await page.keyboard.press('Escape');
       assert(await waitState(value => value.console === 'unlocked' && !value.consent.prompt));
