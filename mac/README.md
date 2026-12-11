@@ -115,6 +115,21 @@ Port 80 requires a WAN TCP 80 forward to the Mac’s HTTPS listener. Use
 **Restart** to apply a saved preference. On a router without NAT loopback,
 the Mac may be unable to verify the selected public URL from inside the LAN.
 
+### Route through a host PC
+
+If your Windows PC receives your router's WAN TCP 443 forward, install the
+[Windows HTTPS front door](../windows/README.md#share-wan-tcp-443-with-a-mac)
+on that PC. On the Mac, open **Settings → Route through host PC**, enter the
+PC's LAN IPv4 address, and enter its pairing code. Use **Start** to apply the
+setting to the next HTTPS session. To turn the feature off, open the same
+setting and leave the address blank.
+
+The paired PC learns the Mac's LAN address and exact active HTTPS hostname.
+The Mac renews that registration while the session runs. The Mac keeps its
+own certificate and login. Your existing public-port setting is used for a
+direct connection if the PC cannot be reached. Direct fallback requires a
+router path that actually reaches the Mac.
+
 `remote --start` shows the running session’s current link. Use `--restart`
 for a new session and `--restart --serveo` to select Serveo explicitly.
 

@@ -16,7 +16,8 @@ from .background import InstanceLock
 from .display import atomic_json
 
 PACKAGE = 'mac'
-WATCHED = ('mac/', 'access/', 'windows/pre_vnc/acme_dns.py', 'windows/pre_vnc/name_service.py')
+WATCHED = ('mac/', 'access/', 'windows/pre_vnc/acme_dns.py', 'windows/pre_vnc/name_service.py',
+           'windows/pre_vnc/frontdoor.py')
 NEEDS_REBUILD = ('mac/Sources/', 'mac/native/', 'mac/Package.swift', 'mac/script/build')
 UPDATE_RECEIPT = 'logs/runtime/git-update.json'
 
