@@ -10,6 +10,8 @@ public static class CursorFixture {
     public static extern bool LockWorkStation();
     [DllImport("user32.dll")]
     public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("kernel32.dll")]
     public static extern uint WTSGetActiveConsoleSessionId();
     [StructLayout(LayoutKind.Sequential)]
@@ -87,7 +89,9 @@ public static class CursorFixture {
     }
 }
 '@
-[void] [CursorFixture]::SetProcessDPIAware()
+if (![CursorFixture]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
+    [void] [CursorFixture]::SetProcessDPIAware()
+}
 $form = [Windows.Forms.Form]::new()
 $form.Text = 'Synthetic cursor capture fixture'
 $form.FormBorderStyle = 'None'
@@ -185,6 +189,7 @@ $timer.Add_Tick({
        screenWidth = $bounds.Width; screenHeight = $bounds.Height;
        native = $native; nativePointerVisible = ($pointer[0] -ge 0 -and ($pointer[0] -band 1) -eq 1 -and $pointer[1] -eq $x -and $pointer[2] -eq $y);
        pointerFlags = $pointer[0]; pointerCoords = @($pointer[1], $pointer[2]); expectedCoords = @($x,$y);
+       actualDpi = [CursorFixture]::GetDpiForWindow($form.Handle);
        acceptedMove = $moved; showCalls = $script:cursorShowCalls; fixtureSession = (Get-Process -Id $PID).SessionId;
        consoleSession = [CursorFixture]::WTSGetActiveConsoleSessionId() } |
         ConvertTo-Json -Compress | Set-Content -LiteralPath $StatePath -Encoding ASCII

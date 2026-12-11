@@ -97,6 +97,26 @@ async function findPointerInDecodedFrame(page, point) {
 }
 
 
+function displayScale(operation,receipt) {
+  return new Promise(resolve=>{
+    const apply=spawn('powershell.exe',[
+      '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File',path.join(__dirname,'hosted_release_dpi.ps1'),
+      '-Operation',operation,'-ReceiptPath',receipt,
+    ],{stdio:['ignore','pipe','ignore'],windowsHide:true});
+    let output='';
+    const timer=setTimeout(()=>{apply.kill();resolve({available:false,reason:'Display Settings helper timed out'});},21000);
+    apply.stdout.on('data',chunk=>{output=(output+chunk.toString()).slice(-3000);});
+    apply.on('error',()=>{clearTimeout(timer);resolve({available:false,reason:'Could not open Display Settings'});});
+    apply.on('exit',code=>{
+      clearTimeout(timer);
+      try {
+        if (code===0) return resolve(JSON.parse(output.trim().split(/\r?\n/).at(-1)));
+      } catch {}
+      resolve({available:false,reason:'Display Settings automation did not return a readable scale'});
+    });
+  });
+}
+
 async function waitFast(page, hidden=true) {
   await page.waitForFunction(wanted => {
     const state = window.bridgeDiagnostics?.();
@@ -154,9 +174,8 @@ async function hiddenVncFrame(page, point) {
     const fastSockets=new Set();
     await page.routeWebSocket(/\/stream\/api\/host\/stream(?:\?|$)/,client=>{
       if(cutFast){client.close({code:1012,reason:'Isolated test outage'});return;}
-      const server=client.connectToServer();
-      fastSockets.add(server);
-      server.onClose(()=>fastSockets.delete(server));
+      client.connectToServer();
+      fastSockets.add(client);
     });
     await page.addInitScript(()=>{
       const key='windows-remote-hide-host-cursor';
@@ -171,19 +190,53 @@ async function hiddenVncFrame(page, point) {
     assert(start?.fixturePixels>=130 && start.neutral===0 && start.colored===46*46);
     console.log('PASS released 0.5.34 produced a hidden WGC frame before any transition.');
 
+    const dpiReceipt=path.join(directory,'display-scale');
+    const originalDpi=point.actualDpi;
+    const scale=await displayScale('change',dpiReceipt);
+    if (scale.available) {
+      try {
+        for(let attempt=0;attempt<4;attempt++){
+          point=await surfaceCommand('fullscreen');
+          if(point.actualDpi!==originalDpi)break;
+          await sleep(450);
+        }
+        if(point.actualDpi!==originalDpi) {
+          await waitFast(page);
+          const changed=await findPointerInDecodedFrame(page,point);
+          assert(changed?.fixturePixels>=130 && changed.neutral===0 && changed.colored>=2096);
+          console.log('PASS real running Windows DPI transition',JSON.stringify({from:originalDpi,to:point.actualDpi}));
+        } else {
+          console.log('UNVERIFIED real DPI: Windows settings selection did not change the fixture DPI.');
+        }
+      } finally {
+        await displayScale('restore',dpiReceipt);
+        point=await surfaceCommand('fullscreen');
+        assert.equal(point.actualDpi,originalDpi,'failed to restore the original DPI');
+      }
+    } else {
+      console.log('UNVERIFIED real DPI: '+scale.reason);
+    }
+
     const baseline=JSON.parse(await fs.readFile('logs/runtime/display-journal.json','utf8'));
     const transition=await surfaceCommand('resolution');
     if (String(transition.before)!==String(transition.after)) {
       const observeUntil=Date.now()+8000;
       let updated=0;
+      let alternateFrames=0;
       const measures=[];
       while(Date.now()<observeUntil) {
-        const rendered=await page.evaluate(()=>window.bridgeDiagnostics().frames);
-        if(rendered!==updated && rendered>0) {
-          updated=rendered;
-          for(const dimensions of [transition.before,transition.after]) {
-            const pixels=await findPointerInDecodedFrame(page,{...point,screenWidth:dimensions[0],screenHeight:dimensions[1]});
-            if(pixels?.fixturePixels>=130) measures.push(pixels.neutral);
+        const rendered=await page.evaluate(()=>{
+          const {frames,state}=window.bridgeDiagnostics();
+          const display=state.display?.displays?.find(candidate=>candidate.primary);
+          return {frames,dimensions:display ? [display.width,display.height] : null};
+        });
+        if(rendered.frames!==updated && rendered.frames>0) {
+          updated=rendered.frames;
+          const dimensions=rendered.dimensions || transition.before;
+          const pixels=await findPointerInDecodedFrame(page,{...point,screenWidth:dimensions[0],screenHeight:dimensions[1]});
+          if(pixels?.fixturePixels>=130) {
+            measures.push(pixels.neutral);
+            if(String(dimensions)===String(transition.after))alternateFrames++;
           }
         }
         await sleep(100);
@@ -194,8 +247,10 @@ async function hiddenVncFrame(page, point) {
       assert(returned?.fixturePixels>=130 && returned.neutral===0);
       const active=JSON.parse(await fs.readFile('logs/runtime/display-journal.json','utf8'));
       assert.equal(active.id,baseline.id);
+      assert.deepEqual([point.screenWidth,point.screenHeight],transition.before);
+      assert(measures.length>0 && Math.max(...measures)===0);
       console.log('Real resolution control',JSON.stringify({from:transition.before,to:transition.after,
-        restoredTo:[point.screenWidth,point.screenHeight],candidateCropSamples:measures.length,
+        restoredTo:[point.screenWidth,point.screenHeight],candidateCropSamples:measures.length,alternateFrames,
         peakNeutralPixels:Math.max(0,...measures)}));
     } else {
       console.log('UNVERIFIED real resolution: hosted display rejected all alternative modes.');
@@ -208,7 +263,8 @@ async function hiddenVncFrame(page, point) {
     await second.goto(base+'/desktop?transport=websocket');
     let observed=0;
     let secondVisibleFrames=0;
-    for(let i=0;i<35;i++) {
+    const secondDeadline=Date.now()+20000;
+    while (Date.now()<secondDeadline && secondVisibleFrames<3) {
       const hidden=await findPointerInDecodedFrame(page,point);
       if(hidden?.fixturePixels>=130) {
         observed++;
@@ -228,10 +284,10 @@ async function hiddenVncFrame(page, point) {
     await waitFast(page);
 
     cutFast=true;
-    for(const socket of fastSockets) await socket.close({code:1012,reason:'Isolated test outage'});
+    for(const socket of fastSockets) await socket.close({code:1012,reason:'Isolated test outage'}).catch(()=>{});
     await waitVnc(page);
-    const unlocked=(await page.request.get(base+'/__qa/evidence')).ok() ?
-      await (await page.request.get(base+'/__qa/evidence')).json() : {};
+    const evidence=await page.request.get(base+'/__qa/evidence');
+    const unlocked=evidence.ok()?await evidence.json():{};
     assert(unlocked.markers?.unlocked>0,'hidden fallback did not validate the real VNC cursor capability');
     const vncFrame=await hiddenVncFrame(page,point);
     assert.equal(vncFrame.overlayVisible,false);

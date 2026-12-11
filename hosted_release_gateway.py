@@ -29,11 +29,18 @@ async def listener(stack, app):
 
 
 def run_powershell(script, *, env=None, timeout=20):
-    return subprocess.run(
+    result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-        cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        timeout=timeout, check=True,
+        cwd=ROOT, env=env, capture_output=True, text=True, errors="replace", timeout=timeout,
     )
+    if result.returncode:
+        diagnostic = result.stderr or result.stdout
+        for name in ("RD_RELEASE_VNC_PASSWORD", "PREVNC_PROBE_PASSWORD"):
+            value = (env or os.environ).get(name)
+            if value:
+                diagnostic = diagnostic.replace(value, "[redacted]")
+        print(diagnostic.strip()[-850:], file=sys.stderr)
+        result.check_returncode()
 
 
 async def main():
@@ -42,7 +49,7 @@ async def main():
     vnc_password = secrets.token_hex(4)
     await asyncio.to_thread(
         run_powershell,
-        "& .\scripts\bootstrap.ps1 -InstallerPath $env:RD_RELEASE_UVNC "
+        "& ./scripts/bootstrap.ps1 -InstallerPath $env:RD_RELEASE_UVNC "
         "-CursorExcludedVnc $env:RD_RELEASE_CURSOR_UVNC "
         "-VncPassword (ConvertTo-SecureString $env:RD_RELEASE_VNC_PASSWORD -AsPlainText -Force)",
         env={**os.environ, "RD_RELEASE_VNC_PASSWORD": vnc_password}, timeout=130,
