@@ -494,15 +494,21 @@ def choose_stock_account(keyboard, original, scratch, visual, artifact):
 
 
 async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact):
-    for sample, delay in enumerate((0, 2, 4, 5), start=1):
+    retained = []
+    for sample, delay in enumerate((0, 2, 4, 6), start=1):
         await asyncio.sleep(delay)
         path = scratch / ('ard-desktop.png' if sample == 1 else 'ard-locked.png')
-        await capture(path)
+        wake = sample == 2
+        await capture(path, wake=wake)
         if Path('/dev/console').owner() != 'root':
             raise ObservationError('The observed console stopped belonging to the physical loginwindow')
         frame = scratch / f'sequoia-loginwindow-retained-{sample}.png'
         frame.write_bytes(path.read_bytes())
         encrypt_file(visual, frame, artifact)
+        print(json.dumps({'twoAccountRetainedFrame': sample, 'ordinaryWakeKeySent': wake,
+                          'consoleOwnerClass': 'root-loginwindow'}), flush=True)
+        retained.append(frame)
+    for frame in reversed(retained):
         if visual.run_step(keyboard, 'stock-retained-frame-test-account-prompt',
                            env=dict(os.environ, RD_QA_STOCK_SHARING_FRAME=str(frame)), timeout=12):
             print('The stock authenticated connection photographed the exact disposable account beside Enter Password.',
