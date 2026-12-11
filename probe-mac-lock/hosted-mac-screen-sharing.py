@@ -618,7 +618,7 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact,
         check_stock_protocol(required_type=2)
     desktop = scratch/'local-desktop.png'
     screenshot(desktop)
-    if disposable_account:
+    if disposable_account and os.environ.get('RD_QA_CONNECT_BEFORE_ACCOUNT_SWITCH') != '1':
         choose_stock_account(keyboard, original, scratch, visual, artifact)
     first, second = scratch/'ard-desktop.png', scratch/'ard-locked.png'
     viewer = subprocess.Popen([sys.executable, __file__, '--protected-vnc-worker', str(first), str(second)],
@@ -718,7 +718,8 @@ def main():
         if disposable_account:
             original = Path('/dev/console').owner()
             visual.preflight.create_fresh_account(original)
-            prepare_stock_account_menu(keyboard, original, scratch, visual, artifact)
+            if os.environ.get('RD_QA_CONNECT_BEFORE_ACCOUNT_SWITCH') != '1':
+                prepare_stock_account_menu(keyboard, original, scratch, visual, artifact)
         settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
         print('Opened the stock Sharing Settings extension' if settings.returncode == 0
               else 'Stock Sharing Settings launch failed', flush=True)
