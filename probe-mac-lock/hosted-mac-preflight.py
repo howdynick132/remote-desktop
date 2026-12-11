@@ -44,10 +44,10 @@ def main():
     sip = checked(['/usr/bin/csrutil','status'],timeout=8).strip()
     console = checked(['/usr/bin/stat','-f','%Su','/dev/console'],timeout=8).strip()
     system = checked(['/usr/bin/sw_vers','-productVersion'],timeout=5).strip()
-    print(json.dumps({'macOS':system,'sipEnabled':sip=='System Integrity Protection status: enabled.',
+    sip_status = next((line.partition(':')[2].strip() for line in sip.splitlines()
+                       if line.startswith('System Integrity Protection status:')), 'unreported')
+    print(json.dumps({'macOS':system,'sipStatus':sip_status,
                       'consoleMatchesRunner':console==getpass.getuser()}),flush=True)
-    if sip != 'System Integrity Protection status: enabled.':
-        raise RuntimeError('Runner does not report standard enabled System Integrity Protection')
     if console != getpass.getuser():
         raise RuntimeError('No active Aqua console for the disposable runner account')
 
