@@ -133,6 +133,13 @@ case "lock":
     key(12, flags: [.maskControl, .maskCommand])
 case "wake":
     key(49)
+case "open-menu-bar":
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: systemSettings),
+          NSWorkspace.shared.open(url) else { exit(2) }
+    Thread.sleep(forTimeInterval: 1.1)
+    guard pressVisible(systemSettings, ["Menu Bar"], attempts: 9) else { exit(3) }
+case "open-control-center":
+    guard pressVisible(controlCenter, ["Control Center", "Control Centre"], attempts: 4) else { exit(1) }
 case "switch-to-test-account":
     guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
     exit(openUserSwitcher())

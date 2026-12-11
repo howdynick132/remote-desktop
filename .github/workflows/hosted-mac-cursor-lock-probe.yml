@@ -1,8 +1,8 @@
-name: Disposable Mac cursor-lock preflight
+name: Disposable Mac account-switch visual probe
 
 on:
   push:
-    branches: [codex/rd-mac-lock-hosted]
+    branches: [codex/rd-mac-lock-visual]
   workflow_dispatch:
 
 permissions:
@@ -10,20 +10,21 @@ permissions:
 
 jobs:
   guest-preflight:
-    runs-on: macos-26
-    timeout-minutes: 13
+    runs-on: xcode-27
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Verify actual macOS runner context and native ScreenCaptureKit readiness
+      - name: Inspect stock Menu Bar settings and lock screen
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
-          RD_QA_FRESH_ACCOUNT_DRIVER: '1'
-        run: python probe-mac-lock/hosted-mac-preflight.py
+        run: python3 probe-mac-lock/hosted-mac-visual.py
+      - name: Save encrypted disposable UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-disposable-mac-ui
+          path: ${{ runner.temp }}/rd-visual-artifact/*.png.p7m
+          retention-days: 1
+          if-no-files-found: warn
