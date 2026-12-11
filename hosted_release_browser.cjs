@@ -126,6 +126,30 @@ async function waitFast(page, hidden=true) {
   }, hidden, {timeout:65000});
 }
 
+async function hiddenFastFrames(page, point) {
+  const deadline=Date.now()+6500;
+  let previous=-1;
+  let count=0;
+  let peakNeutral=0;
+  let peakOutliers=0;
+  while(Date.now()<deadline && count<9) {
+    const frames=await page.evaluate(()=>window.bridgeDiagnostics?.().frames);
+    if(frames!==previous) {
+      previous=frames;
+      const pixels=await findPointerInDecodedFrame(page,point).catch(()=>null);
+      if(pixels?.fixturePixels>=130) {
+        peakNeutral=Math.max(peakNeutral,pixels.neutral);
+        peakOutliers=Math.max(peakOutliers,46*46-pixels.colored);
+        count++;
+      }
+    }
+    await sleep(110);
+  }
+  assert(count>=6,'Did not receive enough fresh hidden crops');
+  assert(peakNeutral===0&&peakOutliers<20,'Hidden WGC cursor pixels leaked: '+JSON.stringify({count,peakNeutral,peakOutliers}));
+  return {count,peakNeutral,peakOutliers};
+}
+
 async function exclusiveFrames(page) {
   const exe=process.env.RD_EXCLUSIVE_TRIAL;
   if(!exe) return {available:false,reason:'Exclusive fixture was not provisioned'};
@@ -229,7 +253,39 @@ async function hiddenVncFrame(page, point) {
     await waitFast(page);
     const start=await findPointerInDecodedFrame(page,point);
     assert(start?.fixturePixels>=130 && start.neutral===0 && start.colored===46*46);
-    console.log('PASS released 0.5.34 produced a hidden WGC frame before any transition.');
+    console.log('PASS released 0.5.36 produced a hidden WGC frame before any transition.');
+
+    const cursorOption=page.locator('#hide-host-cursor');
+    assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+    const borderless=await hiddenFastFrames(page,point);
+    point=await surfaceCommand('windowed','text');
+    const windowed=await hiddenFastFrames(page,point);
+    point=await surfaceCommand('fullscreen','resize');
+    const restored=await hiddenFastFrames(page,point);
+    assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+    console.log('PASS native borderless-fullscreen to windowed and back under hidden WGC',JSON.stringify({borderless,windowed,restored}));
+
+    const originalSocket=firstFastUrl;
+    assert(originalSocket,'Initial fast socket URL was not observed');
+    const manualReconnect=page.waitForEvent('websocket',{predicate:socket=>socket.url().includes('/stream/api/host/stream'),timeout:65000});
+    await page.locator('#reconnect').click();
+    await manualReconnect;
+    await waitFast(page);
+    const reconnected=await hiddenFastFrames(page,point);
+    await page.reload();
+    await waitFast(page);
+    const reloaded=await hiddenFastFrames(page,point);
+    assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+    console.log('PASS manual reconnect and full viewer reload retain cursor exclusion',JSON.stringify({reconnected,reloaded}));
+
+    await page.locator('#fullscreen').click();
+    await page.waitForFunction(()=>Boolean(document.fullscreenElement),{},{timeout:8000});
+    const fullscreenViewer=await hiddenFastFrames(page,point);
+    await page.evaluate(()=>document.exitFullscreen());
+    await page.waitForFunction(()=>!document.fullscreenElement,{},{timeout:8000});
+    const windowedViewer=await hiddenFastFrames(page,point);
+    assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+    console.log('PASS actual Chrome fullscreen and exit retain hidden stream',JSON.stringify({fullscreenViewer,windowedViewer}));
 
     const dpiReceipt=path.join(directory,'display-scale');
     const originalDpi=point.actualDpi;
@@ -302,6 +358,7 @@ async function hiddenVncFrame(page, point) {
       assert(response.ok(),'could not set isolated signaling test state');
       return response.json();
     }
+    let fallbackPassed=false;
     try {
       const interrupted=await signal(true);
       assert.equal(interrupted.hadLiveFastSocket,true,'the test did not close an actual fast WebSocket');
@@ -312,7 +369,8 @@ async function hiddenVncFrame(page, point) {
       const vncFrame=await hiddenVncFrame(page,point);
       assert.equal(vncFrame.overlayVisible,false);
       assert(vncFrame.outliers<20,'cursor pixels leaked into an unlocked VNC fallback frame');
-      console.log('PASS real hidden VNC fallback on the unlocked desktop.');
+      fallbackPassed=true;
+      console.log('PASS real hidden VNC fallback on the unlocked desktop',JSON.stringify(vncFrame));
     } catch(error) {
       if(error.message.includes('cursor pixels leaked'))throw error;
       console.log('Signaling outage probe diagnostics',JSON.stringify({stageError:error.message,
@@ -321,7 +379,8 @@ async function hiddenVncFrame(page, point) {
       await signal(false);
     }
     await waitFast(page);
-    console.log('Fast WGC camera recovered after the real production WebSocket disruption.');
+    const recovered=await hiddenFastFrames(page,point);
+    console.log('PASS hidden WGC recovered after the real production WebSocket disruption',JSON.stringify(recovered));
 
     point=await surfaceCommand('fullscreen','arrow');
     const retired=firstFastUrl;
@@ -382,12 +441,14 @@ async function hiddenVncFrame(page, point) {
       const visibleExclusive=await exclusiveFrames(page);
       await changeMode(true);
       const hiddenExclusive=await exclusiveFrames(page);
+      point=await surfaceCommand('windowed','cross');
+      const separateWindowed=await hiddenFastFrames(page,point);
       point=await surfaceCommand('fullscreen');
       if(visibleExclusive.available && visibleExclusive.peakNeutral>=8 && hiddenExclusive.available) {
         assert(hiddenExclusive.peakNeutral===0 && hiddenExclusive.peakNonBackground<20);
-        console.log('PASS explicit DXGI exclusive fullscreen Chrome comparison',JSON.stringify({visibleExclusive,hiddenExclusive}));
+        console.log('PASS explicit DXGI exclusive fullscreen Chrome comparison',JSON.stringify({visibleExclusive,hiddenExclusive,separateWindowed}));
       } else {
-        console.log('UNVERIFIED exclusive capture',JSON.stringify({visibleExclusive,hiddenExclusive}));
+        console.log('UNVERIFIED exclusive capture',JSON.stringify({visibleExclusive,hiddenExclusive,separateWindowed}));
       }
     }
 
@@ -403,7 +464,8 @@ async function hiddenVncFrame(page, point) {
     assert(protectedFrame.outliers>600,'old fullscreen fixture persisted after real lock');
     assert(openedVnc.length>0 && openedVnc.every(Boolean));
     assert.equal(await page.locator('#hide-host-cursor').getAttribute('aria-checked'),'true');
-    console.log('PASS actual Windows lock handed the same Chrome tab from hidden WGC to fresh locked-desktop VNC.')
+    console.log('PASS actual Windows lock handed the same Chrome tab from hidden WGC to fresh locked-desktop VNC.');
+    assert(fallbackPassed,'Unlocked fallback was not verified');
   } catch (error) {
     if (surfaceErrors) console.error(surfaceErrors.replaceAll(directory,'[fixture directory]'));
     throw error;

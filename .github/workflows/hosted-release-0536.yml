@@ -1,0 +1,110 @@
+name: Released Windows 0.5.36 live transport and display check
+on:
+  push:
+    branches: [codex/rd-live-release-0536]
+permissions:
+  contents: read
+jobs:
+  chrome:
+    runs-on: windows-2025
+    timeout-minutes: 19
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 2
+        with:
+          ref: 5350bb7b1631ae544c4d225fffc6817fa2369c59
+          persist-credentials: false
+          path: source
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        timeout-minutes: 3
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        timeout-minutes: 3
+        with:
+          node-version: '24.20.0'
+      - name: Download and authenticate the exact public update archive
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'https://github.com/howdynick132/remote-desktop-updates/releases/download/v0.5.36'
+          $archive = Join-Path $env:RUNNER_TEMP 'RemoteDesktop-update.zip'
+          $envelope = Join-Path $env:RUNNER_TEMP 'rd-update.json'
+          Invoke-WebRequest -UseBasicParsing -TimeoutSec 35 -Uri "$release/RemoteDesktop-update.zip" -OutFile $archive
+          Invoke-WebRequest -UseBasicParsing -TimeoutSec 35 -Uri "$release/update.json" -OutFile $envelope
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne 'D932F9C618DC48CEE2A2B0A606B54A9DBB7F69266948D3BF307A330AA0F35EE0') { throw 'Wrong exact public payload' }
+          python -m venv "$env:RUNNER_TEMP/release-venv"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = "$env:RUNNER_TEMP/release-venv/Scripts/python.exe"
+          & $python -m pip install -r source/windows/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python hosted_release_extract.py $archive $envelope source/windows product/RemoteDesktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PREVNC_PROBE_PYTHON=$python" >> $env:GITHUB_ENV
+      - name: Provision the released and hash-pinned capture stack
+        timeout-minutes: 7
+        working-directory: product/RemoteDesktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-Content project.json -Raw | ConvertFrom-Json).version -ne '0.5.36') { throw 'Wrong Windows release' }
+          npm install --prefix "$env:RUNNER_TEMP\release-probe-js" playwright@1.53.2 --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path .venv -Target "$env:RUNNER_TEMP/release-venv" | Out-Null
+          .\scripts\install_novnc.ps1
+          .\scripts\install_streaming.ps1 -ProvisionOnly
+          if (!$? -or $LASTEXITCODE) { throw 'Media fixture provisioning failed' }
+          $locked = Get-Content vendor/streaming.lock.json -Raw | ConvertFrom-Json
+          $binary = 'vendor\sunshine\Sunshine\sunshine-cursor-excluded.exe'
+          if ((Get-FileHash -LiteralPath $binary).Hash -ne $locked.sunshine.cursor_excluded_sha256) { throw 'Wrong installed Sunshine variant' }
+          . .\setup.ps1
+          $SetupRoot = (Get-Location).Path
+          $lock = Get-Content config/setup.lock.json -Raw | ConvertFrom-Json
+          "RD_RELEASE_UVNC=$(Get-VerifiedDownload $lock.ultravnc)" >> $env:GITHUB_ENV
+          "RD_RELEASE_CURSOR_UVNC=$(Get-VerifiedDownload $lock.ultravnc_cursor_excluded)" >> $env:GITHUB_ENV
+          $conf = 'logs\runtime\sunshine.conf'
+          $lines = @(Get-Content -LiteralPath $conf | Where-Object { $_ -notmatch '^\s*(capture|encoder|min_log_level)\s*=' })
+          $lines += 'capture = wgc','encoder = software','min_log_level = info'
+          [IO.File]::WriteAllLines((Resolve-Path $conf).Path, [string[]]$lines)
+      - name: Build the optional native exclusive fullscreen fixture
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $tool = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$tool) { throw 'MSVC compiler unavailable' }
+          $dev = Join-Path $tool 'Common7\Tools\VsDevCmd.bat'
+          $cmd = Join-Path $env:RUNNER_TEMP 'rd-build-exclusive.cmd'
+          @(
+            '@echo off',
+            ('call "' + $dev + '" -arch=amd64 -no_logo'),
+            'if errorlevel 1 exit /b 1',
+            'cl.exe /nologo /EHsc /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\HostedExclusiveFixture.cpp" /Fe:"%RUNNER_TEMP%\HostedExclusiveFixture.exe" /Fo:"%RUNNER_TEMP%\HostedExclusiveFixture.obj" d3d11.lib dxgi.lib user32.lib',
+            'exit /b %errorlevel%'
+          ) | Set-Content -LiteralPath $cmd -Encoding ASCII
+          & cmd.exe /d /c $cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RD_EXCLUSIVE_TRIAL=$env:RUNNER_TEMP\HostedExclusiveFixture.exe" >> $env:GITHUB_ENV
+      - name: Real Chrome, fast/VNC transitions and native display
+        timeout-minutes: 9
+        working-directory: product/RemoteDesktop
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP\release-probe-js\node_modules"
+          node "$env:GITHUB_WORKSPACE\hosted_release_browser.cjs"
+          exit $LASTEXITCODE
+      - name: Filter Windows capture evidence
+        if: always()
+        timeout-minutes: 1
+        working-directory: product/RemoteDesktop
+        run: |
+          Get-Content logs/sunshine.log, logs/sunshine-process.log -ErrorAction SilentlyContinue |
+            Select-String -Pattern 'Capture size changed|Capture format changed|Found H\.264 encoder|Windows cursor exclusion was lost|DXGI_ERROR' |
+            Select-Object -Last 18
