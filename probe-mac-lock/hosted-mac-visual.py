@@ -64,8 +64,8 @@ def select_account(keyboard, env):
             time.sleep(1.1)
             encrypted_snapshot(stage, scratch, artifact)
 
-        def action(step, *labels):
-            return run_step(keyboard, step, *labels, env=env)
+        def action(step, *labels, timeout=24):
+            return run_step(keyboard, step, *labels, env=env, timeout=timeout)
 
         def click(*labels):
             return action('visual-click', *labels)
@@ -73,8 +73,23 @@ def select_account(keyboard, env):
         def choose_test_account():
             return click('Remote Desktop Cursor QA', TEST_ACCOUNT)
 
-        if not action('open-menu-bar'):
-            raise RuntimeError('The stock Menu Bar settings did not open')
+        preflight.checked(['/usr/bin/open', '-a', 'System Settings'],
+                          timeout=12, stage='Launch stock System Settings')
+        print('Opened System Settings through the standard application launcher.', flush=True)
+        time.sleep(3)
+        capture('00-system-settings-initial')
+        if not action('select-visible-menu-bar'):
+            settings_url = 'x-apple.systempreferences:com.apple.ControlCenter-Settings.extension'
+            try:
+                preflight.checked(['/usr/bin/open', settings_url], timeout=12, stage='Open Menu Bar pane URL')
+                print('Opened the stock Control Center Settings extension URL.', flush=True)
+            except RuntimeError as error:
+                print(str(error), flush=True)
+            time.sleep(3)
+            capture('00b-system-settings-pane-url')
+            if not action('select-visible-menu-bar') and not action('open-menu-bar', timeout=55):
+                capture('00c-system-settings-after-ax-fallback')
+                raise RuntimeError('The stock Menu Bar sidebar control did not open')
         capture('01-menu-bar')
         if action('scroll-menu-bar', 'bottom'):
             capture('02-direct-menu-bar-rows')

@@ -231,6 +231,11 @@ case "open-menu-bar":
           NSWorkspace.shared.open(url) else { exit(2) }
     Thread.sleep(forTimeInterval: 1.1)
     guard pressVisible(systemSettings, ["Menu Bar"], attempts: 9) else { exit(3) }
+case "select-visible-menu-bar":
+    let words = screenshotWords()
+    if words.contains(where: { $0.0 == "Menu Bar" && $0.1.minX > 0.4 && $0.1.midY > 0.8 }) { break }
+    guard let sidebar = words.first(where: { $0.0 == "Menu Bar" && $0.1.minX < 0.4 })?.1 else { exit(1) }
+    mouseClick(screenPoint(sidebar))
 case "open-control-center":
     if pressVisible(controlCenter, ["Control Center", "Control Centre"], attempts: 2) { break }
     key(8, flags: [.maskSecondaryFn])
