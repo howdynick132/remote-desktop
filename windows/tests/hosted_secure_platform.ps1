@@ -7,7 +7,8 @@ if ($Action -ne 'launch-uac' -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNE
 if ($Action -eq 'policy') {
     $policy = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     @{ enableLua = $policy.EnableLUA; secureDesktop = $policy.PromptOnSecureDesktop;
-       consent = $policy.ConsentPromptBehaviorAdmin; softwareSas = $policy.SoftwareSASGeneration;
+       consent = $policy.ConsentPromptBehaviorAdmin; consentUser = $policy.ConsentPromptBehaviorUser;
+       softwareSas = $policy.SoftwareSASGeneration;
        interactive = (Get-Process -Id $PID).SessionId } | ConvertTo-Json -Compress
 } elseif ($Action -eq 'strengthen-uac') {
     $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
@@ -24,13 +25,27 @@ if ($Action -eq 'policy') {
     }
     Set-LocalUser -SID $user.SID -Password (ConvertTo-SecureString $env:RD_PROBE_CONSOLE_PASSWORD -AsPlainText -Force)
 } elseif ($Action -eq 'start-uac') {
-    $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-    $taskArgs = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" -Action launch-uac -Helper "{1}" -StatePath "{2}"' -f $PSCommandPath, $Helper, $StatePath
-    $run = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::FromMinutes(2))
-    Register-ScheduledTask -TaskName $RunTask -Action $run -Principal $principal -Settings $settings | Out-Null
-    Start-ScheduledTask -TaskName $RunTask
+    if ($RunTask -notmatch '^rdUac[a-f0-9]{8}$' -or $env:RD_PROBE_UAC_PASSWORD.Length -lt 18) {
+        throw 'Missing distinctive disposable standard-user credentials.'
+    }
+    $password = ConvertTo-SecureString $env:RD_PROBE_UAC_PASSWORD -AsPlainText -Force
+    $account = New-LocalUser -Name $RunTask -Password $password -Description 'Disposable hosted Remote Desktop UAC fixture'
+    $users = Get-LocalGroup -SID 'S-1-5-32-545'
+    if (!(@(Get-LocalGroupMember -Group $users) | Where-Object { $_.SID -eq $account.SID })) {
+        Add-LocalGroupMember -Group $users -Member $account
+    }
+    $folder = Split-Path -Parent $StatePath
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    $script = Join-Path $folder 'hosted-consent.ps1'
+    $fixture = Join-Path $folder 'HostedCursorSecondApp.exe'
+    Copy-Item -LiteralPath $PSCommandPath -Destination $script
+    Copy-Item -LiteralPath $Helper -Destination $fixture
+    $access = '*' + $account.SID.Value + ':(OI)(CI)(M)'
+    & icacls.exe $folder /grant $access | Out-Null
+    if ($LASTEXITCODE) { throw 'Unable to give the disposable caller access to the fixture.' }
+    $credential = [Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$RunTask",$password)
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" -Action launch-uac -Helper "{1}" -StatePath "{2}"' -f $script, $fixture, $StatePath
+    Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $credential -WorkingDirectory $folder -ArgumentList $arguments -WindowStyle Hidden
 } elseif ($Action -eq 'launch-uac') {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -41,5 +56,7 @@ if ($Action -eq 'policy') {
     $consents = @(Get-Process -Name consent -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
     @{ prompt = $consents.Count -gt 0 } | ConvertTo-Json -Compress
 } else {
-    Unregister-ScheduledTask -TaskName $RunTask -Confirm:$false -ErrorAction SilentlyContinue
+    if ($RunTask -match '^rdUac[a-f0-9]{8}$') {
+        Remove-LocalUser -Name $RunTask -ErrorAction SilentlyContinue
+    }
 }

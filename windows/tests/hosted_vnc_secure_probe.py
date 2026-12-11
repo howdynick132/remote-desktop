@@ -47,6 +47,9 @@ async def main(candidate: Path):
     if test == "uac" and (policy["enableLua"] != 1 or policy["secureDesktop"] != 1):
         print("BLOCKED UAC: hosted console does not have active secure desktop protection; policy preserved.", flush=True)
         return 3
+    if test == "uac" and policy.get("consentUser") == 0:
+        print("BLOCKED UAC: hosted policy denies standard-user elevation; policy preserved.", flush=True)
+        return 3
     alphabet = string.ascii_letters + string.digits
     unlock_password = "Ab7!" + "".join(secrets.choice(alphabet) for _ in range(20))
     bridge_password = "".join(secrets.choice(alphabet) for _ in range(8))
@@ -78,11 +81,12 @@ async def main(candidate: Path):
         assert enabled["enableLua"] == 1 and enabled["secureDesktop"] == 1 and enabled["consent"] == 2
         print("Strengthened disposable runner policy from silent elevation to consent on secure desktop.", flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="rd-secure-probe-") as temp:
+    public_documents = Path(os.environ["PUBLIC"]) / "Documents" if test == "uac" else None
+    with tempfile.TemporaryDirectory(prefix="rd-secure-probe-", dir=public_documents) as temp:
         control = Path(temp) / "control"
         state_file = Path(temp) / "surface.json"
-        consent_file = Path(temp) / "consent.json"
-        task = "RemoteDesktopHostedUac-" + secrets.token_hex(4)
+        consent_file = Path(temp) / "consent-fixture/consent.json"
+        task = "rdUac" + secrets.token_hex(4)
         surface = subprocess.Popen(powershell("-File", str(TESTS / "hosted_cursor_surface.ps1"),
                                               str(control), str(state_file)))
         marker_states: Counter[str] = Counter()
@@ -136,9 +140,11 @@ async def main(candidate: Path):
             if test != "uac" or uac_started:
                 raise web.HTTPBadRequest()
             helper = Path(os.environ["RUNNER_TEMP"]) / "HostedCursorSecondApp.exe"
-            await asyncio.to_thread(platform, "start-uac", "-RunTask", task, "-Helper", str(helper),
-                                    "-StatePath", str(consent_file))
             uac_started = True
+            credential = "Az7!" + "".join(secrets.choice(alphabet) for _ in range(20))
+            await asyncio.to_thread(platform, "start-uac", "-RunTask", task, "-Helper", str(helper),
+                                    "-StatePath", str(consent_file),
+                                    environment={**os.environ, "RD_PROBE_UAC_PASSWORD": credential})
             return web.json_response({"requested": True})
 
         app.router.add_post("/__probe/surface", surface_change)
