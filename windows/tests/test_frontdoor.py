@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import ssl
+import time
 
 import pytest
 
@@ -9,6 +10,8 @@ from pre_vnc import frontdoor
 MAC = 'fixture.' + frontdoor.DOMAIN
 PC = 'r1-fixture.' + frontdoor.DOMAIN
 LOOPBACK = '127.0.0.1'
+# asyncio may run a scheduled callback up to one clock tick early.
+CLOCK_RESOLUTION = time.get_clock_info('monotonic').resolution
 
 
 def client_hello(host):
@@ -118,7 +121,7 @@ async def test_mac_retries_silent_backend_and_closes_all_attempts(reply_on_retry
         else:
             assert len(received) >= 2
             assert all(data == hello for data in received)
-            assert frontdoor.MAC_HANDSHAKE_BUDGET <= elapsed < 0.7
+            assert frontdoor.MAC_HANDSHAKE_BUDGET - CLOCK_RESOLUTION <= elapsed < 0.7
         await asyncio.wait_for(closed.wait(), 1)
 
 
@@ -147,4 +150,4 @@ async def test_unreachable_backend_respects_route_budget(host, monkeypatch):
     else:
         assert len(attempts) >= 2
         assert set(attempts) == {router.legacy_mac}
-        assert frontdoor.MAC_HANDSHAKE_BUDGET <= elapsed < 0.7
+        assert frontdoor.MAC_HANDSHAKE_BUDGET - CLOCK_RESOLUTION <= elapsed < 0.7
