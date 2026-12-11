@@ -97,7 +97,8 @@ def select_account(keyboard, env):
             raise RuntimeError('The Control Gallery did not expose its Fast User Switching control')
         capture('07-gallery-fast-user-switching')
         add_control = ('Add to Menu Bar', 'Add to Control Center', 'Add to Control Centre')
-        if not click(*add_control) and not action('choose-gallery-label', *add_control):
+        if (not action('drag-gallery-user-switch') and not click(*add_control)
+                and not action('choose-gallery-label', *add_control)):
             raise RuntimeError('The Fast User Switching choice had no available Add action')
         capture('08-control-added')
         click('Done')

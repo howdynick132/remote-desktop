@@ -30,6 +30,25 @@ func mouseClick(_ point: CGPoint) {
     }
 }
 
+func mouseDrag(from start: CGPoint, to end: CGPoint) {
+    CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+            mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.1)
+    CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
+            mouseCursorPosition: start, mouseButton: .left)?.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.15)
+    for step in 1...26 {
+        let distance = CGFloat(step) / 26
+        let point = CGPoint(x: start.x + (end.x - start.x) * distance,
+                            y: start.y + (end.y - start.y) * distance)
+        CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged,
+                mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
+            mouseCursorPosition: end, mouseButton: .left)?.post(tap: .cghidEventTap)
+}
+
 func screenshotWords() -> [(String, CGRect)] {
     let temporaryFile = FileManager.default.temporaryDirectory
         .appendingPathComponent("rd-visual-\(UUID().uuidString).png")
@@ -237,15 +256,29 @@ case "scroll-menu-bar":
         Thread.sleep(forTimeInterval: 0.12)
     }
 case "toggle-user-switch-checkbox":
-    guard let row = directUserSwitchingRow().first(where: { $0.0 == "Fast User Switching" })?.1,
-          row.minX > 0.42, row.minX < 0.49 else { exit(1) }
+    let words = screenshotWords()
+    guard let row = words.first(where: { $0.0.contains("Fast User Switching") })?.1,
+          row.minX > 0.42, row.minX < 0.49 else {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        guard display.width == 1024, display.height == 768,
+              words.contains(where: { $0.0 == "Menu Bar" || $0.0.contains("Text Input") }) else { exit(1) }
+        // Both pre-credential runner screenshots put this unchanged Settings checkbox here.
+        mouseClick(CGPoint(x: display.minX + 415, y: display.minY + 415))
+        break
+    }
     // The 26.7.2 Settings screenshot places the separate checkbox 43 px left of the row text.
     mouseClick(screenPoint(CGRect(x: row.minX - 43.0 / 1024, y: row.midY, width: 0, height: 0)))
 case "open-user-switch-display-popup":
     let words = directUserSwitchingRow()
     guard let row = words.first(where: { $0.0 == "Fast User Switching" })?.1,
           let icon = words.first(where: { $0.0 == "Icon" && abs($0.1.midY - row.midY) < 0.018 })?.1,
-          icon.maxX > 0.75, icon.maxX < 0.82 else { exit(1) }
+          icon.maxX > 0.75, icon.maxX < 0.82 else {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        guard display.width == 1024, display.height == 768,
+              visibleLabel(["Menu Bar", "Text Input"]) != nil else { exit(1) }
+        mouseClick(CGPoint(x: display.minX + 830, y: display.minY + 415))
+        break
+    }
     // The screenshot shows the popup's button 22 px to the right of the Icon label.
     mouseClick(screenPoint(CGRect(x: icon.maxX + 22.0 / 1024, y: icon.midY, width: 0, height: 0)))
 case "choose-gallery-label":
@@ -256,6 +289,15 @@ case "choose-gallery-label":
         if let element = findControl(in: bundle, named: labels), clickLabeledElement(element) { exit(0) }
     }
     exit(1)
+case "drag-gallery-user-switch":
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let words = screenshotWords()
+    guard display.width == 1024, display.height == 768,
+          words.contains(where: { $0.0.contains("Fast User Switching") && $0.1.minX > 0.25 }),
+          words.contains(where: { $0.0 == "Done" }) else { exit(1) }
+    // The captured gallery shows the tile and calls out dragging controls into the menu bar.
+    mouseDrag(from: CGPoint(x: display.minX + 391, y: display.minY + 133),
+              to: CGPoint(x: display.minX + 740, y: display.minY + 15))
 case "menu-bar-switch":
     if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
     guard let box = visibleLabel(["Anka"]), box.midY > 0.94 else { exit(1) }
