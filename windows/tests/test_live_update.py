@@ -122,7 +122,9 @@ async def test_real_gateway_push_keeps_origin_cookie_and_old_build_on_bad_update
             assert response.headers['X-Bridge-Revision'] == revision
             original = await response.text()
             # Edit installed assets: running generation must remain immutable.
-            (tmp_path / 'web/desktop.html').write_text(original.replace('Remote Desktop', 'Updated Desktop'))
+            (tmp_path / 'web/desktop.html').write_text(
+                original.replace('Remote Desktop', 'Updated Desktop'), encoding='utf-8'
+            )
             assert 'Updated Desktop' not in await (await client.get(origin + '/desktop')).text()
             await manager.update()
             assert manager.port == int(origin.rsplit(':', 1)[1])
