@@ -430,10 +430,29 @@ func protectedVNCControls(expectedValue: NSNumber) -> (AXUIElement, AXUIElement?
         if role == kAXButtonRole, labels.contains("Done") { done.append(item) }
         elements.append(contentsOf: attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
     }
-    let toggles = namedSwitches.isEmpty ? switches.filter { item in
+    let rowCandidates = namedSwitches.isEmpty ? switches.filter { item in
         guard let label = toggleLabel, let box = accessibleFrame(item) else { return false }
         return abs(box.midY - label.midY) <= 8 && box.minX > label.maxX
     } : namedSwitches
+    var toggles = [AXUIElement]()
+    if done.count == 1, let finish = done.first, let finishFrame = accessibleFrame(finish) {
+        for item in rowCandidates {
+            var actions: CFArray?
+            guard let box = accessibleFrame(item), frame.contains(box),
+                  box.midX >= finishFrame.minX - 4, box.maxX <= finishFrame.maxX + 4,
+                  attribute(item, kAXValueAttribute) as? NSNumber == expectedValue,
+                  attribute(item, kAXEnabledAttribute) as? Bool == true,
+                  AXUIElementCopyActionNames(item, &actions) == .success,
+                  (actions as? [String])?.contains(kAXPressAction) == true else { continue }
+            if !toggles.contains(where: { other in
+                CFEqual(item, other)
+                    || (accessibleFrame(other) == box
+                        && attribute(other, kAXRoleAttribute) as? String == attribute(item, kAXRoleAttribute) as? String)
+            }) {
+                toggles.append(item)
+            }
+        }
+    }
     let secureFields = fields.filter { item in
         guard let label = passwordLabel, let box = accessibleFrame(item) else { return false }
         return abs(box.midY - label.midY) <= 8 && box.minX > label.maxX && frame.contains(box)
@@ -446,7 +465,7 @@ func protectedVNCControls(expectedValue: NSNumber) -> (AXUIElement, AXUIElement?
           }),
           attribute(toggle, kAXValueAttribute) as? NSNumber == expectedValue,
           attribute(toggle, kAXEnabledAttribute) as? Bool == true else {
-        print("Stock Options check heading \(onHeading), access popup \(accessPopup), VNC switch candidates \(toggles.count), secure field candidates \(secureFields.count), Done candidates \(done.count)")
+        print("Stock Options check heading \(onHeading), access popup \(accessPopup), same-row switches \(rowCandidates.count), verified modal switches \(toggles.count), secure field candidates \(secureFields.count), Done candidates \(done.count)")
         return nil
     }
     return (toggle, secureFields.count == 1 ? secureFields.first : nil, finish)
