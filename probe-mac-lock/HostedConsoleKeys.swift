@@ -161,6 +161,21 @@ func clickLabeledElement(_ element: AXUIElement) -> Bool {
 let accountLabels = ["Remote Desktop Cursor QA", "rdcursorqa"]
 let controlCenter = "com.apple.controlcenter"
 let systemSettings = "com.apple.systempreferences"
+
+func stockSharingPoints() -> (CGPoint, CGPoint)? {
+    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == systemSettings else { return nil }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    guard display.width == 1920, display.height == 1080 else { return nil }
+    let words = screenshotWords()
+    guard words.contains(where: { $0.0 == "File Sharing" }),
+          words.contains(where: { $0.0 == "Remote Management" }),
+          let row = words.first(where: { $0.0 == "Screen Sharing" })?.1 else { return nil }
+    let center = screenPoint(row)
+    guard abs(center.x - 934) < 30, abs(center.y - 413) < 22 else { return nil }
+    return (CGPoint(x: display.minX + 1246, y: center.y),
+            CGPoint(x: display.minX + 1277, y: center.y))
+}
+
 let keys: [Character: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,
     "c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,
     "4":21,"6":22,"5":23,"9":25,"7":26,"8":28,"0":29,"o":31,"u":32,"i":34,"p":35,
@@ -385,6 +400,14 @@ case "select-truncated-test-account":
 case "visual-click":
     let labels = Array(CommandLine.arguments.dropFirst(2))
     guard !labels.isEmpty, clickVisibleLabel(labels) else { exit(1) }
+case "stock-sharing-visible":
+    guard stockSharingPoints() != nil else { exit(1) }
+case "stock-sharing-toggle":
+    guard let (toggle, _) = stockSharingPoints() else { exit(1) }
+    mouseClick(toggle)
+case "stock-sharing-information":
+    guard let (_, information) = stockSharingPoints() else { exit(1) }
+    mouseClick(information)
 case "switch-to-test-account":
     guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
     exit(openUserSwitcher())

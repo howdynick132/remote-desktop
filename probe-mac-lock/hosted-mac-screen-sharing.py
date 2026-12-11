@@ -1,4 +1,4 @@
-"""Inspect the disposable guest's stock Screen Sharing path without starting it."""
+"""Inspect the disposable guest's stock Screen Sharing path behind a proven ingress filter."""
 
 import getpass
 from importlib.machinery import SourceFileLoader
@@ -63,14 +63,32 @@ def check_inert_listener(family, loopback, non_loopback):
         raise RuntimeError('Non-loopback connection to the inert probe was not filtered')
 
 
-def verify_firewall_guard():
+def listeners_exist():
+    result = inspect(['/usr/bin/sudo', '-n', '/usr/sbin/lsof', '-nP', '-iTCP:5900', '-sTCP:LISTEN'])
+    if result.returncode not in (0, 1) or result.stderr.strip():
+        raise RuntimeError('TCP listener state could not be proven')
+    return result.returncode == 0
+
+
+def release_stock_service():
+    admin('/bin/launchctl', 'disable', 'system/com.apple.screensharing')
+    status = inspect(['/usr/bin/sudo', '-n', '/bin/launchctl', 'bootout',
+                      'system/com.apple.screensharing'])
+    if status.returncode != 0 and listeners_exist():
+        raise RuntimeError('The disposable stock service did not stop')
+    if listeners_exist():
+        raise RuntimeError('The disposable endpoint remained active')
+    print('Verified the disposable stock endpoint is stopped.', flush=True)
+
+
+def verify_firewall_guard(guarded_action):
     top = admin('/sbin/pfctl', '-sr')
     rules = [line.strip() for line in top.splitlines()
              if line.strip() and not line.strip().startswith('scrub-anchor ')]
     print('Effective top-level filter rule types:', ', '.join(line.split()[0] for line in rules), flush=True)
     if rules != ['anchor "com.apple/*" all']:
         raise RuntimeError('The stock packet-filter hook is not the sole top-level filter rule')
-    if inspect(['/usr/sbin/lsof', '-nP', '-iTCP:5900', '-sTCP:LISTEN']).returncode == 0:
+    if listeners_exist():
         raise RuntimeError('TCP 5900 was already occupied')
     addresses = admin('/sbin/ifconfig', 'lo0')
     if TEST_V4 in addresses or TEST_V6 in addresses:
@@ -80,6 +98,7 @@ def verify_firewall_guard():
     added_v4 = False
     added_v6 = False
     installed = False
+    action_started = False
     try:
         admin('/sbin/pfctl', '-n', '-a', ANCHOR, '-f', '-', data=FILTER)
         state = admin('/sbin/pfctl', '-E', include_stderr=True)
@@ -104,7 +123,12 @@ def verify_firewall_guard():
         if any(counts.get(label, 0) <= 0 for label in ('rd-qa-v4', 'rd-qa-v6')):
             raise RuntimeError('The dual-stack guard rules did not record packet denials')
         print('Inert listener passed localhost reachability and active non-loopback IPv4/IPv6 denial.', flush=True)
+        action_started = True
+        guarded_action()
     finally:
+        if action_started:
+            # Leave the guard in place until disposable VM teardown if the endpoint cannot be closed.
+            release_stock_service()
         cleanup = []
         if added_v6:
             cleanup.append(('/sbin/ifconfig', 'lo0', 'inet6', TEST_V6, '-alias'))
@@ -119,6 +143,30 @@ def verify_firewall_guard():
                 admin(*command)
             except RuntimeError:
                 print('Disposable firewall cleanup reported a failure.', flush=True)
+
+
+def check_stock_protocol():
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(('127.0.0.1', 5900), timeout=2) as connection:
+                with connection.makefile('rb') as stream:
+                    banner = stream.read(12)
+                    if re.fullmatch(rb'RFB \d{3}\.\d{3}\n', banner) is None:
+                        raise RuntimeError('The stock service did not offer an RFB banner')
+                    connection.sendall(b'RFB 003.008\n')
+                    type_count = stream.read(1)
+                    if not type_count or not 1 <= type_count[0] <= 32:
+                        raise RuntimeError('The stock endpoint did not offer RFB authentication')
+                    types = list(stream.read(type_count[0]))
+                    if len(types) != type_count[0] or 1 in types:
+                        raise RuntimeError('The stock endpoint offered an invalid or unauthenticated session')
+                    print(json.dumps({'stockRfbHandshakeOnLoopback': True,
+                                      'authTypeCodes': types}), flush=True)
+                    return
+        except (ConnectionError, TimeoutError):
+            time.sleep(1)
+    raise RuntimeError('The stock endpoint did not become reachable over loopback')
 
 
 def main():
@@ -146,10 +194,6 @@ def main():
         'filterEnabled': 'Status: Enabled' in information.stdout,
         'stockFilterAnchorAvailable': rules.returncode == 0 and 'anchor "com.apple/*"' in rules.stdout,
     }), flush=True)
-    try:
-        verify_firewall_guard()
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
-        print(f'Disposable firewall guard did not pass: {error}', flush=True)
 
     loader = SourceFileLoader('rd_visual', str(PROBE/'hosted-mac-visual.py'))
     spec = spec_from_loader(loader.name, loader)
@@ -157,6 +201,8 @@ def main():
     loader.exec_module(visual)
     artifact = Path(os.environ['RUNNER_TEMP'])/'rd-sharing-artifact'
     artifact.mkdir()
+    if not inspect(['/usr/bin/sw_vers', '-productVersion']).stdout.startswith('15.'):
+        raise RuntimeError('This observed stock Settings layout requires disposable macOS 15')
     inspect(['/usr/bin/open', '-a', 'System Settings'])
     time.sleep(5)
     settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
@@ -164,9 +210,28 @@ def main():
           else 'Stock Sharing Settings launch failed', flush=True)
     with tempfile.TemporaryDirectory(prefix='rd-sharing-', dir=os.environ['RUNNER_TEMP']) as directory:
         scratch = Path(directory)
-        for attempt, delay in enumerate((5, 10, 15, 20), start=1):
-            time.sleep(delay)
-            visual.encrypted_snapshot(f'sharing-settings-{attempt}', scratch, artifact)
+        keyboard = visual.preflight.hosted_keyboard(scratch)
+        for _ in range(3):
+            if visual.run_step(keyboard, 'stock-sharing-visible', env=os.environ, timeout=12):
+                break
+            time.sleep(5)
+        else:
+            visual.encrypted_snapshot('sharing-window-unavailable', scratch, artifact)
+            raise RuntimeError('The stock Sharing Settings row could not be verified')
+
+        def verify_service():
+            if not visual.run_step(keyboard, 'stock-sharing-toggle', env=os.environ, timeout=12):
+                raise RuntimeError('The observed Screen Sharing switch was unavailable')
+            try:
+                check_stock_protocol()
+            except RuntimeError:
+                visual.encrypted_snapshot('stock-sharing-activation-blocker', scratch, artifact)
+                raise
+            if visual.run_step(keyboard, 'stock-sharing-information', env=os.environ, timeout=12):
+                time.sleep(2)
+                visual.encrypted_snapshot('stock-sharing-options', scratch, artifact)
+
+        verify_firewall_guard(verify_service)
 
 
 if __name__ == '__main__':

@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/hosted-mac-screen-sharing-probe.yml
       - probe-mac-lock/hosted-mac-screen-sharing.py
+      - probe-mac-lock/HostedConsoleKeys.swift
   workflow_dispatch:
 
 permissions:
@@ -14,12 +15,12 @@ permissions:
 jobs:
   stock-sharing-capability:
     runs-on: macos-15-intel
-    timeout-minutes: 3
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify disposable ingress confinement and inspect stock Sharing Settings
+      - name: Verify the guarded stock Sharing service on loopback
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
         run: python3 probe-mac-lock/hosted-mac-screen-sharing.py
