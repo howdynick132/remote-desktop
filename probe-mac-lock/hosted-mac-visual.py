@@ -79,7 +79,7 @@ def select_account(keyboard, env):
                 action('open-control-center')
             capture('02-stock-control-center')
             edit = ('Edit Controls', 'Edit Controls...', 'Edit Controls…')
-            if not click(*edit) and not action('choose-gallery-label', *edit):
+            if not action('click-stock-edit-controls') and not click(*edit) and not action('choose-gallery-label', *edit):
                 raise RuntimeError('The stock Control Center menu did not expose Edit Controls')
 
         if os.environ.get('RD_QA_USE_CONTROL_CENTER_MENU') == '1':

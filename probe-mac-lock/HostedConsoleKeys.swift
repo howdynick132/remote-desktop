@@ -260,6 +260,15 @@ case "click-control-center-icon":
     } else if display.width == 1920 && display.height == 1080 {
         mouseClick(CGPoint(x: display.minX + 1752, y: display.minY + 15))
     } else { exit(1) }
+case "click-stock-edit-controls":
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let words = screenshotWords()
+    let hasControlCenter = words.contains(where: {
+        ["Display", "Sound", "AirDrop", "Not Playing", "System recently"].contains($0.0) && $0.1.midX > 0.78
+    })
+    guard display.width == 1920, display.height == 1080, hasControlCenter else { exit(1) }
+    // Both captured Intel Control Center panels place the Edit Controls button at this point.
+    mouseClick(CGPoint(x: display.minX + 1760, y: display.minY + 542))
 case "scroll-menu-bar":
     let args = CommandLine.arguments.dropFirst(2)
     guard let direction = args.first, ["top", "bottom"].contains(direction),
@@ -314,8 +323,14 @@ case "choose-gallery-label":
     }
     exit(1)
 case "search-gallery-fast-switch":
-    guard let field = visibleLabel(["Search Controls"]) else { exit(1) }
-    mouseClick(screenPoint(field))
+    if let field = visibleLabel(["Search Controls"]) {
+        mouseClick(screenPoint(field))
+    } else {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        guard display.width == 1920, display.height == 1080,
+              visibleLabel(["All Controls", "Suggestions"]) != nil else { exit(1) }
+        mouseClick(CGPoint(x: display.minX + 710, y: display.minY + 80))
+    }
     key(0, flags: .maskCommand)
     for character in "fast user switching" {
         guard let code = keys[character] else { exit(1) }
