@@ -2,7 +2,7 @@ name: Disposable Mac cursor-lock preflight
 
 on:
   push:
-    branches: [codex/rd-mac-lock-hosted]
+    branches: [codex/rd-mac-lock-hosted-15]
   workflow_dispatch:
 
 permissions:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   guest-preflight:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 13
     steps:
       - uses: actions/checkout@v4
