@@ -8,6 +8,7 @@ const {chromium} = require('playwright');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const password = crypto.randomBytes(18).toString('hex');
+const sourceSettings = process.env.RD_SOURCE_SETTINGS === '1';
 
 function serverUrl(process) {
   return new Promise((resolve, reject) => {
@@ -253,7 +254,7 @@ async function hiddenVncFrame(page, point) {
     await waitFast(page);
     const start=await findPointerInDecodedFrame(page,point);
     assert(start?.fixturePixels>=130 && start.neutral===0 && start.colored===46*46);
-    console.log('PASS released 0.5.36 produced a hidden WGC frame before any transition.');
+    console.log('PASS '+(sourceSettings?'main source 5350bb7':'released 0.5.36')+' produced a hidden WGC frame before any transition.');
 
     const cursorOption=page.locator('#hide-host-cursor');
     assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
@@ -268,7 +269,9 @@ async function hiddenVncFrame(page, point) {
     const originalSocket=firstFastUrl;
     assert(originalSocket,'Initial fast socket URL was not observed');
     const manualReconnect=page.waitForEvent('websocket',{predicate:socket=>socket.url().includes('/stream/api/host/stream'),timeout:65000});
+    if(sourceSettings)await page.locator('#settings-button').click();
     await page.locator('#reconnect').click();
+    if(sourceSettings)await page.locator('#close-settings').click();
     await manualReconnect;
     await waitFast(page);
     const reconnected=await hiddenFastFrames(page,point);
@@ -281,11 +284,43 @@ async function hiddenVncFrame(page, point) {
     await page.locator('#fullscreen').click();
     await page.waitForFunction(()=>Boolean(document.fullscreenElement),{},{timeout:8000});
     const fullscreenViewer=await hiddenFastFrames(page,point);
+    if(sourceSettings){
+      await page.keyboard.press('Control+Shift+Space');
+      await page.waitForFunction(()=>document.getElementById('settings').open,{},{timeout:8000});
+      assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+      const modal=await hiddenFastFrames(page,point);
+      await page.locator('#close-settings').click();
+      console.log('PASS the real fullscreen Settings shortcut opens a modal without unmasking the host cursor',JSON.stringify(modal));
+    }
     await page.evaluate(()=>document.exitFullscreen());
     await page.waitForFunction(()=>!document.fullscreenElement,{},{timeout:8000});
     const windowedViewer=await hiddenFastFrames(page,point);
     assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
     console.log('PASS actual Chrome fullscreen and exit retain hidden stream',JSON.stringify({fullscreenViewer,windowedViewer}));
+
+    if(sourceSettings){
+      async function applyStreamSettings(resolution, latency, height){
+        await page.locator('#settings-button').click();
+        await page.locator('#cursor-settings').click();
+        assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+        await page.locator('#cursor-settings').click();
+        await page.locator('#resolution').selectOption(resolution);
+        await page.locator('#latency').selectOption(latency);
+        const rebuilt=page.waitForEvent('websocket',{predicate:socket=>socket.url().includes('/stream/api/host/stream'),timeout:65000});
+        await page.getByRole('button',{name:'Apply stream settings'}).click();
+        await rebuilt;
+        await waitFast(page);
+        await page.waitForFunction(expected=>{
+          const renderer=document.querySelector('.gaming-layer video, .gaming-layer canvas');
+          return (renderer?.videoHeight||renderer?.height)===expected;
+        },height,{timeout:15000});
+        assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+        return hiddenFastFrames(page,point);
+      }
+      const smooth720=await applyStreamSettings('720','smooth',720);
+      const low1080=await applyStreamSettings('1080','low',1080);
+      console.log('PASS changing actual stream dimensions and queue preferences preserves cursor exclusion',JSON.stringify({smooth720,low1080}));
+    }
 
     const dpiReceipt=path.join(directory,'display-scale');
     const originalDpi=point.actualDpi;
@@ -371,6 +406,16 @@ async function hiddenVncFrame(page, point) {
       assert(vncFrame.outliers<20,'cursor pixels leaked into an unlocked VNC fallback frame');
       fallbackPassed=true;
       console.log('PASS real hidden VNC fallback on the unlocked desktop',JSON.stringify(vncFrame));
+      if(sourceSettings){
+        await page.locator('#settings-button').click();
+        await page.locator('#cursor-settings').click();
+        assert.equal(await cursorOption.getAttribute('aria-checked'),'true');
+        const modalVnc=await hiddenVncFrame(page,point);
+        assert.equal(modalVnc.overlayVisible,false);
+        assert(modalVnc.outliers<20);
+        await page.locator('#close-settings').click();
+        console.log('PASS Settings does not unmask the cursor on live VNC fallback',JSON.stringify(modalVnc));
+      }
     } catch(error) {
       if(error.message.includes('cursor pixels leaked'))throw error;
       console.log('Signaling outage probe diagnostics',JSON.stringify({stageError:error.message,
@@ -432,8 +477,10 @@ async function hiddenVncFrame(page, point) {
     if(process.env.RD_EXCLUSIVE_TRIAL) {
       const cursorOption=page.locator('#hide-host-cursor');
       const changeMode=async hidden=>{
+        if(sourceSettings)await page.locator('#settings-button').click();
         if(!(await cursorOption.isVisible()))await page.locator('#cursor-settings').click();
         await cursorOption.click();
+        if(sourceSettings)await page.locator('#close-settings').click();
         await waitFast(page,hidden);
       };
       await changeMode(false);
