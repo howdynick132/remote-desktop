@@ -273,6 +273,7 @@ async function checkDesktopLock(page,streams) {
         report.checks.push({label:'Normal hosted login window remained locked after a wake key'});
         stage='checking whether normal hosted sign-in can continue';
         assert(process.env.RD_QA_HOSTED_LOGIN_FILE,'The hosted account could not prepare a verified temporary login credential');
+        await sendTestConsole('confirm-test-account-prompt');
       }
       stage='entering the disposable credential into the locked console';
       await sendTestConsole('unlock');

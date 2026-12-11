@@ -142,12 +142,11 @@ def fresh_account_driver(initial_console):
         checked([*sudo,'/usr/sbin/chown','-R',TEST_ACCOUNT+':staff',str(workspace)],timeout=20,
                 stage='Assign private probe payload to the fresh test user')
         key_env = dict(os.environ,RD_QA_INITIAL_CONSOLE=initial_console,RD_QA_HOSTED_LOGIN_FILE=str(initial_secret))
-        checked([str(keyboard),'lock'],timeout=12,env=key_env,stage='Open the normal hosted Lock Screen')
-        time.sleep(1.8)
-        checked([str(keyboard),'wake'],timeout=12,env=key_env,stage='Wake the hosted Lock Screen')
-        checked([str(keyboard),'select-test-account'],timeout=12,env=key_env,
-                stage='Select the visibly named test account at the normal Lock Screen')
-        time.sleep(0.8)
+        checked([str(keyboard),'switch-to-test-account'],timeout=27,env=key_env,
+                stage='Choose the named test account through unlocked macOS Fast User Switching')
+        print('Selected the visibly named test account from the unlocked Fast User Switching controls.',flush=True)
+        checked([str(keyboard),'confirm-test-account-prompt'],timeout=12,env=key_env,
+                stage='Verify the named test account is shown with a focused secure login field')
         checked([str(keyboard),'unlock'],timeout=12,env=key_env,
                 stage='Enter the verified test-account credential in the normal password field')
         expiration = time.monotonic()+30
