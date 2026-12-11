@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: ['uac']
+        test: ['lock']
     defaults:
       run:
         working-directory: windows

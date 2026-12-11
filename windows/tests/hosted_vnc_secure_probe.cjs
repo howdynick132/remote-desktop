@@ -5,7 +5,7 @@ const base = process.env.RD_PROBE_URL;
 const test = process.env.RD_PROBE_SECURE_TEST;
 const marker = [43, 104, 185];
 
-async function verifyUacCursorPixels(page) {
+async function verifySecureCursorPixels(page, stage) {
   const parked = {x:30,y:190};
   const targets = [{x:100,y:100},{x:190,y:100}];
   const regions = targets.map(({x,y}) => ({x:x-32,y:y-32,w:64,h:64}));
@@ -43,22 +43,31 @@ async function verifyUacCursorPixels(page) {
   async function move(point) {
     const sequence = await page.evaluate(() => window.secureCursorObservation.sequence);
     await page.mouse.move(geometry.x+point.x*geometry.scaleX, geometry.y+point.y*geometry.scaleY);
-    const ack = await page.waitForFunction(({point,sequence}) => {
-      return window.secureCursorObservation.positions.find(record => record.sequence>sequence &&
-        Math.abs(record.x-point.x)<=3 && Math.abs(record.y-point.y)<=3);
-    }, {point,sequence}, {timeout:8500});
-    const {x,y} = await ack.jsonValue();
-    return {x,y};
+    try {
+      const ack = await page.waitForFunction(({point,sequence}) => {
+        return window.secureCursorObservation.positions.find(record => record.sequence>sequence &&
+          Math.abs(record.x-point.x)<=3 && Math.abs(record.y-point.y)<=3);
+      }, {point,sequence}, {timeout:8500});
+      const {x,y} = await ack.jsonValue();
+      return {x,y};
+    } catch {
+      const observed = await page.evaluate(sequence => window.secureCursorObservation.positions
+        .filter(record => record.sequence > sequence).map(({x,y}) => ({x,y})),sequence);
+      throw new Error(`${stage} had no matching RFB PointerPos for ${JSON.stringify(point)}. Observed ${JSON.stringify(observed)}.`);
+    }
   }
   async function freshPixels() {
     const sequence = await page.evaluate(() => window.secureCursorObservation.request());
-    const proof = await page.waitForFunction(({regions,sequence}) => {
-      const draws = window.secureCursorObservation.draws;
-      return regions.every(region => draws.some(rect => rect.sequence>sequence &&
-        rect.x<=region.x && rect.y<=region.y &&
-        rect.x+rect.width>=region.x+region.w && rect.y+rect.height>=region.y+region.h));
-    }, {regions,sequence}, {timeout:8500});
-    assert(await proof.jsonValue());
+    try {
+      await page.waitForFunction(({regions,sequence}) => {
+        const draws = window.secureCursorObservation.draws;
+        return regions.every(region => draws.some(rect => rect.sequence>sequence &&
+          rect.x<=region.x && rect.y<=region.y &&
+          rect.x+rect.width>=region.x+region.w && rect.y+rect.height>=region.y+region.h));
+      }, {regions,sequence}, {timeout:8500});
+    } catch {
+      throw new Error(`${stage} did not send fresh pixel rectangles covering both control regions.`);
+    }
     return page.evaluate(async regions => {
       const active = window.secureCursorObservation.instance;
       await active._display.flush();
@@ -69,7 +78,7 @@ async function verifyUacCursorPixels(page) {
 
   await move(parked);
   const baseline = await freshPixels();
-  assert.deepEqual(await freshPixels(),baseline,'UAC corner control regions were not static');
+  assert.deepEqual(await freshPixels(),baseline,`${stage} corner control regions were not static`);
   const captures = [];
   for (const point of targets) {
     const ack = await move(point);
@@ -79,7 +88,8 @@ async function verifyUacCursorPixels(page) {
     assert.deepEqual(differences,[0,0],'fixed secure-desktop regions changed with host pointer position');
     captures.push({ack,changedChannels:differences});
   }
-  console.log('UAC cursor pixel control passed',JSON.stringify({regions, captures, acquisition:'fresh non-incremental RFB pixel rectangles'}));
+  console.log(`${stage} cursor pixel control passed`,
+    JSON.stringify({regions,captures,acquisition:'fresh non-incremental RFB pixel rectangles'}));
 }
 
 (async () => {
@@ -154,7 +164,7 @@ async function verifyUacCursorPixels(page) {
       await image(false);
       assert.equal(await overlay.isVisible(),false);
       console.log('Chrome rendered a changed UAC desktop image with host cursor mode still hidden.');
-      await verifyUacCursorPixels(page);
+      await verifySecureCursorPixels(page,'UAC');
       const afterSamples = await state();
       assert(afterSamples.console === 'unlocked' && afterSamples.consent.prompt);
       await canvas.focus();
@@ -171,6 +181,14 @@ async function verifyUacCursorPixels(page) {
       await image(false);
       assert.equal(await overlay.isVisible(),false);
       console.log('Chrome rendered a changed locked-desktop image with a verified hidden marker.');
+      let pixelFailure;
+      try {
+        await verifySecureCursorPixels(page,'Lock screen');
+        assert.equal((await state()).console,'locked');
+      } catch (error) {
+        pixelFailure = error;
+        console.log('Lock screen pixel check unresolved',error.message);
+      }
       let unlocked = null;
       for (let attempt = 0; attempt < 2 && !unlocked; attempt++) {
         await connected.waitFor();
@@ -194,6 +212,7 @@ async function verifyUacCursorPixels(page) {
       await connected.waitFor();
       await image(true);
       console.log('Normal Winlogon sign-in through Chrome unlocked the same console and restored fresh hidden video.');
+      if (pixelFailure) throw pixelFailure;
     }
     assert.equal(await page.locator('#cursor-settings').getAttribute('data-cursor-mode'),'host');
     assert.equal(await overlay.isVisible(),false);
