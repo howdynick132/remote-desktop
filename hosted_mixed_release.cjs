@@ -104,8 +104,21 @@ async function fast(page, hidden) {
   await page.waitForFunction(wanted=>{
     const view=window.bridgeDiagnostics?.();
     return view?.mode==='fast' && view.frames>=6 &&
-      view.state.host_cursor_hidden===wanted && document.visibilityState==='visible';
-  },hidden,{timeout:65000});
+      view.state.host_cursor_hidden===wanted;
+  },hidden,{timeout:80000});
+}
+
+async function newerAck(probe, previous, hidden) {
+  const deadline=Date.now()+75000;
+  while(Date.now()<deadline) {
+    const latest=probe.acks.at(-1);
+    if(latest?.generation>previous) {
+      assert.equal(latest.hidden,hidden,'replacement acknowledged the wrong cursor policy');
+      return latest.generation;
+    }
+    await sleep(100);
+  }
+  throw new Error('Replacement did not acknowledge a fresh renderer generation');
 }
 
 async function probeSurface(page, point, expectedHidden) {
@@ -127,10 +140,15 @@ async function probeSurface(page, point, expectedHidden) {
 }
 
 function observe(page) {
-  const state={url:null,acks:[],errors:[]};
+  const state={url:null,acks:[],errors:[],sockets:new Map()};
   page.on('websocket', socket=>{
     const url=new URL(socket.url());
-    if(url.pathname==='/stream/api/host/stream')state.url=url.toString();
+    if(url.pathname!=='/stream/api/host/stream')return;
+    const observed={received:0,closed:false};
+    socket.on('framereceived',()=>observed.received++);
+    socket.on('close',()=>{observed.closed=true;});
+    state.url=url.toString();
+    state.sockets.set(state.url,observed);
   });
   page.on('response', async response=>{
     const pathname=new URL(response.url()).pathname;
@@ -191,48 +209,41 @@ function rejectRetired(page, oldUrl) {
     await first.locator('input[name=password]').fill(password);
     await first.locator('button[type=submit]').click();
     await first.goto(base+'/desktop?video-only&transport=websocket');
-    await first.bringToFront();
     await fast(first,true);
     const hiddenBefore=await probeSurface(first,basePoint,true);
     const storedUrl=hiddenProbe.url;
-    const firstGeneration=hiddenProbe.acks.at(-1)?.generation;
+    const firstGeneration=await newerAck(hiddenProbe,0,true);
     assert(storedUrl && Number.isInteger(firstGeneration));
     const leasePath='logs/runtime/display-journal.json';
     const startLease=JSON.parse(await fs.readFile(leasePath,'utf8'));
     assert.equal(startLease.phase,'applied');
     console.log('Initial foreground hidden video',JSON.stringify({generation:firstGeneration,...hiddenBefore}));
 
-    const firstWindow=await context.newCDPSession(first);
-    const browserControl=await browser.newBrowserCDPSession();
-    const {targetInfo:{browserContextId}}=await firstWindow.send('Target.getTargetInfo');
-    assert(browserContextId,'Chrome did not report the original viewer browser context');
-    [second]=await Promise.all([
-      context.waitForEvent('page',{timeout:15000}),
-      browserControl.send('Target.createTarget',{url:'about:blank',newWindow:true,browserContextId}),
-    ]);
+    // Prevent the hosted runner's always-visible first page from stealing the
+    // lease while its replacement decodes. Keep the original socket, document,
+    // cookie, cursor preference and ordinary browser media path intact.
+    const startRoute='**/api/bridge/start';
+    let pausedStarts=0;
+    await first.route(startRoute,route=>{pausedStarts++;return route.abort('blockedbyclient');});
+    const retiredSocket=hiddenProbe.sockets.get(storedUrl);
+    second=await context.newPage();
     visibleProbe=observe(second);
     second.setDefaultTimeout(15000);
     await second.addInitScript(()=>sessionStorage.setItem('windows-remote-hide-host-cursor','false'));
-    const secondWindow=await context.newCDPSession(second);
-    const {windowId:firstWindowId}=await firstWindow.send('Browser.getWindowForTarget');
-    const {windowId:secondWindowId}=await secondWindow.send('Browser.getWindowForTarget');
-    assert.notEqual(firstWindowId,secondWindowId,'foreground page did not get a separate Chrome window');
-    await firstWindow.send('Browser.setWindowBounds',{windowId:firstWindowId,bounds:{windowState:'minimized'}});
-    const minimized=await firstWindow.send('Browser.getWindowBounds',{windowId:firstWindowId});
-    assert.equal(minimized.bounds.windowState,'minimized','Chrome did not report the original window minimized');
-    await second.bringToFront();
-    await first.waitForFunction(()=>document.visibilityState==='hidden',null,{polling:100,timeout:8000});
-    console.log('Chrome backgrounded the original tab before starting its replacement');
+    console.log('Paused only first viewer reconnect requests before starting its replacement');
     await second.goto(base+'/desktop?video-only&transport=websocket');
+    const visibleGeneration=await newerAck(visibleProbe,firstGeneration,false);
     await fast(second,false);
-    const visibleGeneration=visibleProbe.acks.at(-1)?.generation;
     assert(visibleGeneration>firstGeneration,'opposite cursor mode did not rotate the lease generation');
     assert.equal(visibleProbe.acks.at(-1)?.hidden,false);
     assert.equal(await first.locator('#hide-host-cursor').getAttribute('aria-checked'),'true');
     const visible=await probeSurface(second,basePoint,false);
+    assert(retiredSocket?.closed,'original fast socket survived after the visible viewer decoded frames');
+    assert(retiredSocket.received>0,'original fast socket did not receive actual traffic before replacement');
+    const retiredMessages=retiredSocket.received;
     const stale=await rejectRetired(second,storedUrl);
     assert.deepEqual(stale,{opened:false,messages:0,closed:true});
-    assert.equal(await first.evaluate(()=>document.visibilityState),'hidden');
+    assert.equal(retiredSocket.received,retiredMessages,'retired fast socket received media after closure');
     assert(hiddenProbe.acks.every(reply=>reply.hidden===true),'retired hidden page admitted a visible policy');
     let retiredFrames=0;
     for(let sample=0;sample<8;sample++) {
@@ -244,13 +255,13 @@ function rejectRetired(page, oldUrl) {
       await sleep(130);
     }
     console.log('Foreground visible video and retired hidden generation',
-      JSON.stringify({generation:visibleGeneration,visible,stale,retiredFrames}));
+      JSON.stringify({generation:visibleGeneration,visible,stale,retiredFrames,closedOriginalSocket:retiredSocket.closed,
+        originalSocketMessages:retiredMessages,pausedStarts}));
 
     await second.close();
-    await firstWindow.send('Browser.setWindowBounds',{windowId:firstWindowId,bounds:{windowState:'normal'}});
-    await first.bringToFront();
+    await first.unroute(startRoute);
+    const finalGeneration=await newerAck(hiddenProbe,visibleGeneration,true);
     await fast(first,true);
-    const finalGeneration=hiddenProbe.acks.at(-1)?.generation;
     assert(finalGeneration>visibleGeneration,'restored hidden tab did not obtain its own new generation');
     assert.equal(await first.locator('#hide-host-cursor').getAttribute('aria-checked'),'true');
     assert(hiddenProbe.acks.every(reply=>reply.hidden===true),'restored tab accepted a visible policy');

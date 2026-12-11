@@ -1,7 +1,7 @@
 name: Released Windows 0.5.34 opposite cursor modes in real Chrome
 on:
   push:
-    branches: [codex/rd-mixed-release-0534]
+    branches: [codex/rd-mixed-network-0534]
 permissions:
   contents: read
 jobs:
@@ -52,7 +52,7 @@ jobs:
           $lines = @(Get-Content -LiteralPath $conf | Where-Object { $_ -notmatch '^\s*(capture|encoder|min_log_level)\s*=' })
           $lines += 'capture = wgc','encoder = software','min_log_level = info'
           [IO.File]::WriteAllLines((Resolve-Path $conf).Path, [string[]]$lines)
-      - name: Real Chrome foreground mixed-viewer transition
+      - name: Real Chrome mixed-viewer transition with isolated reconnect requests
         timeout-minutes: 5
         working-directory: product/windows
         run: |
