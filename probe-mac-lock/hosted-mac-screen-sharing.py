@@ -337,7 +337,9 @@ def verify_ard_console(client_modules, keyboard, scratch, visual, artifact):
         try:
             async with asyncvnc.connect('127.0.0.1', port=5900, username=visual.TEST_ACCOUNT,
                                         password=password, opener=only_loopback) as viewer:
-                async def frame(path):
+                async def frame(path, wake=False):
+                    if wake:
+                        raise RuntimeError('The Apple credential observer does not send wake input')
                     image_module.fromarray(await asyncio.wait_for(viewer.screenshot(), timeout=22)).save(path)
 
                 await compare_viewer_frames(frame, image_module, original, desktop, keyboard,
@@ -362,16 +364,58 @@ def verify_ard_console(client_modules, keyboard, scratch, visual, artifact):
 async def compare_viewer_frames(capture, image_module, original, desktop, keyboard, scratch,
                                 visual, artifact, authentication):
     first = scratch/'ard-desktop.png'
+    second = scratch/'ard-locked.png'
+
+    def owner_class():
+        owner = Path('/dev/console').owner()
+        if owner == original:
+            return 'original-console-user'
+        if owner == 'root':
+            return 'root-loginwindow'
+        if owner == visual.TEST_ACCOUNT:
+            return 'disposable-test-user'
+        return 'other-console-owner'
+
+    def black_fraction(pixels):
+        return round(sum(max(value) <= 5 for value in pixels) / len(pixels), 3)
+
     await capture(first)
     local_pixels = sample_region(image_module, desktop)
     remote_pixels = sample_region(image_module, first)
     same_desktop = agreement(local_pixels, remote_pixels)
-    owner_unchanged = Path('/dev/console').owner() == original
+    owner = owner_class()
     print(json.dumps({'stockFramebufferAuthenticated': authentication, 'sameDesktopSampleFraction': same_desktop,
-                      'physicalConsoleOwnerUnchanged': owner_unchanged}), flush=True)
+                      'consoleOwnerClass': owner, 'remoteBlackSampleFraction': black_fraction(remote_pixels)}),
+          flush=True)
     encrypt_file(visual, first, artifact)
-    if not owner_unchanged or len(set(local_pixels)) < 15 or same_desktop < 0.87:
-        raise ObservationError('The authenticated window could not be verified as the existing stock console')
+    if owner != 'original-console-user' or len(set(local_pixels)) < 15 or same_desktop < 0.87:
+        if authentication != 2:
+            raise ObservationError('The authenticated window could not be verified as the existing stock console')
+        matched = False
+        for attempt, delay in enumerate((2, 4, 6), start=1):
+            await asyncio.sleep(delay)
+            wake = attempt == 2 and black_fraction(remote_pixels) >= 0.98
+            await capture(second, wake=wake)
+            current = scratch/'retained-physical-console.png'
+            screenshot(current)
+            local_pixels = sample_region(image_module, current)
+            remote_pixels = sample_region(image_module, second)
+            owner = owner_class()
+            same_desktop = agreement(local_pixels, remote_pixels)
+            dark = black_fraction(remote_pixels)
+            print(json.dumps({'retainedViewerSample': attempt, 'ordinaryWakeKeySent': wake,
+                              'consoleOwnerClass': owner, 'remoteBlackSampleFraction': dark,
+                              'sameDesktopSampleFraction': same_desktop}), flush=True)
+            if owner == 'original-console-user' and len(set(local_pixels)) >= 15 and same_desktop >= 0.87:
+                matched = True
+                break
+            if dark < 0.98:
+                break
+        observed = scratch/'retained-stock-viewer-frame.png'
+        observed.write_bytes(second.read_bytes())
+        encrypt_file(visual, observed, artifact)
+        if not matched:
+            raise ObservationError('The retained stock viewer did not confirm the existing physical console')
 
     if not visual.run_step(keyboard, 'lock', env=os.environ, timeout=8):
         raise ObservationError('The standard disposable Lock Screen shortcut was unavailable')
@@ -384,7 +428,6 @@ async def compare_viewer_frames(capture, image_module, original, desktop, keyboa
         raise ObservationError('The disposable console never entered the normal OS lock')
     local_lock = scratch/'local-loginwindow.png'
     screenshot(local_lock)
-    second = scratch/'ard-locked.png'
     await capture(second)
     local_locked = sample_region(image_module, local_lock)
     same_lock = agreement(local_locked, sample_region(image_module, second))
@@ -448,7 +491,10 @@ def protected_vnc_worker():
                          factory_class=StockPasswordFactory) as viewer:
             viewer.captureScreen(sys.argv[2])
             print('authenticated-frame', flush=True)
-            if sys.stdin.readline(12) == 'capture\n':
+            while (command := sys.stdin.readline(20)) in ('capture\n', 'wake-capture\n'):
+                if command == 'wake-capture\n':
+                    viewer.keyPress('shift')
+                    time.sleep(1)
                 viewer.captureScreen(sys.argv[3])
                 print('second-frame', flush=True)
         return 0
@@ -509,10 +555,10 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact)
         viewer.stdin.write((password+'\n').encode())
         password = ''
 
-        async def capture(path):
+        async def capture(path, wake=False):
             expected = b'authenticated-frame' if path == first else b'second-frame'
             if path == second:
-                viewer.stdin.write(b'capture\n')
+                viewer.stdin.write(b'wake-capture\n' if wake else b'capture\n')
             deadline = time.monotonic() + 22
             stages = (
                 b'Stock type 2 appeared in the viewer offer.',
