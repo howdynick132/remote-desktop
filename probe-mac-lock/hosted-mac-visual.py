@@ -21,11 +21,15 @@ loader.exec_module(preflight)
 TEST_ACCOUNT = preflight.TEST_ACCOUNT
 
 
-def run_step(keyboard, step, *, timeout=22):
-    result = subprocess.run([str(keyboard), step], timeout=timeout,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(f'{step} status {result.returncode}', flush=True)
-    return result.returncode
+def run_step(keyboard, step, *labels, timeout=24):
+    try:
+        result = subprocess.run([str(keyboard), step, *labels], timeout=timeout,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f'{step} {", ".join(labels)} status {result.returncode}', flush=True)
+        return result.returncode
+    except subprocess.TimeoutExpired:
+        print(f'{step} timed out after {timeout}s', flush=True)
+        return 1
 
 
 def encrypted_snapshot(stage, scratch, artifact):
@@ -72,15 +76,29 @@ def main():
         run_step(keyboard, 'open-menu-bar')
         time.sleep(1)
         encrypted_snapshot('01-menu-bar', scratch, artifact)
-        run_step(keyboard, 'open-control-center')
-        time.sleep(1)
-        encrypted_snapshot('02-control-center', scratch, artifact)
-        run_step(keyboard, 'lock')
-        time.sleep(4)
-        encrypted_snapshot('03-locked', scratch, artifact)
-        run_step(keyboard, 'wake')
-        time.sleep(1)
-        encrypted_snapshot('04-awake', scratch, artifact)
+        def capture(stage):
+            time.sleep(1.1)
+            encrypted_snapshot(stage, scratch, artifact)
+
+        if run_step(keyboard, 'visual-click', 'Add Controls…', 'Add Controls...', 'Add Controls'):
+            return
+        capture('02-control-gallery')
+        if run_step(keyboard, 'visual-click', 'Fast User Switching'):
+            return
+        capture('03-fast-user-switching')
+        if run_step(keyboard, 'visual-click', 'Add to Control Center', 'Add to Control Centre'):
+            return
+        capture('04-control-added')
+        run_step(keyboard, 'visual-click', 'Done')
+        if run_step(keyboard, 'click-control-center-icon'):
+            run_step(keyboard, 'open-control-center')
+        capture('05-control-center')
+        if run_step(keyboard, 'visual-click', 'Fast User Switching', 'User Switching'):
+            return
+        capture('06-account-picker')
+        if run_step(keyboard, 'visual-click', 'Remote Desktop Cursor QA', TEST_ACCOUNT):
+            return
+        capture('07-test-account-password-prompt')
 
 
 if __name__ == '__main__':

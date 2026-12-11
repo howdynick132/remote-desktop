@@ -1,6 +1,7 @@
 import CoreGraphics
 import AppKit
 import Foundation
+import Vision
 
 let environment = ProcessInfo.processInfo.environment
 guard environment["GITHUB_ACTIONS"] == "true", environment["RD_QA_DISPOSABLE"] == "github-hosted",
@@ -18,6 +19,54 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
         }
     }
     Thread.sleep(forTimeInterval: 0.045)
+}
+
+func mouseClick(_ point: CGPoint) {
+    for eventType in [CGEventType.leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: source, mouseType: eventType, mouseCursorPosition: point,
+                mouseButton: .left)?.post(tap: .cghidEventTap)
+    }
+}
+
+func screenshotWords() -> [(String, CGRect)] {
+    let temporaryFile = FileManager.default.temporaryDirectory
+        .appendingPathComponent("rd-visual-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: temporaryFile) }
+    let capture = Process()
+    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    capture.arguments = ["-x", "-m", temporaryFile.path]
+    capture.standardOutput = FileHandle.nullDevice
+    capture.standardError = FileHandle.nullDevice
+    guard (try? capture.run()) != nil else { return [] }
+    let deadline = Date().addingTimeInterval(3)
+    while capture.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    if capture.isRunning {
+        capture.terminate()
+        return []
+    }
+    guard capture.terminationStatus == 0 else { return [] }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["en-US"]
+    let image = VNImageRequestHandler(url: temporaryFile)
+    guard (try? image.perform([request])) != nil else { return [] }
+    return (request.results ?? []).compactMap { item in
+        guard let text = item.topCandidates(1).first, text.confidence >= 0.7 else { return nil }
+        return (text.string, item.boundingBox)
+    }
+}
+
+func visibleLabel(_ labels: [String]) -> CGRect? {
+    let labels = Set(labels.map { $0.lowercased() })
+    return screenshotWords().first { labels.contains($0.0.lowercased()) }?.1
+}
+
+func clickVisibleLabel(_ labels: [String]) -> Bool {
+    guard let box = visibleLabel(labels) else { return false }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    mouseClick(CGPoint(x: display.minX + box.midX * display.width,
+                       y: display.minY + (1 - box.midY) * display.height))
+    return true
 }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -69,10 +118,7 @@ func clickLabeledElement(_ element: AXUIElement) -> Bool {
     point.x += extent.width / 2
     point.y += extent.height / 2
     guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return false }
-    for eventType in [CGEventType.leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: source, mouseType: eventType, mouseCursorPosition: point,
-                mouseButton: .left)?.post(tap: .cghidEventTap)
-    }
+    mouseClick(point)
     return true
 }
 
@@ -132,14 +178,24 @@ case "preflight":
 case "lock":
     key(12, flags: [.maskControl, .maskCommand])
 case "wake":
-    key(49)
+    key(56, flags: [.maskShift])
 case "open-menu-bar":
     guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: systemSettings),
           NSWorkspace.shared.open(url) else { exit(2) }
     Thread.sleep(forTimeInterval: 1.1)
     guard pressVisible(systemSettings, ["Menu Bar"], attempts: 9) else { exit(3) }
 case "open-control-center":
-    guard pressVisible(controlCenter, ["Control Center", "Control Centre"], attempts: 4) else { exit(1) }
+    if pressVisible(controlCenter, ["Control Center", "Control Centre"], attempts: 2) { break }
+    key(8, flags: [.maskSecondaryFn])
+case "click-control-center-icon":
+    // The stock 1024×768 xcode-27 runner screenshot showed the icon at (854, 15).
+    let display = CGDisplayBounds(CGMainDisplayID())
+    guard display.width == 1024, display.height == 768,
+          visibleLabel(["Menu Bar", "System Settings"]) != nil else { exit(1) }
+    mouseClick(CGPoint(x: display.minX + 854, y: display.minY + 15))
+case "visual-click":
+    let labels = Array(CommandLine.arguments.dropFirst(2))
+    guard !labels.isEmpty, clickVisibleLabel(labels) else { exit(1) }
 case "switch-to-test-account":
     guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
     exit(openUserSwitcher())
