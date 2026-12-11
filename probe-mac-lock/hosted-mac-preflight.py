@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,38 @@ async def read_native(runtime, process):
             continue
         return {key:status.get(key) for key in ('ready','desktop','screenRecording','accessibility')}
     raise TimeoutError('No status from the exact native helper')
+
+
+def disposable_console_credential(private, account, python):
+    keyboard = private / 'hosted-console-keys'
+    checked(['xcrun','swiftc','-O',str(PROBE/'HostedConsoleKeys.swift'),'-o',str(keyboard)],timeout=40)
+    checked([str(keyboard),'preflight'],timeout=6)
+    if not account.startswith('runner'):
+        raise RuntimeError('Refusing to configure a temporary login credential for a non-runner account')
+    credential = ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz23456789') for _ in range(20))
+    secret_path = private / 'hosted-console-login'
+    with os.fdopen(os.open(secret_path,os.O_WRONLY | os.O_CREAT | os.O_EXCL,0o600),'w') as secret_file:
+        secret_file.write(credential)
+    setter = '''
+import pathlib,sys,pexpect
+guest=pathlib.Path(sys.argv[2]).read_text()
+try:
+    with pexpect.spawn('/usr/bin/sudo',['-n','/usr/bin/passwd',sys.argv[1]],timeout=10,encoding='utf-8',echo=False) as prompt:
+        prompt.expect('(?i)new password:')
+        prompt.sendline(guest)
+        prompt.expect('(?i)(retype|repeat|again)[^:]*:')
+        prompt.sendline(guest)
+        prompt.expect(pexpect.EOF)
+        prompt.close()
+        if prompt.exitstatus!=0 or prompt.signalstatus is not None:
+            raise RuntimeError('credential change did not succeed')
+except Exception:
+    print('Normal temporary password configuration did not complete in the hosted account.',file=sys.stderr)
+    sys.exit(1)
+'''
+    checked([str(python),'-c',setter,account,str(secret_path)],timeout=26)
+    print('Prepared a private, runner-only credential via the normal passwd prompt.',flush=True)
+    return keyboard, secret_path
 
 
 def main():
@@ -82,8 +115,14 @@ def main():
                      '-o',str(PROBE/'mac-cursor-fixture')],timeout=40)
             env = dict(os.environ,RD_QA_SOURCE=str(SOURCE),RD_QA_RUNTIME=str(private),
                        PLAYWRIGHT_MODULE=str(playwright/'node_modules'/'playwright'),
-                       RD_QA_NATIVE_DISPLAY_ONLY='1',RD_QA_LOCK_ONLY='1',RD_QA_HOSTED_PREFLIGHT_ONLY='1')
-            status = subprocess.run(['node','mac-live-cursor.cjs'],cwd=PROBE,env=env,timeout=85).returncode
+                       RD_QA_NATIVE_DISPLAY_ONLY='1',RD_QA_LOCK_ONLY='1')
+            if os.environ.get('RD_QA_RUN_HOSTED_LOCK')=='1':
+                checked([str(gateway_python),'-m','pip','--disable-pip-version-check','install','pexpect==4.9.0'],timeout=30)
+                keyboard, credential = disposable_console_credential(private,console,gateway_python)
+                env.update(RD_QA_HOSTED_CONSOLE=str(keyboard),RD_QA_HOSTED_LOGIN_FILE=str(credential),RD_QA_LOCK_WAIT_SECONDS='22')
+            else:
+                env['RD_QA_HOSTED_PREFLIGHT_ONLY']='1'
+            status = subprocess.run(['node','mac-live-cursor.cjs'],cwd=PROBE,env=env,timeout=145).returncode
             if status:
                 raise RuntimeError(f'Chrome native pixel probe exited with {status}')
         finally:

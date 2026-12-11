@@ -17,17 +17,22 @@ const nativeDisplayOnly = process.env.RD_QA_NATIVE_DISPLAY_ONLY === '1';
 const testLockPixels = process.env.RD_QA_LOCK_NO_FIXTURE !== '1';
 const guestForward = process.env.RD_QA_GUEST_NATIVE_PORT;
 const guestConsole = process.env.RD_QA_GUEST_CONSOLE_PYTHON;
+const hostedConsole = process.env.RD_QA_HOSTED_CONSOLE;
 if(guestForward && (!lockOnly || !nativeDisplayOnly || baseline || permissionOnly || (testLockPixels && !process.env.RD_QA_GUEST_FIXTURE_BIN))){
   throw Error('Use the separate guest lock-only probe without a host-side fixture or display lease.');
 }
 if(guestConsole && !guestForward){
   throw Error('Automated locking is only available against the disposable guest.');
 }
+if(hostedConsole && (guestForward || !lockOnly || !nativeDisplayOnly || process.env.GITHUB_ACTIONS!=='true' ||
+  process.env.RUNNER_OS!=='macOS' || process.env.RD_QA_DISPOSABLE!=='github-hosted')){
+  throw Error('Hosted lock verification requires a disposable GitHub runner without a display lease.');
+}
 const port = Number(process.env.RD_QA_PORT ?? 16281);
 const origin = `http://127.0.0.1:${port}`;
 const password = randomBytes(36).toString('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const report = {source: guestForward ? 'disposable macOS guest native ScreenCaptureKit over SSH loopback, real Chrome viewer' : permissionOnly ? 'real Mac host readiness, headless Chrome viewer' : nativeDisplayOnly ?
+const report = {source: hostedConsole ? 'disposable hosted macOS native ScreenCaptureKit, real Chrome viewer' : guestForward ? 'disposable macOS guest native ScreenCaptureKit over SSH loopback, real Chrome viewer' : permissionOnly ? 'real Mac host readiness, headless Chrome viewer' : nativeDisplayOnly ?
   'real Mac native capture of the physical desktop, headless Chrome viewer' :
   'real Mac native capture and temporary display, headless Chrome viewer', baseline, checks: []};
 let stage = 'starting';
@@ -226,17 +231,19 @@ async function checkDesktopLock(page,streams) {
     catch {return null;}
   };
   const lockWait=Number(process.env.RD_QA_LOCK_WAIT_SECONDS ?? 75);
-  const sendGuestConsole=async action=>{
+  const sendTestConsole=async action=>{
     try {
-      await promisify(execFile)(guestConsole,[path.join(dir,'mac-guest-console.py'),action],{timeout:16000,maxBuffer:16384});
-    } catch {throw Error(`Disposable guest console did not complete ${action}`);}
+      const args=hostedConsole?[action]:[path.join(dir,'mac-guest-console.py'),action];
+      await promisify(execFile)(hostedConsole||guestConsole,args,{timeout:16000,maxBuffer:16384});
+    } catch {throw Error(`Disposable test console did not complete ${action}`);}
   };
+  const automaticConsole=Boolean(hostedConsole||guestConsole);
   let framesWhileLocked;
   const countVideoPackets=()=>streams.reduce((total,stream)=>total+stream.videoPackets,0);
   try{
-    if(guestConsole){
-      stage='locking the disposable macOS guest through its virtual keyboard';
-      await sendGuestConsole('lock');
+    if(automaticConsole){
+      stage='locking the disposable macOS console through normal keyboard input';
+      await sendTestConsole('lock');
     }else if(guestForward){
       console.log('Guest lock test is ready. Lock and unlock only the disposable VM console.');
     }else{
@@ -246,7 +253,7 @@ async function checkDesktopLock(page,streams) {
     stage='Mac lock event detected and checking that the canvas is hidden';
     await page.waitForFunction(()=>document.querySelector('#video').hidden,null,{timeout:5000});
     framesWhileLocked=await page.evaluate(()=>window.cursorProbeDrawCount ?? 0);
-    if(guestConsole){
+    if(automaticConsole){
       const videoPacketsWhileLocked=countVideoPackets();
       await sleep(5000);
       assert.equal((await status())?.desktop,false);
@@ -257,8 +264,16 @@ async function checkDesktopLock(page,streams) {
         lockedIntervalMs:5000,additionalFrames:0,additionalVideoPackets:0});
     }
   }finally{
-    if(guestConsole && (await status())?.desktop===false){
-      await sendGuestConsole('unlock');
+    if(automaticConsole && (await status())?.desktop===false){
+      if(hostedConsole){
+        stage='confirming that the hosted login window remains locked after wake';
+        await sendTestConsole('wake');
+        await sleep(900);
+        assert.equal((await status())?.desktop,false,'Hosted console stopped being locked before entering the test credential');
+        report.checks.push({label:'Normal hosted login window remained locked after a wake key'});
+      }
+      stage='entering the disposable credential into the locked console';
+      await sendTestConsole('unlock');
     }
   }
   stage='waiting for local Mac unlock';
