@@ -1,6 +1,7 @@
 """Inspect the disposable guest's stock Screen Sharing path behind a proven ingress filter."""
 
 import asyncio
+from contextlib import contextmanager
 import getpass
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -236,6 +237,38 @@ class ObservationError(RuntimeError):
     pass
 
 
+def group_membership(username, group):
+    result = inspect(['/usr/sbin/dseditgroup', '-o', 'checkmember', '-n', '/Local/Default',
+                      '-m', username, group], timeout=8)
+    response = re.match(r'\s*(yes|no)\b', result.stdout, re.IGNORECASE)
+    if not response:
+        raise RuntimeError('The disposable local group membership could not be verified')
+    return response[1].lower() == 'yes'
+
+
+@contextmanager
+def existing_stock_acl_for(username):
+    group = 'com.apple.access_screensharing'
+    record = inspect(['/usr/bin/dscl', '.', '-read', f'/Groups/{group}', 'RecordName'], timeout=8)
+    if record.returncode or f'RecordName: {group}' not in record.stdout:
+        raise RuntimeError('The disposable guest did not expose an existing stock Screen Sharing access group')
+    if username != 'rdcursorqa' or group_membership(username, 'admin') or group_membership(username, group):
+        raise RuntimeError('The fresh standard account did not match the scoped stock ACL prerequisite')
+    try:
+        admin('/usr/sbin/dseditgroup', '-o', 'edit', '-n', '/Local/Default', '-a', username, '-t', 'user', group)
+        if not group_membership(username, group) or group_membership(username, 'admin'):
+            raise RuntimeError('The disposable ACL did not admit only the standard test user as intended')
+        print('Verified temporary stock Screen Sharing ACL membership for only the fresh standard test account.',
+              flush=True)
+        yield
+    finally:
+        if group_membership(username, group):
+            admin('/usr/sbin/dseditgroup', '-o', 'edit', '-n', '/Local/Default', '-d', username, '-t', 'user', group)
+        if group_membership(username, group):
+            raise RuntimeError('The disposable stock ACL membership did not clear')
+        print('Verified no temporary standard test-account membership remains in the stock ACL.', flush=True)
+
+
 class AppleOnlyWriter:
     def __init__(self, writer):
         self.writer = writer
@@ -296,7 +329,8 @@ def verify_ard_console(client_modules, keyboard, scratch, visual, artifact):
                     pass
 
     try:
-        asyncio.run(asyncio.wait_for(compare_console(), timeout=85))
+        with existing_stock_acl_for(visual.TEST_ACCOUNT):
+            asyncio.run(asyncio.wait_for(compare_console(), timeout=85))
     except ObservationError:
         raise
     except Exception as error:
@@ -416,6 +450,7 @@ def main():
                 time.sleep(2)
                 exact_stock_control(keyboard, 'stock-sharing-access-state')
                 visual.encrypted_snapshot('stock-sharing-options', scratch, artifact)
+                exact_stock_control(keyboard, 'stock-sharing-close-information')
             else:
                 visual.encrypted_snapshot('stock-sharing-active', scratch, artifact)
             if ard:

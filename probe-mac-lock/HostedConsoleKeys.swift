@@ -346,8 +346,16 @@ func openVerifiedStockSharingInformation() -> Bool {
         }
         if buttons.count == 1, let info = buttons.first { return press(info) }
     }
-    print("The on switch did not have an identifiable, enabled stock Info button in its row.")
-    return false
+    let display = CGDisplayBounds(CGMainDisplayID())
+    let x = (toggleFrame.midX - display.minX) / display.width
+    let y = (toggleFrame.midY - display.minY) / display.height
+    guard abs(x - 1245.0 / 1920) < 0.006, abs(y - 413.0 / 1080) < 0.008 else {
+        print("The on switch did not have an identifiable, enabled stock Info button in its row.")
+        return false
+    }
+    // The verified macOS 15 Sharing pane shows this stock Info button directly right of that exact switch.
+    mouseClick(CGPoint(x: display.minX + display.width * (1277.0 / 1920), y: toggleFrame.midY))
+    return true
 }
 
 func describeStockSharingAccess() {
@@ -617,6 +625,11 @@ case "stock-sharing-ax-information":
     guard openVerifiedStockSharingInformation() else { exit(1) }
 case "stock-sharing-access-state":
     describeStockSharingAccess()
+case "stock-sharing-close-information":
+    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == systemSettings,
+          let done = findControl(in: systemSettings, named: ["Done"], pressable: true),
+          attribute(done, kAXRoleAttribute) as? String == kAXButtonRole,
+          press(done) else { exit(1) }
 case "verified-console-locked":
     let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IOService:/")
     defer { IOObjectRelease(entry) }
