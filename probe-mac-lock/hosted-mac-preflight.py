@@ -75,7 +75,7 @@ def console_owner():
     return checked(['/usr/bin/stat','-f','%Su','/dev/console'],timeout=6).strip()
 
 
-def fresh_account_driver(initial_console, select_account=None):
+def create_fresh_account(initial_console):
     if not re.fullmatch(r'runner[a-z0-9_-]*',initial_console):
         raise RuntimeError('Fresh account provisioning requires the original hosted console account')
     sudo = ['/usr/bin/sudo','-n']
@@ -92,6 +92,12 @@ def fresh_account_driver(initial_console, select_account=None):
     private_directory_command('Verify the fresh account credential with dscl',
                               ['/usr/bin/dscl','.','-authonly',TEST_ACCOUNT,credential])
     print('Created a new standard test user and verified its fresh credential with dscl.',flush=True)
+    return uid, credential
+
+
+def fresh_account_driver(initial_console, select_account=None):
+    uid, credential = create_fresh_account(initial_console)
+    sudo = ['/usr/bin/sudo','-n']
 
     account_tools = {}
     for tool, options in {

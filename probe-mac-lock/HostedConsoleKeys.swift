@@ -561,6 +561,50 @@ func openUserSwitcher() -> Int32 {
     return chooseAccountFromControlCenter() ? 0 : 7
 }
 
+func sequoiaControlCenterWindow() -> CGRect? {
+    guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 15,
+          let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == systemSettings else { return nil }
+    let settings = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(settings, 0.5)
+    let windows = (attribute(settings, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter {
+        attribute($0, kAXRoleAttribute) as? String == kAXWindowRole
+    }
+    guard windows.count == 1, let window = windows.first,
+          attribute(window, kAXTitleAttribute) as? String == "Control Center",
+          let frame = accessibleFrame(window), frame.width > 450, frame.height > 360,
+          CGDisplayBounds(CGMainDisplayID()).contains(frame) else { return nil }
+    return frame
+}
+
+func sequoiaScrollControlCenter() -> Bool {
+    guard let frame = sequoiaControlCenterWindow() else { return false }
+    let point = CGPoint(x: frame.minX + 0.78 * frame.width, y: frame.midY)
+    CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point,
+            mouseButton: .left)?.post(tap: .cghidEventTap)
+    let scroll = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
+                         wheel1: -380, wheel2: 0, wheel3: 0)
+    scroll?.location = point
+    scroll?.post(tap: .cghidEventTap)
+    return true
+}
+
+func sequoiaOpenUserSwitchMenuSetting() -> Bool {
+    guard let frame = sequoiaControlCenterWindow() else { return false }
+    let words = screenshotWords().map { ($0.0, screenPoint($0.1)) }.filter {
+        frame.contains($0.1) && $0.1.x > frame.minX + frame.width * 0.28
+    }
+    guard let title = words.first(where: { $0.0 == "Fast User Switching" }),
+          let setting = words.first(where: { $0.0 == "Show in Menu Bar" && abs($0.1.y - title.1.y) < 120 }) else {
+        return false
+    }
+    guard let value = words.first(where: {
+        ["Don't Show", "Don’t Show", "Full Name", "Account Name", "Icon"].contains($0.0)
+            && abs($0.1.y - setting.1.y) < 14 && $0.1.x > setting.1.x + 80
+    }) else { return false }
+    mouseClick(value.1)
+    return true
+}
+
 func confirmTestAccountPasswordPrompt() -> Bool {
     for _ in 0..<8 {
         if findControl(in: "com.apple.loginwindow", named: accountLabels) != nil,
@@ -608,6 +652,37 @@ case "menu-bar-content-ready":
 case "open-control-center":
     if pressVisible(controlCenter, ["Control Center", "Control Centre"], attempts: 2) { break }
     key(8, flags: [.maskSecondaryFn])
+case "sequoia-control-center-visible":
+    guard sequoiaControlCenterWindow() != nil else { exit(1) }
+case "sequoia-control-center-scroll":
+    guard sequoiaScrollControlCenter() else { exit(1) }
+case "sequoia-user-switch-menu-setting":
+    guard sequoiaOpenUserSwitchMenuSetting() else { exit(1) }
+case "sequoia-user-switch-show-name":
+    guard let frame = sequoiaControlCenterWindow() else { exit(1) }
+    let commands = screenshotWords().map { ($0.0, screenPoint($0.1)) }.filter { frame.contains($0.1) }
+    guard let accountName = commands.first(where: { $0.0 == "Account Name" }),
+          let icon = commands.first(where: { $0.0 == "Icon" && abs($0.1.x - accountName.1.x) < 85 }),
+          abs(accountName.1.y - icon.1.y) < 65 else { exit(1) }
+    mouseClick(accountName.1)
+case "sequoia-open-user-switcher":
+    guard let current = environment["RD_QA_INITIAL_CONSOLE"], current.hasPrefix("runner") else { exit(1) }
+    if pressVisible(controlCenter, ["Fast User Switching", "User Switching"], attempts: 2) { break }
+    guard let box = visibleLabel([current]), box.midY > 0.97, box.midX > 0.57 else { exit(1) }
+    mouseClick(screenPoint(box))
+case "sequoia-choose-disposable-account":
+    if pressVisible(controlCenter, accountLabels, attempts: 2) { break }
+    let words = screenshotWords()
+    guard words.contains(where: { $0.0.hasPrefix("Login Window") && $0.1.midY > 0.75 }),
+          let test = words.first(where: { accountLabels.contains($0.0) && $0.1.midY > 0.75 }) else { exit(1) }
+    mouseClick(screenPoint(test.1))
+case "stock-retained-frame-test-account-prompt":
+    guard let path = environment["RD_QA_STOCK_SHARING_FRAME"] else { exit(1) }
+    let words = recognizedWords(in: URL(fileURLWithPath: path))
+    guard let account = words.first(where: { accountLabels.contains($0.0) })?.1,
+          let password = words.first(where: { $0.0 == "Enter Password" })?.1,
+          account.midY > password.midY, account.midY - password.midY < 0.18,
+          abs(account.midX - password.midX) < 0.13 else { exit(1) }
 case "click-control-center-icon":
     // The stock 1024×768 xcode-27 runner screenshot showed the icon at (854, 15).
     let display = CGDisplayBounds(CGMainDisplayID())

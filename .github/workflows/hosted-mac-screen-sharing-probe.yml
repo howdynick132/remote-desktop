@@ -24,6 +24,7 @@ jobs:
         env:
           RD_QA_DISPOSABLE: ${{ runner.environment }}
           RD_QA_PROTECTED_CONSOLE_MODE: '1'
+          RD_QA_PROBE_STOCK_ACCOUNT_PROMPT: '1'
         run: python3 probe-mac-lock/hosted-mac-screen-sharing.py
       - name: Save encrypted disposable UI evidence
         if: always()

@@ -440,6 +440,77 @@ async def compare_viewer_frames(capture, image_module, original, desktop, keyboa
         raise ObservationError('The protected ARD connection did not visibly match the locked physical console')
 
 
+def prepare_stock_account_menu(keyboard, original, scratch, visual, artifact):
+    env = dict(os.environ, RD_QA_INITIAL_CONSOLE=original)
+
+    def action(step):
+        return visual.run_step(keyboard, step, env=env, timeout=14)
+
+    settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.ControlCenter-Settings.extension'])
+    if settings.returncode != 0:
+        raise ObservationError('The stock Control Center pane did not open')
+    for attempt in range(6):
+        time.sleep(2)
+        if action('sequoia-control-center-visible'):
+            break
+    else:
+        visual.encrypted_snapshot('sequoia-control-center-window-missing', scratch, artifact)
+        raise ObservationError('The observed stock Control Center window could not be verified')
+    opened = False
+    for attempt in range(9):
+        if action('sequoia-user-switch-menu-setting'):
+            opened = True
+            break
+        if not action('sequoia-control-center-scroll'):
+            break
+        time.sleep(0.65)
+    if not opened:
+        visual.encrypted_snapshot('sequoia-user-switch-setting-missing', scratch, artifact)
+        raise ObservationError('The stock Fast User Switching menu setting was not visible')
+    time.sleep(1)
+    visual.encrypted_snapshot('sequoia-user-switch-setting', scratch, artifact)
+    if not action('sequoia-user-switch-show-name'):
+        raise ObservationError('The stock Fast User Switching display popup did not expose Account Name')
+
+
+def choose_stock_account(keyboard, original, scratch, visual, artifact):
+    env = dict(os.environ, RD_QA_INITIAL_CONSOLE=original)
+    if not visual.run_step(keyboard, 'sequoia-open-user-switcher', env=env, timeout=15):
+        visual.encrypted_snapshot('sequoia-account-menu-not-open', scratch, artifact)
+        raise ObservationError('The verified stock Fast User Switching menu did not open')
+    time.sleep(1)
+    visual.encrypted_snapshot('sequoia-account-menu', scratch, artifact)
+    if not visual.run_step(keyboard, 'sequoia-choose-disposable-account', env=env, timeout=15):
+        raise ObservationError('The stock account menu did not visibly expose the exact disposable account')
+    for attempt in range(10):
+        owner = Path('/dev/console').owner()
+        if owner == 'root':
+            print('Normal Fast User Switching moved the disposable physical console to loginwindow.', flush=True)
+            return
+        if owner != original:
+            break
+        time.sleep(1)
+    raise ObservationError('The named stock account selection did not lead to the physical loginwindow')
+
+
+async def observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact):
+    for sample, delay in enumerate((0, 2, 4, 5), start=1):
+        await asyncio.sleep(delay)
+        path = scratch / ('ard-desktop.png' if sample == 1 else 'ard-locked.png')
+        await capture(path)
+        if Path('/dev/console').owner() != 'root':
+            raise ObservationError('The observed console stopped belonging to the physical loginwindow')
+        frame = scratch / f'sequoia-loginwindow-retained-{sample}.png'
+        frame.write_bytes(path.read_bytes())
+        encrypt_file(visual, frame, artifact)
+        if visual.run_step(keyboard, 'stock-retained-frame-test-account-prompt',
+                           env=dict(os.environ, RD_QA_STOCK_SHARING_FRAME=str(frame)), timeout=12):
+            print('The stock authenticated connection photographed the exact disposable account beside Enter Password.',
+                  flush=True)
+            return
+    raise ObservationError('The protected viewer did not recognize the exact named disposable login prompt')
+
+
 def encrypt_file(visual, path, artifact):
     visual.preflight.checked(['/usr/bin/openssl', 'smime', '-encrypt', '-binary', '-aes256',
                               '-outform', 'DER', '-in', str(path), '-out', str(artifact/(path.name+'.p7m')),
@@ -505,7 +576,7 @@ def protected_vnc_worker():
         api.shutdown()
 
 
-def verify_password_console(client_modules, keyboard, scratch, visual, artifact):
+def verify_password_console(client_modules, keyboard, scratch, visual, artifact, disposable_account=False):
     dependency_path, image_module = client_modules
     original = Path('/dev/console').owner()
     if original != getpass.getuser() or not original.startswith('runner'):
@@ -547,6 +618,8 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact)
         check_stock_protocol(required_type=2)
     desktop = scratch/'local-desktop.png'
     screenshot(desktop)
+    if disposable_account:
+        choose_stock_account(keyboard, original, scratch, visual, artifact)
     first, second = scratch/'ard-desktop.png', scratch/'ard-locked.png'
     viewer = subprocess.Popen([sys.executable, __file__, '--protected-vnc-worker', str(first), str(second)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
@@ -580,9 +653,12 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact)
                     break
             raise RuntimeError('The protected stock viewer did not return the requested framebuffer')
 
-        asyncio.run(asyncio.wait_for(compare_viewer_frames(
-            capture, image_module, original, desktop, keyboard, scratch, visual, artifact,
-            authentication=2), timeout=85))
+        if disposable_account:
+            observation = observe_named_stock_prompt(capture, keyboard, scratch, visual, artifact)
+        else:
+            observation = compare_viewer_frames(capture, image_module, original, desktop, keyboard, scratch,
+                                                visual, artifact, authentication=2)
+        asyncio.run(asyncio.wait_for(observation, timeout=85))
     except (RuntimeError, TimeoutError):
         visual.encrypted_snapshot('stock-viewer-failure-before-local-login', scratch, artifact)
         raise
@@ -635,9 +711,14 @@ def main():
         keyboard = visual.preflight.hosted_keyboard(scratch)
         info_only = os.environ.get('RD_QA_STOCK_INFO_ONLY') == '1'
         protected_mode = os.environ.get('RD_QA_PROTECTED_CONSOLE_MODE') == '1'
+        disposable_account = os.environ.get('RD_QA_PROBE_STOCK_ACCOUNT_PROMPT') == '1'
         ard = None if info_only else prepare_console_observer(scratch, protected_mode)
         inspect(['/usr/bin/open', '-a', 'System Settings'])
         time.sleep(5)
+        if disposable_account:
+            original = Path('/dev/console').owner()
+            visual.preflight.create_fresh_account(original)
+            prepare_stock_account_menu(keyboard, original, scratch, visual, artifact)
         settings = inspect(['/usr/bin/open', 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'])
         print('Opened the stock Sharing Settings extension' if settings.returncode == 0
               else 'Stock Sharing Settings launch failed', flush=True)
@@ -672,7 +753,7 @@ def main():
             if protected_mode:
                 if not information_opened or not ard:
                     raise RuntimeError('The actual stock Options sheet must be open for the protected VNC probe')
-                verify_password_console(ard, keyboard, scratch, visual, artifact)
+                verify_password_console(ard, keyboard, scratch, visual, artifact, disposable_account)
             elif ard:
                 if information_opened:
                     exact_stock_control(keyboard, 'stock-sharing-close-information')
