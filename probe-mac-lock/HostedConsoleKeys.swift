@@ -163,17 +163,35 @@ let controlCenter = "com.apple.controlcenter"
 let systemSettings = "com.apple.systempreferences"
 
 func stockSharingPoints() -> (CGPoint, CGPoint)? {
-    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == systemSettings else { return nil }
-    let display = CGDisplayBounds(CGMainDisplayID())
-    guard display.width == 1920, display.height == 1080 else { return nil }
+    guard let app = NSWorkspace.shared.frontmostApplication,
+          app.bundleIdentifier == systemSettings else { return nil }
+    let process = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(process, 1)
+    guard let windows = attribute(process, kAXWindowsAttribute) as? [AXUIElement],
+          windows.count == 1, let window = windows.first,
+          attribute(window, kAXRoleAttribute) as? String == kAXWindowRole,
+          let position = attribute(window, kAXPositionAttribute), let size = attribute(window, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    var origin = CGPoint.zero
+    var extent = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+          AXValueGetValue(size as! AXValue, .cgSize, &extent),
+          extent.width >= 300, extent.height >= 200 else { return nil }
+    let frame = CGRect(origin: origin, size: extent)
     let words = screenshotWords()
-    guard words.contains(where: { $0.0 == "File Sharing" }),
-          words.contains(where: { $0.0 == "Remote Management" }),
-          let row = words.first(where: { $0.0 == "Screen Sharing" })?.1 else { return nil }
-    let center = screenPoint(row)
-    guard abs(center.x - 934) < 30, abs(center.y - 413) < 22 else { return nil }
-    return (CGPoint(x: display.minX + 1246, y: center.y),
-            CGPoint(x: display.minX + 1277, y: center.y))
+    func point(_ label: String) -> CGPoint? {
+        guard let bounds = words.first(where: { $0.0 == label })?.1 else { return nil }
+        let point = screenPoint(bounds)
+        return frame.contains(point) ? point : nil
+    }
+    guard let heading = point("Sharing"), let file = point("File Sharing"),
+          let center = point("Screen Sharing"), let remote = point("Remote Management"),
+          heading.y < file.y, file.y < center.y, center.y < remote.y,
+          abs(file.x - center.x) < frame.width * 0.08,
+          center.x > frame.minX + frame.width * 0.35, center.x < frame.minX + frame.width * 0.62
+          else { return nil }
+    return (CGPoint(x: frame.maxX - frame.width * 0.10, y: center.y),
+            CGPoint(x: frame.maxX - frame.width * 0.056, y: center.y))
 }
 
 func recoverVerifiedSettingsWindow() -> Bool {
