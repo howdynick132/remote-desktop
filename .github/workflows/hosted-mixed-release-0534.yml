@@ -1,0 +1,70 @@
+name: Released Windows 0.5.34 opposite cursor modes in real Chrome
+on:
+  push:
+    branches: [codex/rd-mixed-release-0534]
+permissions:
+  contents: read
+jobs:
+  chrome:
+    runs-on: windows-2025
+    timeout-minutes: 14
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 2
+        with:
+          ref: a6ce397e7fce225e38b6c5453845b9cd730bc50c
+          persist-credentials: false
+          path: product
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        timeout-minutes: 3
+        with:
+          python-version: '3.12.10'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        timeout-minutes: 3
+        with:
+          node-version: '24.20.0'
+      - name: Provision the released and hash-pinned capture stack
+        timeout-minutes: 7
+        working-directory: product/windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-Content project.json -Raw | ConvertFrom-Json).version -ne '0.5.34') { throw 'Wrong Windows release' }
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --prefix "$env:RUNNER_TEMP\release-probe-js" playwright@1.53.2 --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\install_novnc.ps1
+          .\scripts\install_streaming.ps1 -ProvisionOnly
+          if (!$? -or $LASTEXITCODE) { throw 'Media fixture provisioning failed' }
+          $locked = Get-Content vendor/streaming.lock.json -Raw | ConvertFrom-Json
+          $binary = 'vendor\sunshine\Sunshine\sunshine-cursor-excluded.exe'
+          if ((Get-FileHash -LiteralPath $binary).Hash -ne $locked.sunshine.cursor_excluded_sha256) { throw 'Wrong installed Sunshine variant' }
+          $conf = 'logs\runtime\sunshine.conf'
+          $lines = @(Get-Content -LiteralPath $conf | Where-Object { $_ -notmatch '^\s*(capture|encoder|min_log_level)\s*=' })
+          $lines += 'capture = wgc','encoder = software','min_log_level = info'
+          [IO.File]::WriteAllLines((Resolve-Path $conf).Path, [string[]]$lines)
+      - name: Real Chrome foreground mixed-viewer transition
+        timeout-minutes: 5
+        working-directory: product/windows
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP\release-probe-js\node_modules"
+          $env:PREVNC_PROBE_PYTHON = (Resolve-Path ".venv\Scripts\python.exe").Path
+          node "$env:GITHUB_WORKSPACE\hosted_mixed_release.cjs"
+          exit $LASTEXITCODE
+      - name: Filter Windows capture evidence
+        if: always()
+        timeout-minutes: 1
+        working-directory: product/windows
+        run: |
+          Get-Content logs/sunshine.log, logs/sunshine-process.log -ErrorAction SilentlyContinue |
+            Select-String -Pattern 'Capture size changed|Capture format changed|Found H\.264 encoder|Windows cursor exclusion was lost|DXGI_ERROR' |
+            Select-Object -Last 18
