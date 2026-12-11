@@ -265,8 +265,8 @@ saved game settings are untouched. Each PC/browser/network needs acceptance QA.
 Cursor settings supports neither option, Hide local, or Hide host. Escape is the
 safety exit and a click can recapture. Brief cursor-status disconnects do not
 unlock a game; unsafe movement is blocked if client capture is lost while the
-host remains captured. Task View is available from the toolbar or a three-second
-visible, uncaptured mouse hold at the top edge.
+host remains captured. Task View is available in browser Settings or from a
+three-second uncaptured mouse hold at the top edge with Settings closed.
 
 The Windows browser viewer stays in its authenticated tab. This preserves the
 active renderer lease, the history-backed Hide host cursor choice, and
@@ -277,7 +277,7 @@ Reconnect are available from the same tab.
 
 Connect an Xbox, PlayStation, or other browser-standard gamepad to the **client**
 device. Open the fast desktop in an HTTPS browser tab and press a controller
-button once so the browser exposes it. The toolbar reports the connection.
+button once so the browser exposes it. Browser Settings reports the connection.
 Rocket League sees a virtual Xbox 360 controller with the normal ABXY layout,
 both sticks and analog triggers. No game settings or keyboard bindings change.
 Keep the tab focused; switching away releases/removes the virtual controller,

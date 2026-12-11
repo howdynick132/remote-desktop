@@ -1,4 +1,9 @@
+import os
 from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
 
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -14,3 +19,14 @@ def test_viewer_has_no_blank_tab_or_iframe_handoff():
     assert "about:blank" not in script
     assert "window.open(" not in script
     assert "navigator.keyboard.lock(" in script
+
+
+def test_viewer_drawer_browser_logic():
+    node = os.environ.get("NODE_BINARY") or shutil.which("node")
+    if not node:
+        pytest.skip("Node.js required for viewer drawer regressions")
+    subprocess.run(
+        [node, "--experimental-vm-modules", "--test", str(Path(__file__).with_name("viewer_settings.cjs"))],
+        check=True,
+        timeout=15,
+    )

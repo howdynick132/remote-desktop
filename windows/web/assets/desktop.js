@@ -9,9 +9,10 @@ const videoNotice=document.getElementById('video-notice');
 const modeLabel=document.getElementById('connection-mode');
 const retryButton=document.getElementById('reconnect'), cadButton=document.getElementById('cad');
 const fullscreenButton=document.getElementById('fullscreen'), fullscreenHint=document.getElementById('fullscreen-hint');
-const statsPanel=document.getElementById('stream-stats');
+const statsPanel=document.getElementById('stream-stats'), statsToggle=document.getElementById('stats-toggle');
 const settingsDrawer=document.getElementById('settings');
 const fullscreenSettings=document.getElementById('fullscreen-settings');
+const canSendInput=()=>!settingsDrawer.open;
 const resolutionControl=document.getElementById('resolution');
 const latencyControl=document.getElementById('latency');
 const connectionSummary=document.getElementById('connection-summary');
@@ -42,7 +43,7 @@ const clientId=crypto.randomUUID();
 const micButton=document.createElement('button');
 micButton.id='microphone';micButton.type='button';
 document.getElementById('audio').after(micButton);
-const microphone=setupMicrophone({button:micButton,clientId,notify:showFullscreenHint});
+const microphone=setupMicrophone({button:micButton,clientId,notify:showFullscreenHint,canSendInput});
 let nextVideoRetry=0;
 let bridgeRevision=null;
 const recoveries=[];
@@ -52,15 +53,18 @@ taskViewButton.title='Show all open Windows apps (Win+Tab)';
 document.getElementById('cursor-settings').before(taskViewButton);
 let taskViewBusy=false;
 async function openTaskView(){
-  if(taskViewBusy||!gaming?.frames)return;
+  if(!canSendInput()||taskViewBusy||!gaming?.frames)return;
   taskViewBusy=true;taskViewButton.disabled=true;
   try{gaming.prepareTaskView();await action('task-view');}
   catch(error){showFullscreenHint('Task View: '+error.message);}
-  finally{taskViewBusy=false;taskViewButton.disabled=!gaming?.frames;if(gaming?.frames)gamingLayer?.focus({preventScroll:true});}
+  finally{taskViewBusy=false;taskViewButton.disabled=!gaming?.frames;if(canSendInput()&&gaming?.frames)gamingLayer?.focus({preventScroll:true});}
 }
-const topEdge=new TopEdge(openTaskView,{canOpen:()=>!gaming?.mouseState().captureRequired});
+const topEdge=new TopEdge(openTaskView,{canOpen:()=>canSendInput()&&!gaming?.mouseState().captureRequired});
 taskViewButton.disabled=true;
-taskViewButton.addEventListener('click',()=>void openTaskView());
+taskViewButton.addEventListener('click',()=>{
+  closeSettings();
+  void openTaskView();
+});
 const cursorButton=document.getElementById('cursor-settings');
 const cursorSettings=setupCursorSettings({screen,button:cursorButton,
   onChange:(mode,previous)=>{
@@ -147,6 +151,7 @@ function connectVnc(RFB){
   vncStartedAt=Date.now();
   const instance=new RFB(screen,endpoint());rfb=instance;
   instance.setCursorMode(cursorSettings.mode);
+  instance.setInputPaused(!canSendInput());
   instance.scaleViewport=true;instance.resizeSession=false;instance.focusOnClick=true;
   instance.addEventListener('connect',()=>{
     if(rfb!==instance)return;
@@ -154,9 +159,9 @@ function connectVnc(RFB){
     vncConnectedAt=Date.now();
     if(!gaming && !preparing){
       setStatus('Waiting for VNC image','connecting');
-      if(cursorButton.getAttribute('aria-expanded')!=='true')instance.focus();
+      if(canSendInput()&&cursorButton.getAttribute('aria-expanded')!=='true')instance.focus();
     }
-    if(pendingCad){pendingCad=false;instance.sendCtrlAltDel();instance.focus();}
+    sendPendingCad();
   });
   instance.addEventListener('disconnect',()=>{
     if(rfb!==instance)return;
@@ -196,7 +201,7 @@ async function stopGaming(reason,failed=false,release=true){
       layer?.remove();
       if(release)await action('stop').catch(()=>{});
     }finally{
-      preparing=false;controls(false);statsPanel.hidden=true;
+      preparing=false;controls(false);setStatsVisible(false);
       setStatus(reason,failed?'error':'connecting');
       // Keep an existing recovery canvas visible while retrying fast video.
       if(vncVisible&&rfb)setStatus('Connected · VNC','connected');
@@ -228,6 +233,7 @@ async function startGaming(){
     gamingLayer=layer;layer.style.visibility='hidden';screen.appendChild(layer);
     const candidate=await createGaming(layer,ready,{
       ...streamSettings,
+      canSendInput,
       controller(state){
         if(epoch!==gamingEpoch)return;
         controllerLabel.textContent=state.blocked?'Controller: browser blocked':state.paused?'Controller: paused':
@@ -335,13 +341,23 @@ setInterval(()=>{
     }
   }
 },500);
+function sendPendingCad(){
+  if(!pendingCad||!canSendInput()||!rfb||!vncConnectedAt)return;
+  pendingCad=false;
+  rfb.sendCtrlAltDel();
+  rfb.focus();
+}
 cadButton.addEventListener('click',async()=>{
+  closeSettings();
   lastInputAt=Date.now();
+  pendingCad=true;
   if(gaming || preparing){
-    policy.pauseUntil=Date.now()+8000;pendingCad=true;
+    policy.pauseUntil=Date.now()+8000;
     await stopGaming('Opening Windows login controls');
-  }else if(rfb && vncConnectedAt){rfb.sendCtrlAltDel();rfb.focus();}
-  else{pendingCad=true;if(!rfb)connect();}
+  }else{
+    sendPendingCad();
+    if(!rfb)void connect();
+  }
 });
 async function reconnect(){
   if(vncLoadFailed){location.reload();return;}
@@ -361,7 +377,7 @@ document.getElementById('stream-settings').addEventListener('submit',event=>{
   Object.assign(streamSettings,{resolution,latency});
   try{sessionStorage.setItem('remote-stream-settings',JSON.stringify(streamSettings));}catch{}
   if(gaming||preparing){
-    settingsDrawer.close();
+    closeSettings();
     showFullscreenHint('Applying stream settings and reconnecting.');
     void reconnect();
   }else{
@@ -377,19 +393,37 @@ function updateConnectionSummary(){
   const summary=parts.join(' · ');
   if(connectionSummary.textContent!==summary)connectionSummary.textContent=summary;
 }
+function setStatsVisible(visible){
+  statsPanel.hidden=!visible;
+  statsToggle.setAttribute('aria-expanded',String(visible));
+}
+function resumeAfterSettings(){
+  if(settingsDrawer.open)return;
+  rfb?.setInputPaused(false);
+  setStatsVisible(false);
+  sendPendingCad();
+}
+function closeSettings(){
+  if(!settingsDrawer.open)return;
+  settingsDrawer.close();
+  resumeAfterSettings();
+}
 function toggleSettings(){
-  if(settingsDrawer.open){settingsDrawer.close();return;}
-  gaming?.prepareTaskView();
-  rfb?.blur();
+  if(settingsDrawer.open){closeSettings();return;}
   resolutionControl.value=streamSettings.resolution;
   latencyControl.value=streamSettings.latency;
+  rfb?.setInputPaused(true);
   settingsDrawer.showModal();
+  gaming?.suspendInput();
+  topEdge.reset();
   updateConnectionSummary();
 }
 document.getElementById('settings-button').addEventListener('click',toggleSettings);
 fullscreenSettings.addEventListener('click',toggleSettings);
-document.getElementById('close-settings').addEventListener('click',()=>settingsDrawer.close());
+document.getElementById('close-settings').addEventListener('click',closeSettings);
 settingsDrawer.addEventListener('close',()=>{
+  if(settingsDrawer.open)return;
+  resumeAfterSettings();
   if(gaming?.frames)gamingLayer?.focus({preventScroll:true});
   else rfb?.focus();
 });
@@ -406,7 +440,7 @@ document.addEventListener('keyup',settingsShortcut,true);
 // its renderer lease, lose history-backed choices, and disable Keyboard Lock.
 document.getElementById('mouse').addEventListener('click',()=>gaming?.mouse().catch(error=>showFullscreenHint(error.message)));
 document.getElementById('audio').addEventListener('click',()=>gaming?.audio());
-document.getElementById('stats-toggle').addEventListener('click',()=>{statsPanel.hidden=!statsPanel.hidden;});
+statsToggle.addEventListener('click',()=>setStatsVisible(statsPanel.hidden));
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){policy.retry();void poll();}});
 // Reload/navigation closes the signaling socket, but must not race a new
 // page's start with an old keepalive stop. Abandoned pages expire server-side.
@@ -464,7 +498,7 @@ document.addEventListener("fullscreenchange", () => {
   }
 });
 document.getElementById('exit-fullscreen').addEventListener('click',async()=>{
-  settingsDrawer.close();
+  closeSettings();
   if(document.fullscreenElement)await document.exitFullscreen();
 });
 ["keydown", "mousedown", "touchstart"].forEach(type => screen.addEventListener(type, () => { if(!gaming && !preparing) {lastInputAt = Date.now(); staleReported = false;} }));

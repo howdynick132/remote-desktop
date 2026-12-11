@@ -3,8 +3,8 @@ const shapes=new Set(['default','text','wait','crosshair','nwse-resize','nesw-re
 // Pointer motion stays entirely in the browser's native pointer-lock path.
 // Only host visibility/confinement transitions enter this state machine.
 export class AutoMouse {
-  constructor(parent,input,{doc=document,win=window,setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id),onRelease=()=>{}}={}){
-    this.parent=parent;this.input=input;this.doc=doc;this.win=win;
+  constructor(parent,input,{doc=document,win=window,canCapture=()=>true,setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id),onRelease=()=>{}}={}){
+    this.parent=parent;this.input=input;this.doc=doc;this.win=win;this.canCapture=canCapture;
     this.relative=false;this.suppressed=false;this.owner=null;this.pending=false;this.stopped=false;this.requestId=0;
     this.captureRequired=false;this.releaseTimer=null;this.setTimer=setTimer;this.clearTimer=clearTimer;
     this.listeners=new AbortController();
@@ -21,7 +21,7 @@ export class AutoMouse {
     });
     listen(doc,'pointerlockerror',()=>{this.showHint(true);});
     listen(parent,'pointerdown',event=>{
-      if(event.button!==0||!(this.relative||this.captureRequired)||doc.pointerLockElement===parent)return;
+      if(!this.canCapture()||event.button!==0||!(this.relative||this.captureRequired)||doc.pointerLockElement===parent)return;
       // The browser may require this engagement gesture after Escape.
       event.preventDefault();event.stopImmediatePropagation();this.suppressed=false;
       void this.capture('auto');
@@ -41,13 +41,13 @@ export class AutoMouse {
     this.setMode('follow');return true;
   }
   async capture(owner){
-    if(this.pending||this.stopped||this.doc.hidden||!this.doc.hasFocus()||this.doc.pointerLockElement===this.parent)return;
+    if(!this.canCapture()||this.pending||this.stopped||this.doc.hidden||!this.doc.hasFocus()||this.doc.pointerLockElement===this.parent)return;
     this.pending=true;this.owner=owner;this.captureRequired=true;this.showHint();
     const requestId=++this.requestId;
     this.captureRequestId=requestId;
     try{
       await this.parent.requestPointerLock();
-      if(this.stopped||requestId!==this.requestId||this.doc.hidden||!this.doc.hasFocus()||(owner==='auto'&&!this.relative)){
+      if(!this.canCapture()||this.stopped||requestId!==this.requestId||this.doc.hidden||!this.doc.hasFocus()||(owner==='auto'&&!this.relative)){
         if(this.doc.pointerLockElement===this.parent)this.doc.exitPointerLock();return;
       }
       if(this.doc.pointerLockElement===this.parent)this.setMode('relative');

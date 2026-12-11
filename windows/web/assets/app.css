@@ -22,7 +22,7 @@ header { min-height:64px; display:flex; align-items:center; gap:24px; padding:0 
 .gaming-layer > .bridge-media, .gaming-layer > .bridge-media > div { width:100%; height:100%; min-width:0; min-height:0; display:flex; align-items:center; justify-content:center; }
 .gaming-layer .video-stream { width:100%; height:100%; object-fit:contain; display:block; }
 #video-notice { position:fixed; z-index:9; bottom:16px; left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100% - 32px); padding:8px 14px; border:1px solid #725c33; border-radius:6px; background:#24201a; color:#ffe2ad; pointer-events:none; font-size:.86rem; }
-#stream-stats { position:fixed; right:12px; bottom:12px; z-index:9; padding:12px; margin:0; max-width:calc(100vw - 24px); color:#d6e8ff; background:#101821e8; font-size:12px; pointer-events:none; white-space:pre-wrap; }
+#stream-stats { padding:12px; margin:0; max-height:min(40vh,20rem); overflow:auto; overflow-wrap:anywhere; color:#d6e8ff; background:#101821e8; font-size:12px; white-space:pre-wrap; }
 html:fullscreen .desktop-page { height:100vh; height:100dvh; grid-template-rows:minmax(0,1fr); }
 html:fullscreen .desktop-page > header { display:none; }
 #fullscreen-hint { position:fixed; z-index:10; bottom:max(24px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100% - 32px); padding:12px 18px; border:1px solid #475563; border-radius:8px; background:#191d21ed; color:#e9f1f7; pointer-events:none; font-size:.9rem; text-align:center; }

@@ -30,8 +30,9 @@
     <button id="reconnect" type="button">Reconnect</button>
     <button id="cad" type="button">Ctrl+Alt+Del</button>
     <button id="cursor-settings" type="button">Cursor settings</button>
-    <button id="stats-toggle" type="button" hidden>Stream stats</button>
+    <button id="stats-toggle" type="button" aria-expanded="false" aria-controls="stream-stats" hidden>Stream stats</button>
+    <pre id="stream-stats" aria-label="Stream statistics" tabindex="0" hidden></pre>
     <button id="exit-fullscreen" type="button" hidden>Exit fullscreen</button>
   </fieldset>
 </dialog>
-<main id="screen" aria-label="Remote Windows console"></main><div id="video-notice" role="status" hidden></div><pre id="stream-stats" hidden></pre><div id="fullscreen-hint" role="status" aria-live="polite" hidden></div><script type="module" src="/assets/desktop.js"></script></body></html>
+<main id="screen" aria-label="Remote Windows console"></main><div id="video-notice" role="status" hidden></div><div id="fullscreen-hint" role="status" aria-live="polite" hidden></div><script type="module" src="/assets/desktop.js"></script></body></html>
