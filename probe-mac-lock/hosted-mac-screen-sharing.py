@@ -585,11 +585,15 @@ def protected_vnc_worker():
             or os.environ.get('GITHUB_ACTIONS') != 'true' or len(sys.argv) != 4):
         return 2
     from vncdotool import api, client, rfb
+    from PIL import Image
+    from twisted.internet import reactor
+    from twisted.internet.defer import Deferred
     logging.disable(logging.CRITICAL)
 
     class StockPasswordClient(client.VNCDoToolClient):
         SUPPORTED_AUTHS = {rfb.AuthTypes.VNC_AUTHENTICATION}
         MAX_CLIENT_VERSION = (3, 8)
+        observation = None
 
         def _handleSecurityTypes(self, block):
             print('Stock type 2 appeared in the viewer offer.' if 2 in block
@@ -613,9 +617,45 @@ def protected_vnc_worker():
             print('Stock viewer completed ServerInit.', flush=True)
             return super().vncConnectionMade()
 
-        def freshScreen(self, filename):
-            self.screen = None
-            return self.captureScreen(filename, incremental=False)
+        def freshScreen(self, filename, cropped=False):
+            Path(filename).unlink(missing_ok=True)
+            self.screen = Image.new('RGB', (self.width, self.height))
+            if cropped:
+                x, y, width, height = 760, 780, 400, 280
+                if self.width != 1920 or self.height != 1080:
+                    return self
+            else:
+                x, y, width, height = 0, 0, self.width, self.height
+            coverage = Image.new('1', (width, height))
+            complete = Deferred()
+            self.observation = (x, y, width, height, coverage, complete)
+            self.framebufferUpdateRequest(x=x, y=y, width=width, height=height, incremental=False)
+            complete.addTimeout(5, reactor)
+
+            def finish(captured):
+                self.observation = None
+                if captured is True:
+                    self.screen.save(filename)
+                return self
+
+            complete.addBoth(finish)
+            return complete
+
+        def updateRectangle(self, x, y, width, height, data):
+            if self.observation is None or not data:
+                return
+            super().updateRectangle(x, y, width, height, data)
+            origin_x, origin_y, requested_width, requested_height, coverage, _ = self.observation
+            left, top = max(0, x-origin_x), max(0, y-origin_y)
+            right, bottom = min(requested_width, x-origin_x+width), min(requested_height, y-origin_y+height)
+            if left < right and top < bottom:
+                coverage.paste(1, (left, top, right, bottom))
+
+        def commitUpdate(self, rectangles=None):
+            if self.observation is not None:
+                _, _, _, _, coverage, complete = self.observation
+                if coverage.getbbox() == (0, 0, *coverage.size) and coverage.getextrema() == (1, 1):
+                    complete.callback(True)
 
     class StockPasswordFactory(client.VNCDoToolFactory):
         protocol = StockPasswordClient
@@ -627,6 +667,8 @@ def protected_vnc_worker():
         with api.connect('127.0.0.1::5900', password=password, timeout=9,
                          factory_class=StockPasswordFactory) as viewer:
             viewer.freshScreen(sys.argv[2])
+            if not Path(sys.argv[2]).is_file():
+                raise ObservationError('No fresh complete initial stock framebuffer arrived within the bound')
             captured = time.monotonic()
             print('authenticated-frame', flush=True)
             while (command := sys.stdin.readline(20)) in (
@@ -664,8 +706,16 @@ def protected_vnc_worker():
                     break
                 if command == 'wake-capture\n':
                     viewer.keyPress('shift')
+                    print('The ordinary Shift wake reached the retained stock connection.', flush=True)
                     time.sleep(1)
-                viewer.freshScreen(sys.argv[3])
+                viewer.freshScreen(sys.argv[3], cropped=True)
+                if not Path(sys.argv[3]).is_file():
+                    print('No fresh stock prompt-region frame arrived; requesting one full refresh.', flush=True)
+                    viewer.freshScreen(sys.argv[3])
+                    if not Path(sys.argv[3]).is_file():
+                        raise ObservationError('Neither bounded stock framebuffer refresh returned fresh pixels')
+                else:
+                    print('The retained stock connection refreshed the exact prompt region.', flush=True)
                 captured = time.monotonic()
                 print('second-frame', flush=True)
         return 0
@@ -738,6 +788,9 @@ def verify_password_console(client_modules, keyboard, scratch, visual, artifact,
                 b'Stock type 2 returned authentication success.',
                 b'Stock type 2 returned an authentication failure.',
                 b'Stock viewer completed ServerInit.',
+                b'The ordinary Shift wake reached the retained stock connection.',
+                b'No fresh stock prompt-region frame arrived; requesting one full refresh.',
+                b'The retained stock connection refreshed the exact prompt region.',
             )
             while time.monotonic() < deadline:
                 ready, _, _ = select.select([viewer.stdout], [], [], max(0, deadline-time.monotonic()))
