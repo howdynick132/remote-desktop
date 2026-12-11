@@ -323,14 +323,13 @@ case "choose-gallery-label":
     }
     exit(1)
 case "search-gallery-fast-switch":
-    if let field = visibleLabel(["Search Controls"]) {
-        mouseClick(screenPoint(field))
-    } else {
-        let display = CGDisplayBounds(CGMainDisplayID())
-        guard display.width == 1920, display.height == 1080,
-              visibleLabel(["All Controls", "Suggestions"]) != nil else { exit(1) }
+    let display = CGDisplayBounds(CGMainDisplayID())
+    if display.width == 1920 && display.height == 1080 {
+        // Two before/after screenshots show this unchanged focused Search Controls field on Intel.
         mouseClick(CGPoint(x: display.minX + 710, y: display.minY + 80))
-    }
+    } else if let field = visibleLabel(["Search Controls"]) {
+        mouseClick(screenPoint(field))
+    } else { exit(1) }
     key(0, flags: .maskCommand)
     for character in "fast user switching" {
         guard let code = keys[character] else { exit(1) }

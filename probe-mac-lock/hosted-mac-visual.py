@@ -135,6 +135,7 @@ def select_from_gallery(action, click, capture, choose_test_account):
     if (not action('search-gallery-fast-switch') and not action('choose-gallery-label', *switching)
             and not click(*switching)):
         raise RuntimeError('The Control Gallery did not expose its Fast User Switching control')
+    time.sleep(4)
     capture('07-gallery-fast-user-switching')
     add_control = ('Add to Menu Bar', 'Add to Control Center', 'Add to Control Centre')
     if (not action('drag-gallery-user-switch') and not click(*add_control)
