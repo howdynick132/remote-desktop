@@ -3,7 +3,7 @@
 <title>Remote Desktop</title><link rel="icon" href="/public/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/cursor-toggle.css"></head>
 <body class="desktop-page">
 <header>
-  <div class="identity"><strong>Remote Desktop</strong><div class="connection"><span id="status" role="status" aria-atomic="true" data-state="connecting">Checking session</span><span id="connection-mode">Checking Windows</span></div></div>
+  <div class="identity"><strong>Remote Desktop</strong><div class="connection"><span id="status" data-state="connecting"><span id="status-message" role="status" aria-atomic="true">Checking session</span><span id="status-fps" aria-hidden="true"></span></span><span id="connection-mode">Checking Windows</span></div></div>
   <div class="controls" role="group" aria-label="Desktop controls">
     <button id="mouse" type="button" hidden>Capture mouse</button>
     <button id="audio" type="button" hidden>Enable audio</button>

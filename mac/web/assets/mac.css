@@ -22,9 +22,6 @@ header { gap:16px; min-height:64px; padding-block:8px; }
 /* Keep the remote screen usable when controls wrap or text is enlarged. */
 .desktop-page > header {
   min-width: 0;
-  max-height: 50vh;
-  max-height: 50dvh;
-  overflow: auto;
   overflow-wrap: anywhere;
   scroll-padding: 6px;
 }
@@ -40,4 +37,20 @@ header { gap:16px; min-height:64px; padding-block:8px; }
 }
 @media (pointer: coarse) {
   .desktop-page button, .desktop-page select { min-height: 44px; }
+}
+
+@media (max-width: 1100px), (max-height: 440px) {
+  .desktop-page > header {
+    max-height: 50vh;
+    max-height: 50dvh;
+    overflow: auto;
+  }
+  /* Keep the panel out of the toolbar scroller without resizing the stream. */
+  .desktop-page .cursor-panel {
+    position: fixed;
+    top: 8px;
+    right: 12px;
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+  }
 }

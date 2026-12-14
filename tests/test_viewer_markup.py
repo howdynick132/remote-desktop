@@ -48,7 +48,10 @@ class ViewerMarkup(unittest.TestCase):
         for host in ("windows", "mac"):
             with self.subTest(host=host):
                 page = Markup(host, "desktop.html")
-                self.assertEqual(page.by_id("status")["role"], "status")
+                status_id = "status" if host == "mac" else "status-message"
+                self.assertEqual(page.by_id(status_id)["role"], "status")
+                if host == "windows":
+                    self.assertEqual(page.by_id("status-fps")["aria-hidden"], "true")
                 self.assertTrue(page.by_id("screen")["aria-label"])
                 groups = [a for _, a in page.tags if a.get("role") == "group"]
                 self.assertTrue(any(a.get("aria-label") for a in groups))
