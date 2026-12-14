@@ -10,14 +10,17 @@ Start with [project state](PROJECT_STATE.md) and the README for the affected hos
 
 ## Verification
 
-Run the relevant suite from the platform directory after following its README setup steps.
+Run the relevant suites in an isolated checkout with test dependencies only. Put a timeout on every command. The [Source checks workflow](.github/workflows/test.yml) lists the current commands and runs Windows-only checks on Windows.
 
 | Host | Working directory | Command |
 | --- | --- | --- |
 | Windows | `windows/` | `.\.venv\Scripts\python.exe -m pytest -q` |
-| macOS | `mac/` | `.venv/bin/python -m unittest discover -s Tests -v` |
+| macOS | `mac/` | `.venv/bin/python -m unittest discover -s Tests -v`, `node` for each `Tests/*.cjs`, and `swift test` |
+| Shared | Either platform | Run Python `-m unittest discover -s ../tests -v` from the platform directory |
 
-For session changes, also exercise the affected path on an authorized test host. Record what ran, the observed result and any checks still pending. For documentation changes, verify links and commands against the referenced files.
+Preserve the existing CLI output, appearance, and behavior unless Nick explicitly asks for a change. Use synthetic fixtures and offline browser checks for viewer changes. Run live checks only with separate authorization on a designated test host.
+
+For changes affecting live sessions, record what ran, the observed result and any checks still pending. For documentation changes, verify links and commands against the referenced files.
 
 ## Leaving a handoff
 
