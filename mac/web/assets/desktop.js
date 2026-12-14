@@ -20,7 +20,9 @@ function report(event, details={}) {
     body:JSON.stringify({event,attempt:diagnosticAttempt(),...details}),keepalive:true}).catch(()=>{});
 }
 const state = (text, kind='connecting', detail=text) => {
-  $('status').textContent=text; $('status').dataset.state=kind;
+  const status = $('status');
+  if (status.textContent !== text) status.textContent = text;
+  if (status.dataset.state !== kind) status.dataset.state = kind;
   if (kind !== 'connected') { edgeDwell.cancel(); $('notice').textContent=detail; $('notice').hidden=false; canvas.hidden=true; }
 };
 function send(value) {

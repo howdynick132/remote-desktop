@@ -56,6 +56,7 @@ export function setupCursorSettings({screen,button,onChange=()=>{},refocus=()=>{
   document.addEventListener('pointerdown',event=>{if(!anchor.contains(event.target))close();});
   anchor.addEventListener('focusout',event=>{if(!anchor.contains(event.relatedTarget))close();});
   anchor.addEventListener('keydown',event=>{
+    if(panel.hidden)return;
     if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close(true);}
     if(event.key==='ArrowDown'||event.key==='ArrowUp'){
       event.preventDefault();options[document.activeElement===options[0]?1:0].focus();

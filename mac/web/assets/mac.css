@@ -18,3 +18,39 @@ header { gap:16px; min-height:64px; padding-block:8px; }
 #edge-switch[data-state="sent"] { border-color:#a7caff70; }
 @keyframes edge-countdown { from { stroke-dashoffset:.8; } to { stroke-dashoffset:0; } }
 @media (display-mode:fullscreen) { .desktop-page { height:100dvh; grid-template-rows:minmax(0,1fr); } .desktop-page > header { display:none; } }
+
+/* Keep the remote screen usable when controls wrap or text is enlarged. */
+.desktop-page > header {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  scroll-padding: 6px;
+}
+.desktop-page .controls { min-width: 0; }
+.desktop-page .controls button { scroll-margin: 5px; }
+.controls button:focus-visible, #screen:focus-visible {
+  outline: 2px solid #a5c7ff;
+  outline-offset: -3px;
+}
+@media (max-width: 1100px) {
+  .desktop-page header { gap: 8px 12px; }
+  .controls { gap: 6px; }
+}
+@media (pointer: coarse) {
+  .desktop-page button, .desktop-page select { min-height: 44px; }
+}
+
+@media (max-width: 1100px), (max-height: 440px) {
+  .desktop-page > header {
+    max-height: 50vh;
+    max-height: 50dvh;
+    overflow: auto;
+  }
+  /* Keep the panel out of the toolbar scroller without resizing the stream. */
+  .desktop-page .cursor-panel {
+    position: fixed;
+    top: 8px;
+    right: 12px;
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+  }
+}

@@ -53,3 +53,27 @@ html:fullscreen .desktop-page > header { display:none; }
 .session-actions button { width:100%; text-align:left; }
 #fullscreen-settings { position:fixed; top:8px; right:8px; z-index:15; opacity:.72; }
 #fullscreen-settings:is(:hover,:focus-visible) { opacity:1; }
+
+/* Keep the remote screen usable when controls wrap or text is enlarged. */
+.desktop-page > header {
+  min-width: 0;
+  max-height: 50vh;
+  max-height: 50dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scroll-padding: 6px;
+}
+.desktop-page .controls { min-width: 0; }
+.desktop-page .controls button { scroll-margin: 5px; }
+.identity, .connection, .drawer-heading > div { min-width: 0; }
+#settings { overflow-wrap: anywhere; }
+#settings fieldset { grid-template-columns: minmax(0, 1fr); }
+#settings select { min-width: 0; }
+@media (max-width: 400px) {
+  #settings { padding: 14px; }
+  #settings fieldset { padding: 10px; }
+  .drawer-heading { flex-wrap: wrap; }
+}
+@media (pointer: coarse) {
+  .desktop-page button, .desktop-page select { min-height: 44px; }
+}

@@ -41,7 +41,7 @@ const fs=require('fs');const path=require('path');
   await page.screenshot({path:path.join(output,'mac-desktop-synthetic.png')});
   await page.locator('#screen').click({position:{x:400,y:250}});
   await page.keyboard.press('Alt+ArrowRight');
-  await page.getByRole('button',{name:'← Desktop',exact:true}).click();
+  await page.getByRole('button',{name:'Previous Mac desktop',exact:true}).click();
   await page.waitForTimeout(200);
   report.checks.inputSent=sent.some(x=>x.type==='pointer' && x.action==='down');
   report.checks.nativeSpaceCommands=sent.some(x=>x.type==='space'&&x.direction==='right')&&sent.some(x=>x.type==='space'&&x.direction==='left');

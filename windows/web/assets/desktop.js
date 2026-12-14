@@ -5,6 +5,7 @@ import { setupMicrophone } from './microphone.js';
 import { TopEdge } from './top-edge.js';
 
 const screen=document.getElementById('screen'), status=document.getElementById('status');
+const statusMessage=document.getElementById('status-message'), statusFps=document.getElementById('status-fps');
 const videoNotice=document.getElementById('video-notice');
 const modeLabel=document.getElementById('connection-mode');
 const retryButton=document.getElementById('reconnect'), cadButton=document.getElementById('cad');
@@ -112,8 +113,9 @@ function endpoint(){
   const cursor=cursorSettings.mode==='host'?'hidden':'visible';
   return `${location.protocol==='https:'?'wss':'ws'}://${location.host}/websockify?cursor=${cursor}`;
 }
-function setStatus(text,state){
-  if(status.textContent!==text)status.textContent=text;
+function setStatus(text,state,fps=''){
+  if(statusMessage.textContent!==text)statusMessage.textContent=text;
+  if(statusFps.textContent!==fps)statusFps.textContent=fps;
   if(status.dataset.state!==state)status.dataset.state=state;
 }
 function showVideoNotice(){
@@ -304,7 +306,7 @@ async function poll(){
       if(gaming?.frames){
         const data=(!statsPanel.hidden || !gaming.fps)?gaming.stats():null;
         const fps=gaming.fps || data?.transport?.webrtcFps;
-        if(fps)setStatus('Connected · '+streamSettings.resolution+'p · '+Math.round(fps)+' FPS','connected');
+        if(fps)setStatus('Connected · '+streamSettings.resolution+'p','connected',' · '+Math.round(fps)+' FPS');
         if(!statsPanel.hidden)statsPanel.textContent=`${streamSettings.resolution}p · ${fps?.toFixed(1) || '60 target'} FPS · ${data.videoCodec || 'H264'}\n${data.videoPipeline || ''}\n${JSON.stringify(data.health || {},null,2)}\n${JSON.stringify(data.transport || {},null,2)}`;
       }
       if(state.phase==='recovery' && gaming && Date.now()-preparedAt>1500)

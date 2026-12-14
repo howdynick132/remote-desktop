@@ -3,8 +3,8 @@
 <title>Remote Desktop</title><link rel="icon" href="/public/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/cursor-toggle.css"></head>
 <body class="desktop-page">
 <header>
-  <div class="identity"><strong>Remote Desktop</strong><div class="connection"><span id="status" data-state="connecting">Checking session</span><span id="connection-mode">Checking Windows</span></div></div>
-  <div class="controls" aria-label="Desktop controls">
+  <div class="identity"><strong>Remote Desktop</strong><div class="connection"><span id="status" data-state="connecting"><span id="status-message" role="status" aria-atomic="true">Checking session</span><span id="status-fps" aria-hidden="true"></span></span><span id="connection-mode">Checking Windows</span></div></div>
+  <div class="controls" role="group" aria-label="Desktop controls">
     <button id="mouse" type="button" hidden>Capture mouse</button>
     <button id="audio" type="button" hidden>Enable audio</button>
     <button id="fullscreen" type="button">Fullscreen</button>
@@ -18,10 +18,10 @@
     <fieldset>
       <legend>Stream</legend>
       <label for="resolution">Resolution</label>
-      <select id="resolution"><option value="1080">1080p</option><option value="720">720p · lower bandwidth</option></select>
+      <select id="resolution" aria-describedby="stream-setting-status"><option value="1080">1080p</option><option value="720">720p · lower bandwidth</option></select>
       <label for="latency">Latency</label>
-      <select id="latency"><option value="low">Low latency</option><option value="smooth">Smoother playback</option></select>
-      <p id="stream-setting-status">Applies to Fast Desktop.</p>
+      <select id="latency" aria-describedby="stream-setting-status"><option value="low">Low latency</option><option value="smooth">Smoother playback</option></select>
+      <p id="stream-setting-status" role="status">Applies to Fast Desktop.</p>
       <button type="submit">Apply stream settings</button>
     </fieldset>
   </form>
