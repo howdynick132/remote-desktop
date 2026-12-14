@@ -14,7 +14,7 @@ Run the relevant suite from the platform directory after following its README se
 
 | Host | Working directory | Command |
 | --- | --- | --- |
-| Windows | `windows/` | `.\\.venv\\Scripts\\python.exe -m pytest -q` |
+| Windows | `windows/` | `.\.venv\Scripts\python.exe -m pytest -q` |
 | macOS | `mac/` | `.venv/bin/python -m unittest discover -s Tests -v` |
 
 For session changes, also exercise the affected path on an authorized test host. Record what ran, the observed result and any checks still pending. For documentation changes, verify links and commands against the referenced files.
